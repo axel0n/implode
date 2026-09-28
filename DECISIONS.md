@@ -58,6 +58,8 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Offset: 4 low bits raw + high bits slotted | Low bits most entropic; slotted high bits compressible |
 | 4 repeat offsets + `REP0_SHORT` | Covers 95% of rep matches; 4 slots = optimal tradeoff |
 | Multi-salt hash tables (`MultiHashMatchFinder`) | Decorrelates collision pile-ups; fixed budget split (`depth/ntables`), array salts (no alloc/byte); does NOT match differing bytes — offset-shifted keys are the follow-up |
+| `BtMatchFinder` REMOVED (2026-09-28) | Degenerate BST by construction (increasing inserts ⇒ linked list) + unbounded DFS search = O(n²) on repetitive (2.8 MB: ~21 min, suite 49 s). Tree order was never used by search. Hash chain is strictly better; removal restores 69 ms / 2.3 s suite. Retracted the earlier "30% faster" claim (stale binary) |
+| Balanced optimal DP gated at level ≥ 4 | Text +7.6% (beats Neutron-0); periodic −7.6% (DP rep approximation loses to lazy there); default level 0 unchanged and fast |
 
 ---
 

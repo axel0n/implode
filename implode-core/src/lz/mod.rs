@@ -4,7 +4,7 @@ pub mod ldm;
 pub mod matcher;
 
 pub use ldm::{Ldm, LdmConfig};
-pub use matcher::{Config as MatchConfig, Match, MatchFinder, BtMatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
+pub use matcher::{Config as MatchConfig, Match, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
 
 /// One parsed token: either a literal byte or a match.
 ///

@@ -4,6 +4,37 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: `BtMatchFinder` removed (degenerate-BST post-mortem) + #25 level-gated optimal Balanced
+
+**Change**: Deleted `BtMatchFinder` (~340 lines), `Parse::BinaryTree`, its export and
+match arm. Balanced `for_mode` parse back to `Parse::Lazy` (hash-chain finder via the
+`_` arm; laziness comes from `parse()`'s flag, unchanged). 119 tests pass.
+
+**Why**: `BtMatchFinder::insert` walks a BST keyed by position with ever-increasing
+inserts — every bucket's tree is a linked list *by construction*. Insert is O(bucket)
+per position and `candidates()` does a full unbounded DFS per position (the `depth`
+budget was never enforced; `best_match` walked everything then truncated to 1). Net:
+**O(n²) on repetitive data** — 20 KB→0.05 s, 200 KB→1.9 s, 2.8 MB→~21 min (killed),
+suite 49 s. The tree ordering bought nothing: `candidates()` ignores BST order
+entirely. The hash chain does the same job in O(depth) with better locality. An
+earlier "30% faster" claim for BT is retracted — it came from a stale binary.
+
+**After**: balanced/repetitive 95,427 B in 69 ms (byte-identical to pre-BT baseline),
+suite 2.3 s, 200 KB slice 1.86 s→0.15 s (12.6x).
+
+**#25 numbers** (`--modes balanced --level 5`, optimal DP at level ≥ 4):
+
+| Corpus | Lazy (level 0) | Optimal (level 5) | Delta |
+|--------|----------------|-------------------|-------|
+| text 1.8 MB | 224,262 B / 107 ms | **207,176 B** / 2.49 s | **+7.6% smaller**, beats Neutron-0 (208,153), approaches zstd/9 (193,530) |
+| repetitive 2.8 MB | 95,427 B / 69 ms | 102,744 B / 4.66 s | **−7.6% worse**: DP rep-approximation + probe set lose to lazy on periodic data |
+
+Guidance: level ≥ 4 for text-like inputs; level ≤ 3 for periodic data. Items #23
+(k-best rep-exact DP), #26 (true order-1 offset pricing), #28 (adaptive probes) target
+exactly the periodic regression.
+
+---
+
 ## 2026-09-28: Multi-Hash Match Finder (salt-diversified tables)
 
 **Change**: New `MultiHashMatchFinder` (`Parse::MultiHash`, `Config.hash_count`): N independent

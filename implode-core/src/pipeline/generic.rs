@@ -44,7 +44,7 @@ use crate::entropy::{
 };
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
-use crate::lz::{MatchConfig, MatchFinder, BtMatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
+use crate::lz::{MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
 use crate::{Error, Mode, Result};
 
 /// Sequence flag alphabet.
@@ -290,6 +290,9 @@ pub struct ParseParams {
     pub lit_ctx_bits: u32,
     /// Whether the estimator pass precedes the real parse.
     pub two_pass: bool,
+    /// Effort level within the mode, 0..=9. Gates parser upgrades (e.g. Balanced
+    /// switches from lazy to optimal DP at higher levels).
+    pub level: u8,
 }
 
 /// Parameters for a mode at a level, for a chunk of `total` bytes.
@@ -307,7 +310,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // Neutron: 4 context bits (3 from the previous byte + the flag).
         Mode::Neutron => (4, true),
     };
-    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass }
+    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9) }
 }
 
 // =======================================================================================
@@ -851,6 +854,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         filter: params.filter,
         lit_ctx_bits: params.lit_ctx_bits,
         two_pass: params.two_pass,
+        level: params.level,
     };
     let seqs = parse_greedy(buf, start, &cheap, false);
     let mut h = Hist::new(1usize << params.lit_ctx_bits);
@@ -881,10 +885,6 @@ enum Kind {
 /// Create the appropriate match finder for the given parse strategy.
 fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> Box<dyn MatchFinderBase<'_> + '_> {
     match cfg.parse {
-        Parse::BinaryTree => {
-            // Use BtMatchFinder for binary tree parsing
-            Box::new(BtMatchFinder::new(buf, start, end, cfg))
-        }
         Parse::MultiHash => {
             // Use MultiHashMatchFinder for multi-hash parsing
             Box::new(MultiHashMatchFinder::new(buf, start, end, cfg))
@@ -1555,6 +1555,10 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: &Mo
         // Fast mode is single pass, so the estimator is a *sample*: the parse itself
         // always uses the real configuration.
         Mode::Fast => parse_greedy(buf, start, params, false),
+        // Balanced upgrades from lazy to optimal DP at higher levels: the DP's price
+        // tables are already built (two_pass), so levels 4+ spend parse time to
+        // approach Neutron ratio at a fraction of Neutron's search budget.
+        Mode::Balanced if params.level >= 4 => parse_optimal(buf, start, params, models),
         Mode::Balanced => parse_greedy(buf, start, params, true),
         Mode::Neutron => parse_optimal(buf, start, params, models),
     }
