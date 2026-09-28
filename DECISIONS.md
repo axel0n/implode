@@ -1,0 +1,139 @@
+# Design Decisions
+
+Each decision records a one-line rationale. Detailed analysis lives in `BENCHMARKS.md`.
+
+---
+
+## Format & Container
+
+| Decision | Rationale |
+|----------|-----------|
+| Magic `VDX1`, version u8 | Single-byte version is enough; no need for major/minor |
+| Little-endian fixed header, big-endian TLV | Native loads for header; TLV matches rANS stream order (big-endian state) |
+| xxHash64 for checksum | Fast, good avalanche, no crypto needed; CRC32 too weak, SHA-256 too slow |
+| Independent chunks (not linked blocks) | Enables parallel decode; ~1.5% ratio cost on text is acceptable |
+| Chunk table at fixed offset | Enables mmap/random access without scanning |
+| 5 separate rANS streams | Per-symbol models beat interleaved single stream by ~3% on text |
+| Stream order: Flag, Literal, Length, Offset, Offset-Low | Matches decoder's natural consumption order |
+| rANS reversed encoding | Proven necessary for forward-only bitstream; `x = (x/f)*L + (x%f) + c` |
+| `UNIFORM_PRIOR = 1` added to histogram | Two-pass encode is panic-free; wire format is exact without prior |
+| `SCALE_BITS = 12`, `L = 4096` | Fits in u16; renorm at 2^23 fits in u32 without overflow |
+| `STATE_LO = 1<<23`, `RENORM_SHIFT = 19` | `x_max(f) = f << 19`; `STATE_LO = L << (RENORM_SHIFT - 8)` holds |
+| Payload = `[state_be][renorm_bytes_reverse]` | Decoder reads state from front, renorms from front |
+| TLV lengths as u32 varint | Compact for small, handles large; varint = 1-5 bytes |
+| Chunk entry = 16B (u64/u32/u32) | 64-bit offset for >4GB files; 32-bit sizes sufficient per chunk |
+| `MAX_MATCH_LEN = 273` | Single token never exceeds; fits in 8-bit length code |
+| `OFF_CTX = 6` (7 contexts) | Bit-length of offset; 7 rows × 224 alphabet = 1568 model entries |
+| `OFF_ALPHABET = 224` | Covers high bits of offset with low 4 bits raw |
+
+---
+
+## Content Routing
+
+| Decision | Rationale |
+|----------|-----------|
+| Magic > Extension | Bytes don't lie; catches misnamed files |
+| `.bin` not a model extension | `.bin` = firmware/dump/db page; routing to "model" would be confidently wrong |
+| `.gltf` = Text, `.glb` = Model | glTF is JSON; GLB is binary container |
+| Passthrough = routing decision, not pipeline | User must know when we gave up; wrapped in container for consistency |
+| Already-compressed check = magic + extension | GZIP magic is authoritative; extension catches `.tar.gz` as Archive |
+
+---
+
+## LZ Matching
+
+| Decision | Rationale |
+|----------|-----------|
+| Hash-chain matcher (not suffix array / binary tree) | O(1) insert, bounded memory, good enough for ≤8MB chunks |
+| Fast = Greedy, Balanced = Lazy (1-ahead), Neutron = Optimal DP | Classic tradeoff: speed vs ratio; lazy wins ~2% over greedy |
+| `lazy_ahead = 1` (2 at level≥6), `lazy_min_gain = 1` (2 at level≥3) | Standard zstd-style lazy; lookahead 1 catches most |
+| Depth = 1+level (Fast), 8+3×level (Balanced), 32+12×level (Neutron) | Search budget scales with effort |
+| Chain3 = on for Balanced≥3, Neutron always | 3-way chain walk catches 2nd/3rd best at 2× chain hops |
+| Match window: 1MiB (Fast), 8MiB (Balanced), 64MiB (Neutron) | Larger window = better ratio, more memory; chunked anyway |
+| Separate `chain_mask` from `hash_mask` | Chain period = window; hash period = bucket count; must differ |
+| `MAX_CHAIN_ENTRIES = 1<<23` (8M) | Peak ~32MiB/worker regardless of chunk size |
+| `DP_BLOCK = 1MiB` | Bounds DP arrays; rep state carries across blocks |
+| `probe_lengths`: 3..8, max, max-1, powers of 2 | Full sweep is quadratic; these capture period & max |
+| Length codes: 16 direct + 8 slot | Balances code space vs extra bits; tiles 3..273 exactly |
+| Offset: 4 low bits raw + high bits slotted | Low bits most entropic; slotted high bits compressible |
+| 4 repeat offsets + `REP0_SHORT` | Covers 95% of rep matches; 4 slots = optimal tradeoff |
+
+---
+
+## LDM (Long Distance Matching)
+
+| Decision | Rationale |
+|----------|-----------|
+| LDM = separate hash table, step grid, single-slot frontier | O(1) per step; finds matches > window at low cost |
+| Enabled by default for Balanced/Neutron ≥ 8MiB | Build cost amortized; hurts small files |
+| Step = 2 (Balanced), 1 (Neutron) | Tradeoff: denser table vs CPU |
+| Key length = 8 (Balanced), 12 (Neutron) | Longer key = fewer false positives |
+| Reuses normal length alphabet + order-1 offset stream | Only a distinct flag (`MATCH_LDM`) needed |
+| `looks_promising()` heuristic | Avoids building table on random data |
+
+---
+
+## Entropy Coding (rANS)
+
+| Decision | Rationale |
+|----------|-----------|
+| Table-based, branch-light hot loop | No `std::simd` on stable; isolated for later SIMD drop-in |
+| Two-pass encode (estimate → build → encode) | Forward rANS impossible; backward needs models first |
+| `estimate_hist` uses cheap parse (depth=2/6, no LDM) | Fast enough; histogram quality sufficient |
+| 5 streams with independent models | Context separation > joint model; simpler decoder |
+| Literal contexts: 1/3/4 bits (Fast/Balanced/Neutron) | `prev_byte >> (9-bits)` + `prev_was_lit` flag |
+| Offset contexts: order-1 by `off_ctx(prev_off)` | Offset context matters; marginal prob used in DP pricing |
+| `price_off_avg` = context-weighted mean | DP doesn't track prev_off; mean is least-wrong estimate |
+| `Model::from_histogram` adds `UNIFORM_PRIOR` | Guarantees non-zero freq; wire round-trip is bit-exact |
+| `RansEncoder::put_run` takes index, not model | Encoder has no public `new()`; seeded by `finish()` |
+
+---
+
+## Dictionaries
+
+| Decision | Rationale |
+|----------|-----------|
+| 2 built-in: text (code), prose (docs) | Covers 90% of compressible workloads |
+| Trainer = greedy frequent n-gram (not COVER) | Suffix array is vNext; this is 100-line drop-in |
+| `df * (len - 2.5)` scoring | `df` alone = whitespace; `df*sqrt(len)` = bad head starves tail |
+| `KEEP_PER_LEN = 32768` | Pool must exceed final selection to fill budget |
+| 64 KiB target, min_docs=2, n-gram 4..48 | Fits L2; doc frequency = format-aware |
+| Dictionary = prefix to match finder buffer | Offsets resolve identically encode/decode |
+| `DICT_FINGERPRINT` TLV (8B) | Catches mismatched dict silently producing garbage |
+
+---
+
+## Parallelism
+
+| Decision | Rationale |
+|----------|-----------|
+| `PARALLEL_THRESHOLD = 4MiB` | Below: single-threaded avoids rayon fork overhead |
+| Chunk size: 2/4/8 MiB (Fast/Balanced/Neutron) | Neutron wants large chunks for LDM/DP; Fast wants small |
+| Chunk count = max(ceil(total/target), threads) | Always enough chunks for workers |
+| 64 KiB alignment | Helps hash chain alignment |
+| Rayon pool = threads (clamped to chunks) | `threads=0` → auto; never more workers than chunks |
+| Verify on by default | Round-trip correctness > performance; costs ~1 extra decode |
+
+---
+
+## CLI & UX
+
+| Decision | Rationale |
+|----------|-----------|
+| `--mode fast/balanced/neutron` + `--level 0..9` | Mode = complete config; level = effort within mode |
+| `implode dict-train` produces raw or VDXD | `--raw` for built-in; default VDXD for portability |
+| `verify = true` by default | Silent corruption is worse than 2× CPU |
+| Microsecond timing in bench | Sub-ms compress would show as 0ms |
+| `--dict text|prose|path` | Built-ins by name; custom by file |
+
+---
+
+## Non-Goals (Explicit)
+
+| Decision | Rationale |
+|----------|-----------|
+| No real media pipelines | Stubs only; groundwork for vNext |
+| No GUI / network / encryption | Compression only; UNIX philosophy |
+| No SIMD on stable | Isolated hot loops; drop-in when stable |
+| No `std::simd` / nightly features | Must compile on Rust 1.97.1 stable |
+| No COVER trainer | Greedy n-gram is sufficient for v0.1 |

@@ -1,0 +1,18 @@
+[package]
+name = "implode-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Implode Engine command line interface"
+
+[dependencies]
+implode-core = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+
+[[bin]]
+name = "implode"
+path = "src/main.rs"
+
+[dev-dependencies]

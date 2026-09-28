@@ -1,0 +1,45 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Benchmark outputs
+bench.md
+bench.csv
+bench2.md
+bench2.csv
+bench3.md
+bench3.csv
+bench_final.md
+bench_final.csv
+
+# Corpus data (large, regenerated)
+corpus/
+!.gitkeep
+
+# Tools (downloaded binaries)
+.tools/
+!.gitkeep
+
+# Temporary files
+*.log
+*.tmp
+C:/tmp/parse_optimal.log
+
+# Test artifacts
+test_*.txt
+test_*.vdx
+test_*.dict
+final_test.txt
+final_test.txt.vdx
+final_test_restored.txt

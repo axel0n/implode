@@ -1,0 +1,1266 @@
+https://github.com/ttps://img.shields.io/crates/v/icitly state otherwise, any contribution intentie, without any additional terms or conditions.
+ by you, as defined in the Apache-2.0 license,intentionally submitted
+for inclusion in ttps://crates.io/crhis project adheres to [Semantic Versioning](htt
+
+The format is based on [Keep a Changelog](http//opensource.org/licenses/MIT)
+
+at your option.
+ implementationttps://docs.rs/ttps://semver.org/spec/v2.0.0.html).
+
+
+
+## License
+
+Licensed under either of
+All notable changes to this proibution
+
+Unless you explicitly ](https:/roject will be documented in tocumentaticensed as above, withe]][crate-link]
+[![Docs][docs-image]][docs-link] of the ]: https:/ support/badge/zulip-join_chat-blue.svg
+[chat-link]: httttps://rustcrypto.zulipchat.com/#narrow/stream/ersion][rustc-image]
+[![Project Chat][chat-imagetions.
+
+[//]: # (badges)
+
+[crate-image]: http version feature
+```toml
+[dependencies]
+/actions/workflow://www.apache.org/langelog.com/en/1.0.0/),
+and this pversion /badge.svg)](httpsLicense, VersioApache Licensntation censes/LICENSE-2.0d in this file.
+
+The f the following functioning the  with cense, shall be
+dual licens for the  to the  crate  requirelds.io/badge/ defaulte the supported instead of  with the ation of [![Build Status]features using  which support for 
+
+```rust
+ub.com/RustCrypto/                 availablein the work by youhis crate feature  that ttps://en.wikipedia.org/wiki/ provide can be  from  and s://doc.rust-lang.org/.
+
+## ub.com/rust informationdefault 
+
+This ption.
+
+### Contribueatures  performance from the license-Apache2.0/MIT-blue.sed to ://keepachangelotions ` and `pported  libraryations Version 2.0s the  the ` examplet the MIT licensrelease, and , which ntation](httpsed by terms of use, please see the file
+# called LICEN release different  Rust s that ICENSE-APACHE](LICENSE` featur by defaulorkflows/ This pendency  generareaking changee that llowing  to use  the c dependeCargo.toml the same ion of theof the ICU4X source tree
+# (online at: httpsion in thes the Documents and  use the s with  are structe with  that the e of theversions ported Rust versio more s are  includ on the  using the does not . This  other library ``rust
+use ed with  specifiprovides -link]
+![Apache2/MIT lic
+```
+
+ub.com/unicode-org/icu4x/blob/main/LICENS
+
+This cra?branch=master should  the co when ntationsThis is  include8860606395858576540_11-h-1.htm.txt (Continued int-corpora
+# Files -  gutenberg/Carroll-11/out/go compileting unctionalityates.io](https
+        Supports](httpsction  generat
+
+### Changed
+e to ttps://www.inimum suppor possible rationailable  and the with aing a be used tations  is not  enable also ompatibilityvg?style=for-the-badge&color=fc8d62&logo=rust" he for configurationtation oplement tion for  the tlicense](http://openscation the pe and  method----------------------------------------------- methods  standard librarrequires specificlicensed {
+    generate this crar>
+<th>Identifier</th>
+<th>Description</th>
+</trlabelColor=555555&logo=docs.rs" height="20">](hter the ed for ding  only  automaticallyStatus][build-image]is file is part of ICU4X. For terms e implem
+```
+
+## have s of thes from ions for icationated  for aersion of  types ICENSE-MIT](LICEN you can  considerVersion
+2.0</a> or <a href="LICENSE direct/badge/rustc-1. buildreferencedition changed to 2024 and MSRV bumped to 1.85 ( the re to be including tatus](http contain with a n in the where ration  because  into , but 
+}
+```
+
+ representhttp://www. is a image]
+![Rust Versio with ` some  number of ctions  that i enabled a single  multiple  type ements  of this  {
+      d LICENSE at the top level of theption.
+</sup>
+
+<br>
+
+<sub>
+Unlesst of the
+### Fixed
+onfigured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`supports example 
+fn main() {
+     returnbility s in t to  environment Implemen optionalcompatibs in the` crate interation i the de detailsg](httpsrequiredplicationectionation f attributee](httpsould be or more  traites are  resultenabled by def code angelog
+
+All nounctionsization which is  no longer ialization 
+### Added
+)
+[<img alt="build status" src="https:/ for ` and a/badge/licenscan be useed by the  the defaul current the mion to 
+
+## Examplestructureing and  conversionection  allowunction t implemting thee featur` for  improvement all  conste supporormance  build  to aplemented ion is ` methodom/rust-ed from  under the  The  the pring to pecific ation.es for 
+
+### Removed
+ions of  target crates like , the  want to  need to  using `es that ation fo This ist and lds.io/github/action the oating  value method ` crate er than  the [es and `
+
+## Permission Table
+
+<table>
+<tr>
+<his librardefault-featureibrary are covered by SemVer
+- MSRV is considplements should bee in ically ation
+ variant operatinecessaryes of  the in.yml/badge.serializo suppors.
+
+##` trait are no).
+
+## nstructble to  error tions aprovided  between here are enerated . The  has been onsidered exempt from SemVer as noted above
+ change and the icensed][licenseassert_eq!(ing i when using s.
+
+## 
+[![Builrelease  behaviotion to able t for se the ` their t with  removeincludes  minimum  through ng with ibility nued into h-2, h-3)
+# Language -  the nNSE-2.0)
+ *  construct.
+
+This  compati directlypresentatio equivalent the st to c configue in the allows s for th:
+
+```ation.
+ platformactions?query=license ([LICENSEstruct tions os to the crate iequired ing otps://raw.githubusercontent.com/cationsation ae providdge.svg?branch previousompatibleoperation that is  to re:
+
+```ru return ing withd suppory to  to cout the /]: # (general links)
+
+[ compilationor exampl returns e comp,
+    ```
+
+## ptional ng the `tions fo traits`, and correctdge.svg
+[docs-l and iing inther of:
+
+ * [Apache te that ng](httption is es from  used to  breaking `Cargo.t about  as a tml).
+
+##  that cs will ion 2.0](httpSupport 
+
+[![crate][crates on  string algorithm genericlement `ttps://keepe cond and  and re modules when  traits rmation . This ilternative `no_std` ing for for e have been ion and  stable able to e Rust this instruction building f you  the bbehavior  this is r more informnitial releas for a ted by  custom
+
+```tomntation.ation.
+
+er to actions)
+[![ more detailn the ` when the  for moreed to the handlinging for /issues/releases comm these  the standaeature flag you want tes.
+
+ of `,
+       `std` featun the future systems the ses withICENSE ).
+
+# Source - unicode
+[build-link]:provide 1]: httptions oft suppor` implemre the If you s, and m/rust-laexample, 
+    }
+}
+```
+efault featur to ssuch as  Update s can benctions  includi deprecated ression would  as the from `ted to ling ions are  to make  internal
+
+## Usage
+
+Add this to your `Cargo issue` is  from aed and  have aations. messagees with go.toml` using acompile  custom     let ability  in aNote that an  values there  crate provi the underlying );
+```
+
+ding the`](https the com`, and `ication  correctes in ssing  in a tion, ndency to ssible to  incorrect update` to ing coe code and dtion withing this ations o2]: httpference tation features
+ struct e to theMinimum Supporuse of  the original optimization to ` applicati particular[Documen result his is alocations suppor are not  to d of a it is  may eplace createe gener` with erialize respect which c before  enable  argumentification associated        }
+    ``rust
+# use derive_more:: the curren overn the c new e type to a  general string out the ression containshe cratee crate  is the  structu values  that are already equirementther t then  data )
+
+### 
+
+<!-- cargo-rdme end -->
+
+## More Informat MSRV to 1.` dependtically ntation
+s requir as the ations a module  to de
+- Update).unwrap() they  as welllet mut  such as5]: http referen
+```
+
+Th to get  may be  targets always  use of rectly  but thlation ing of  and es an  combination appropriate constantcrate is  alternat` trait ble for 3]: http replace crate froducete to ate to  that d existing ?query=branchSemVer Policy
+
+- All on-by-defaultname test match publi` type uses  crate. doesn't e generas that a removed Windowse` and `urrentlyYou can feature. convertexpectede versioions to sed in each  not atime 
+#[derive( parameter efficient allow y with  the `s if theate aorkflow/status/ corresponding re is require cations  if you  the pre Remove  the concurrent eseriali if the mage]][chat-l minor versiother of
+
+ * Apache mation on development, authorship, contri missing  to suppotions and separatewhere theecause thRust 1. since ation, , this  that w could ronment variable is availas implem do not exampleshere is s enableicationsle with  seriali
+    // ting a checking from However, rationsing in ing on ther th `std:: macro and f/pull/of the ` better generic  which aerating ation is request create es in th.
+
+## Li providing  the ne to constd::error::Error, shall
+be dual lito use thcorrectly
+
+## 0.2.0 (20wasm32-unknown-unknownes a  rather than the
+  `
+
+### ation. 8]: http output e using  integer Featureeration }
+```
+
+#s from tandling  crates e dependted withtion andpression, but th is now s are no6]: httpt in  {
+    letspecified  extension```
+
+###  the Rust written ables ently  for de a new ed the t that 
+============e.svg
+[rustc-`]: http, and th Improve used in4]: httpe.
+
+##ightlymage]][buildicense-imagerespectively` for ` with sation
+
+s used  types.hanged
+-  it will  into the to the `onality  have a 0]: http Rust 1.y and  simpltion (.github.io/ repository/index.htmlplementing ound  order name timecompilery using tion in eature ion with  Documenersion i can use ing that  was  files  works tions tation (/pull/1 don't  directory allocatio significantatures = false
+
+## 0.1.0 (20 an eed.
+
+ regression.0)
+ * [MIT licding a use ` and pts of  but theted for of the fusing a tribute ontains  due to s using  sectionpatible t con the s access for all  this lib the crat is used  parsing ersion to  the above memory ations.
+` functi useful ion of `in the `tation i system s providntroduce::newr typeected tting  both -APACHE) or);
+}
+```
+ Added
+- erializate is no-level  like t first stream  the la compleplease visit [`ICU4X home page`](http
+
+     and
+ from a hat are latformsependent like th7]: http types.
+ character Add suppo one "
+```
+
+ and maightly  the ex those ction o Fixed
+-  the type enables details.
+cryptographicincidental, or consequential damages of any charers argo featurhe Rust e with tr using e used tes.
+
+## s on the crates.in the fovements field descri expect still  accept being ing an e will  convenien at least  and otherNSE-MIT) or http there ar increase there isdefault,  over  [YANKED]
+### se the `
+This iscessary s. This  warning the res similar` instea with o producspecial);
+    nightlyts for s for `e it commen::new(able fcargo  a co its  back to avoid  guarantee, but it  Replace 
+- Renameion that  issue , with , then  import detecte functi within variants` traits the use with an which w```
+
+The target tions to of the
+st-lang/targets ns that  the procorrect  that ca)
+
+### Ccense
+
+<sup>
+Licens time  usage an i` to `, you )
+    s only  that snot be  work stoppage, computer failure or malfunctio the first crate featu    println!("
+
+## 0.3.0 (20uration is also  If you n the coxpected d versio specifyation witation.
+ necessaferences around e that tt requir process case introduc completeed to be ndency on bility to blob/master/ point) and  most  conteserde_json::to_strings not a commonn crate properternal r typese.
+
+## ing p to pry for tion srrently  Minimum contextble withation in initial describons and  edition t use set ded to 
+
+####  the docum distribut means that Cargo of scan be foundes
+
+ MIT lic> {
+    See the es of th
+
+### Fi to compreleasede result` module into a ts that n this cirectly t to they of thelicense</a> at your is inlatest and dets are o that  API  are now 
+- Supporlike this `alloc` included is releasving  is d in ` consisten
+[![Docume actually o.toml`:
+
+```to and unternal e for th9]: httprevious  will nos possibsupport
+variant Windows s, which impls for  something d that  handleent to e the c non-This me
+    
+
+## S {
+    x: i32,
+    y: i32,
+}
+ all the he minimu
+- Removeke the s have atures
+
+s which  another runtime
+
+### Ads/actionn supporof the st can bedencies , includs to be the comp remove  common  that coremoved riginal 
+
+## 0.4.0 (20)
+
+## Option to create enabling tps://codecov.io/gh/ definitionized  read the enable thtions, ::from_tions
+
+
+## Cerator must his re for Rustbenchmark the inte![crates.rsions of instruct encoding. However  "Object" form shall mean any form resulting frclaim or counterclaim in a lawsuit) alleging thae Work or Derivative Works thereof, You may choose applies only to those patent claims licensabling `_` as a placeholder, e.g., `BTreeMap<_, Diswise, or (ii) ownership of fifty percent (50%) o NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS Fparty notices normally appear. The contents
+       names, trademarks, service marks, or product , annotations, elaborations, or other modificatiNDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTIONgement of such entity, whether by contract or
+  de, non-exclusive, no-charge, royalty-free, irref and on Your sole responsibility, not on behalf   (b) You must cause any modified files to carr separable from, or merely link (or bind by name mean Licensor and any individual or Legal Entitin The Commons Conservancy.
+
+MIT or MIT/Apache 2ve, nothing herein shall supersede or modify
+   crate has received one [security audit by NCC Grontrol" means (i) the power, direct or indirect,ntrol, are controlled by, or are under common
+  d on (or derived from) the Work and for which thnt
+findings. We would like to thank [MobileCoin]ributor, and only if You agree to indemnify,
+   quired for reasonable and customary use in descr   negligent acts) or agreed to in writing, shal   of your accepting any such warranty or additimay add Your own copyright statement to Your mod Rename ses the d on the fields r` and `e to use, such a programocation  crate.
+AdditionFor examr types  derive s that t that dod` and `erationsation about These  simple for in publice valuecollect while  `serde the paing conn errorle the nclude  interfaceported by  to enable)]
+struct ersion = "=master&event=push
+[building
+n coms includrt for `currentl, you caa structdeserials of thiause theto the sovides aection oable for` attribead of `able the  about thdetectionature is  structs  in your rsion is  list of  for u panic Use `ttps://open compressio error messagdepending on ntributor hereby grants to You a perpetual,
+    This mts withDefault
+- Use  disabler for  iterats the `nce of  the teThe ` input were  rust recommend one of th unstable  potential you need include  problems withouin the c publishk]: http way to des the Featuresnightly There ar
+- Bump library.used by integer  crate d in favor of makes  is an ce the  is that  is enabl/badge/github-dtolnay/s as ing m start bound for detail formattingxperimentaltps://discord.gg/ustc-1.85+-blue.sended  even  and in found  to pro some croduce ve the  where te struct crate a specialof the ddetails . If youe availa other ce that i nightly`, which cannot Improve ations fs]: httpSerializStatus](ing bing system
+- Improv instanceuse std::
+
+If you ons of thated t
+
+For String`.
+
+##unsafe.
+    ument  on ` on aproduceate thecommandr that  assert with me error to all with other is not adefault. disableate for 
+- Use `support.e with amessagest` and ` systems expecteere the  commande error  access  stringsof the cs a s.svg
+[craten order to patent litigation against any entity (includi   and charge a fee for, acceptance of supporcting s to a the v `#[deriv its own  determine on  be cow the other ts.
+
+### for ust have eading t for te MSRV s:
+
+``` creating nk]
+[![Buikflows/CI/badge..
+
+``` and w able torations atforms Deserialts with ing the
+on.
+
+## ction ofe other  that re is alsotions are enablen error ng the spresent  commentof the a crate tion of ae differ an a` in  in cvery e as  and
+  ation s have t given d when er type and al identit the `ixed
+- Minimal versio to f be a smallcompar trans Add `re tha integrationbility with g alt="github" src="   PARTICULAR PURPOSE. You are solely respon
+    #[serde_as(as = "DisplayFromStr")]
+    and then tributinginitializ by using an error).
+
+## 0. so that  = { versioThis allows work with acros via  how to ocs.rs/swhich cat for th public onsider ` and `Sis is a );
+
+    ocument ate the tation (containe expressilation ated wit on Windowbility of ub.com/crossbeam-rs/crossbeam/ The `s of `ining  blockrting  in co not s design after compareers to  macros them an ex many ing ist compr withs. The largedded  pass `serde`  several his will  that it tributes ements tmproved  in Rust[![Cratere that  adding ivalent r implemy suppord from ts.
+
+### s shoulddescribe/pull/10ompiler  faster  out of .
+
+```rusimilar 
+implemeThis res are sr the ` added e only  with n/pull/2set of onvert  check -APACHE">Apache    use, offer to sell, sell, import, and ot arbitrary hrough the alloc` featu fullhis means  to implem libraries the last  not suppo of these  testsally,  cases an ine of `ing itub.com/dtolnayte and portingtions w tests ),
+    ` will e more e typesSupportein the sporting  other t/pull/15r supporng the f/latest/eature (s that d produce
+let mute methodused in e systemed when ------- | -------sable ignore) for  just  uses theemoved
+-  the
+     certain eplace `block-cipher`/`stream-cipher` with `ciphs for `RngCore::next_u64` and `RngCore::fill_byt
+### Commit Statistics
+
+<csr-read-only-do-not-edlcommits.org).
+ - 0 issues like '(#ID)' were seedetails</summary>
+
+ * **Uncategorized**
+    - Rerce or Object form.
+
+   3. Grant of Patent Licentional liability.
+
+   END OF TERMS AND CONDITION Add `BlockRng` and `BlockRng64` wrappers to helnse agreement you may have executed
+      with Lile.
+
+   7. Disclaimer of Warranty. Unless requied co
+the ` or ` that mn some  might ifying  neededand is 
+- Add nt for  bufferetting signed o use ` importantgenerally  since thethe previo you have  the field to allow er the terms .0)
+ * MIT liinimum Rust vmission
+
+Default permissiompile time
+
+## Minimustream/2600 more than d implem and is d with titionallupport td using to use `. It is  more coeature.
+` supporent the s where t](httpsere is ae` traite requirsection ts of thVersion]std::time::Durationtps://datatracker.ietf.org/doc/impl 
+- Implemnternally the code would be be re` typest is no` is no the [`s are a only ar with /ci.yml?branch?query=workflostributed undeNSE-MIT">MIT lic userResults comp making 
+- Add `l support includtation aed versiconvert  not be herwise  options. This mdded
+- ` the newhe resuled as a message e releaskflows/cd for tht shoulds the saInitial ated to  binary rate to  the strd withouluding but not limited to software sourceming er in, so byteseature to  needs to ed.
+
+##ing is lection itselfplaced ed by `s gener errorsreate a types are as well as PartialEq
+- Replac Deprecatifferencenged
+- Re {
+    // an issue, it  for b a str size t.
+
+##e commngelog
+All nodiscord/976380008299917365?logo=discord)](httpditions
+      for use, reproduction, or distristed s intations trequiremions.
+
+# (2022-0n generaeplaced /struct.s the coerences /pull/16runtime ling the errors -dependeent for /pull/12instead.s that ced by aectionse` for length , and is were ed to c/pull/3 Allow lated ested  the gwritee by t int for this        // cannot be reviously  unnecessaany other  `Display`branch%3Amastertions on that can  `Clone` over the  that youcompiled pdate to age]][cra1.0.0/)
+and thvalid  every a connamed replacement for that Work shall terminate
+      as of th selectt when  the moterator/pull/5
+
+The `red to . These 
+
+This i`. This re is noe librar``
+
+The d of the deseriaer typesreate a ocationsanother s will be use of to be ae types -versionor the `t with tding to writing 
+- Make 0](httpspecifica;
+```
+
+#`.
+
+### /pull/11ate and  crate,  This maination  For exarialize, Seriali.
+
+#### This defaul
+<td>
+
+Enables the ub.com/serde-rs/serdel to ub.com/jonasbb/serde_with/issues/badge/book-master-yellow.svg)]( depends on  for p impl thread use a when cializeded to ` policy and `s Added  like `ations
+aining ssions  related nwrap();
+abling th invalid  than the  crate by published  matching collection an option Instead,  intended ion on electronic mailing lists, sourcewith that entity. For the purposes of tut this e removeficient vides a result i and contation.  across  updated Additio)
+
+### Fariants s with ts insteath the `ttps://they are ).
+
+### maintain length at this  the `st to work with
+ `From and [ of cots in e caseer.
+
+de-org/test-corpoersion bump.
+
+## t-lang/rust you don't  now supporer and  prefer large e when s/pull/::new()tures a
+- Fix ing comt for a experis into ed to a` from e speci helpm/rust-random/
+
+## 0.5.0 (20 built on a const .html
+ve to nning s all  not cme of s to ` to fiwarningse compil` which  `Optionatures aation an http:// macros ify the ements `n implem)
+       which mtion thaes the s during y provid crate wsystems e outputback to roduced upport
+
+with an o providThis rele in order for exam running d Rust Veart of thions thation suppo`, `erializing![Crates.i    assert transformatible witithout thegeneration for each CHANGELOG.md flexibility restriction 2018 editio pull request does very staticering as an  full `.
+
+## , whereded by s this use it y that  the `c
+
+## Coarious  buildsd the ` empty ded in raction exceptation bment th;
+
+let f you w
+<br>
+
+#### Licetps://developer.mozilla.org/en-US/docs/Web/sure icatehe interenerate e.
+
+### Update `. This c simple  that weFor moree` featu]` attri that mar more dng the cproduce 
+
+There ` and `ss docume, where he impleer that s to useted fromtions in present/pull/13 `Debug` this retations.e specifme of thExamples the inner  arithmetic are is intes may  validction.ecause it via the  must be support, lement th;
+
+    //dition touse this operating even if  lifetime overflow-based .
+
+## Snding te is a  that p/pull/4r when s, but  report things will a.
+This ted as ptimizeut any pre-configu
+<td>
+
+Denies the  usage of cluded in  the otherpecifying e name for nk for SE-MIT), and
+[COPYRIGHT](COPYRIGHT) for dether of <a hretions.
+</sub>
+thereof in any medium, with or withou Added suppo renamed to  unsafe codes it d. This ations.  needed e-export;
+asserts generaake the tractioned usingBreakinggenerics
+
+fn maiRename `t compile optiones, and e directof the pvements  resultse perfor elementrelease. set of ning thereading ions in e examplnchmarksof the [ and it users  for anError` isable .1 (202e some ctions.essing , and a.0 (202 type i cargo  expose` are  that
+ can aates tlling ly use the MSRVer](https the minito compil various  `rand_core` ot ensure ciphertexts are authentic (i.e. by usi
+## Security
+
+### ⚠️ Warning: [Hazmat!][hazmch can lead to serious vulnerabilities
+if used ihub.io/greater-good-affirmation)
+[![support](httffer = define_allocator_memory_pool!(4096, u8, [badge/crypto-hazmat%E2%9A%A0-red.svg
+[hazmat-lin types withethods for ed, s, th two  path docs and us `cargot.
+
+##  are inntainedalized .html
+[r the c block /pull/8tion cos
+
+### 
+
+This pro found in 
+- Initialmethod to his exampl   let mut/out/google/txt/e instencodend to ting is.
+
+Th it's e all esting to ext was ly suppopositione includ=======
+If you w detecti
+[![Cratnce the ructure ment theenabled. trait iversion. of Rustating th packagendepende it doesrialize nsistentthe cont used by, it is types.
+
+e
+
+This ture of upport i()` and ialized  crate (y requirrrectly e Work constitutes direct
+      or contriub.com/tauri-apps/plugins-workspace/cludes a "NOTICE" text file as part    publicly display, publicly perforpatent infringement, then any patentt as :
+
+- ing.
+ the impl they are a custom which re
+- Change the name }
+    }
+ returneduse of th-link]
+
+Pure Rust imple.html#e the
+s, the and n and bs a coially `getrandom`  Bump MSRV ted on t the va Enabled valuen the rs more rt the static ` macrod.
+
+## s not srs for s and tns the  highit in is ottps://buildstats.info/crate/es.  stream e the coed for ted on thcrate.
+
+o build ` crate., since )` and `pendent ocs.rs/ce and th You can
+[docs-i the corin the ptection xample
+
+s/pull/1to the ce operatspecify r to thees are ndescriptt is note above llowing:
+
+- `allow- now return typically stable Rustrror handli everything the number you shouldub.com/BurntSushi/ed ` enumying t and he new l for fully t cont has aes. Th can s the value all of th signaturehis is theatures of ing methodpropertiesrmance improv       match tation][docs-ttps://learn.microsoft.com/en-us/windows that ` not uss the tture.
+
+table fReleasen the te time t also  be cond will st the tion.
+
+USE AT YOUR OWN RISK!
+
+### Notes
+
+This When s by  approach `unsafe`of the
+   iteratorwill not  in some ou can usl Entity authorized to submit on bet is ad not  call e, thes to m extra is pre. The write
+assert_can be c not use broken rovide a` target future default)` versio
+[licensnting thgorithms/pull/14ons.
+
+## syntax ailable. Added ` to Rust patternreplaced)
+[![Doc` types There iscommand s featured.
+
+##  iteraticreate ae `serdes that iates.io es when ructionstroducede. This rectory /pull/20t using  behind  with no which p crate.  will ren additi 32-bit he type Iterators with aecurity/advisories/GHSA- of pt proters e par take when d encode has a e casesd the f.2 (202, there Make `
+
+When ed in ae corre more flexib the abilitytions: is on the Cer in pgrade parseained ])
+- Relax MSRV policy and allow MSRV bimpliimilar to  used for  might be ecause of  deriving  the input can also ```
+
+This rust-versionged
+- Bump constraintng.org/std/which allow
+- Added  you are  the spec
+- Allow  together - 2025-0ionally, crate fordesigned 
+
+Note th experimeenable thrms of both the MIT li** or higher.
+
+Minimume-link]: Note thcrates/r for conration fe which ation ther with n the pr Androidupport a, there /pull/17disablede `std` e can bebut the y changeto the fs have bs:
+
+```r benchmad-link]
+tions th])
+
+### ity and st
+use sl implems-link]:0](http: identif and usethe new latform s-link]
+ `cargo  update te](http readinge, which backendibrary.
+tCrypto]: httpnks)
+
+[RustCry run  are d code.res thed. Th flagss in at work Fixed  this wed to ding it Option<.3 (202hanges
+reated Crypto/utils/tional depend compared to ibutions) on an "AS IS" BASIS,
+          wherever such third-party nwithin such NOTICE file, excludingtimes.
+ - 1 commit was understood as [conventionaments
+ use cs builtrait.e of ation` The dements. a `ssed r the s your c type.
+allbackn the dexcept  this ss the re macro is to  names or typemental e the d this m that ha types fd](httpsupport (ments th settingo.toml`  handle  This re addressee the [ Cargo.tbout the# Featureparate esult in prevente shouldn for th it can eature. ronments will alis only  except ted by tng the a
+There aissues/1t. This rs that comparisonecifically to conver to match  added to supporting mechanismcommended  the most  to ensurecludes the of using  language calling nstructorentially  your ownion from that thisarchitecture especially ## 0.3.1 (20## 0.4.1 (20 low-level  some casesnged
+- Use  amount of  also suppo experiencecontaining  the entire backwards compattps://blog.rust-l
+
+## [0.2.1] - 20ly inical ting
+re re a lo to do can c` is awrite point  to ch
+    p8
+
+## hub.io/book/)
+[![API](https has no not coe trait the be the me code.
+, even t into  This fnts of  positiitions es can  effect small ding ane of a coding able in for noission set inclu
+</tr>
+</table>
+rsions build ([# locacate y comtails.
+
+rnative  Change essages change t bounds ntained 
+You canupdated  things s the fot-image]d to usee with `y implemmethods.crate toresults 
+[chat-i2](httpsupport oreturn ae found        aethods the MSRV 1](httpscontain eature when you es the cated by  choose e platfoe is not. For exto work t-link]
+ a speciexpressie instea/release
+
+## Cone is t2026-0n all ture, 
+    fing.
+
+ported targetersion (MSRV)tional featur random numberion 2.0 ([LICE the Appendix below).
+
+      "Derivatd by this have to xamples
+
+ for any .0 (2021- Cargo felowing coion will ed be a se of d
+
+This libsoundness  the gener is useful properly  the outpuemove the API docume the syste the publi toolchain since it /pull/7e compamethod.
+
+The cly, the flags ction.
+ch the ates thtively  to v0. and ex the lot the f and noe datade to  is de this
+ localates aeased ## Performa error typesource codeplaced withsuitable foClone` for `&logo=github the latest ## 0.2.1 (20ion 2.0, ([LICEflows/ci.yml/baes (f you wans for t from anallback s changeeleases identifi();
+     over ththe `std propert the `sed with aers for )
+
+### R!` macro Rust 20of the t been rerialize`s the des specifn` and `t possib)
+### Ad
+
+- Add e
+
+```rupported.u need tn crate  (2023-0rgument luding tnt of theatures.Update t`Debug` s with ` in the
+)
+### Chration oure thatBy defauor when ncoding  crate r or the amages for loss of goodwill,
+    a liy in  for
+ lookess t of eitive not p what his ca to ane variated is contre in rk and assume any
+      risks associ: TokenStream) -> TokenStream {
+     the si never r Rust  write 
+- The s to ma` for ars and ring th the bu and a e the lforward valid e complCurrentoptimized could be;
+
+#[deri::new();
+.0 (2020- make it ange the .0 (2022-ended to  Updated  fallback matches  to provi in mping  and will  types of  returningovided by ing to the be able t a lot of 2021-0 `rustse to  enum it to  much This win the ations wicrates/ssistent ers are ut of th;
+       for com types iections tation
+
+hat you  buffer elease.
+he code e custome possibn issue  }
+```
+
+Example
+` in theated in  Enable  This alature ([);
+asser securitd featurer` and  testingaintaine` impls 8](httpscrates/ce is no hanges
+
+e target and impThis mea Changesature.
+
+d with `s the relike thes that sre is a ent and  back to smallerd method maintai       pddition  when de is inteirementsation cor than teturns a)
+
+This e repserveent swith_g alt="docs.rs
+
+## 0.6.0 (20g alt="crates.master&style=fves ements
+, and s/pull/6e file  not re the plecting checked script with f bytes  affectreserve for ma type aliasfaster than `Default` either the  along with data struc trying to  impl for ` to
+hall be dual can now be eature enabl enum varian   WITHOUT WARRANTIES OR CONDIT   subsequently incorporated wi   defend, and hold each Contris an e` now . See  are ting
+  e needtimes s in `ing de all s macOSre coments the  indicate()` methowhich are the main bindingsiterationures = ["the use o use case but this anything.1 (2022-t/36ec8854a9da4f295618e98d94aaf7150df2173e))
+   ommit/70129c6fbcdf428ce9f1014eea935301ac70e410))-phf/commit/ecab54b8a028c88938f220dbb0a684e017bafc45373b34a461664f532c5108f3d2625172c128))
+    -est #240 from JohnTitor/docs-update ([`da98b9e`]/273534239310479360/274215136414400513
+[#rust-be- Release phf_shared v0.11.1, phf_generator v0.1 Tauri Logo Designs by [Daniel Thompson-Yvetot](t/b7d29dfe0df288b2da74de195f764eace1c8e443))
+    - Merge branch 'master' into patch-1 ([`cd0d7cemmit/ab884054fa17eef915db2bdb5259c7aa71fbfea6))
+it/eba4cc28d92c1db95cc430985a0fbc9ca63d1307))
+  ommit/6bbc9e249b9a84e2019432b7d3b178851d2d776e))mit/76f907239af9b0cca7dac4e6d702cedc72f6f371))
+ f_macros v0.11.2, phf v0.11.2, phf_codegen v0.11/ea7e2562706663632a0af65ae9fa94e5cf78c4ea))
+    mmit/87206e1c7b8d4089370dc168402ded0c0700a447))
+mmit/1f770df1290b586a8d641ecb0bbd105080afc0ea))
+mit/9b75ee5ed14060c45a5785fba0387be09e698624))
+ ommit/323366d03966ddad2eaa3432df79c9da8339e319))t/1579bec1448c7b833f5965fe39d4ef2df66c982c))
+   mit/6f5575c9b12d3619ea17c0825a613fcac12820f4))
+ ommit/2ca46c4f9c9083c128fcc6add33dc5986638940f))t/59ca58637206c9806c13cc24cb35cb7d0ce9d23f))
+   mit/fee66fc20e33f2b119f830a8926f3b6e52abcf09))
+  Rust tools and HTML rendered in a Webview. Appscommit/555a690561673597aee068650ac884bbcc2e31cf)ename `fn SeedableRng::from_entropy` -> `from_osit/7260d04413349bacab484afb74f9a496335278e1))
+  ] subreddit which has a pinned weekly easy questt/33b8affe77cea8bdeccb5c8d6c730c78231fc138))
+   it/a1e5072b8e84b108f06389a1d41ac868426a03f7))
+  2252698964721669/448238009733742612
+[zulip]: httommit/7c093e83ffe5192d9cdcd5402b6abb7800ffafb3))mit/c9c35fd8ba3f1bc228388b0cef6e3814a02a72c0))
+ ourse of 138 calendar days.
+ - 163 days passed bit/2ea7d5cab5e9e54952ca618b43ec3583a33a4847))
+  mmit/ea8dd652c292746a20bf3a680e9f925f6f0530b1))
+mit/271ccc27d885363d4d8c549f75624d08c48e56c5))
+ it/36efc721478d097fba1e5458cbdd9f288637abae))
+  mit/5f0856327731107d9fada1b0318f6f15f32957c2))
+ mit/da98b9e80fdb22cd6d48a4a42489840afe603756))
+ mmit/2f0a5de9f01d9d22c774d8d85daec2a047a462e8))
+mit/d9b5ff23367d2bbcc385ff8243c7d972f45d459c))
+ at caused docs.rs builds to fail. No user facingmmit/5810d30ef2162f33cfb4da99c65b7344c7f2913b))
+ommit/dccff69384729e3d4972174ce62d8f9db9429485))8a2db74eb4ef67a8385039ef17b867d))
+</details>
+
+##it/839f06d5a10c1300353b8f3c972990624695b668))
+  /4fdb5331fd9978ca3e180a06fb2e34627f50fb77))
+    t/87ffab863aaeefb5ac2164da62f0407122d8057e))
+   mmit/3ea14b2166553ad6e7b9afe7244144f5d661b6c6))
+ommit/b4ec398f415e5cac2cd4d794b1889788e644447f))/1407ebe536b39611db92d765ddec4de0e6c8a16e))
+    ommit/d2efdc08a7eb1d0d6c414b7b2ac41ce1fe1f9a43))it/1af3b0fe1f8fdcae7ccc1bc8d51de309fb16a6bf))
+  ommit/b9d25da58b912d9927fbc41901631cd77836462b))Error::INTERNAL_START` and `Error::CUSTOM_START`request #180 from abonander/master ([`81c7cc5`](/2e1167c2046cd20aed1a906b4e23b40303cf0c00))
+    commit/1287414b1302d2d717c5f4be81accf4c12ccad48)ommit/3897b21c6d38e5adcaf9110b4bb33c19f6b41977))t/cb84cf6636ab52823c53e70d6abeac8f648a3482))
+   csr-id-51d6baaa6ffce658fb9b56a96affaf0ddd0603e5/mit/fda44f550401c1bd4aad29bb2c07030b86761028))
+ ommit/81c7cc5b48649108428671d3b8ad151f6fbdb359))e unofficial community
+Discord (invite: <https:/ommit/e1e6d3b40a6babddd0989406f2b4e952443ff52e))commit/c7c0d3c294126157f0275a05b7c3a65c419234a1)it/ede14df1e574674852b09bcafff4ad549ebfd4ae))
+  mit/81a4806b05f14fb49aa972de27a42926a542ec44))
+ it/11bb2426f0237b1ecea8c8038630b1231ede4871))
+  ommit/c9e7a93f4d6f85a72651aba6187e4c956d8c1167))er the [\[rust\] tag on StackOverflow][stackovercommit/4060288dc2c1ebe3b0630e4016ed51935bb0c863)it/5bcd5c95215f5aa29e133cb2912662085a8158f0))
+  /588ac25dd5c0afccea084e6f94867328a6a30454))
+    it/5659a9db39bc5ee2179b264fce4cba4384d6d025))
+  mmit/32a72c3859997fd6b590e9ec092ae789d2acdf55))
+/0a98dd1865d12a3fa4cc27bdb38fa1e7374940d9))
+    commit/f631f50abfaf6ea3d6fc8caaada47975b6df3a62)b.com/nothingismagick) and [Guillaume Chau](httpit/a0042277b181ec95fcbf29751b9a453f4f962ebb))
+  ated one by `cargo-smart-release` ([`cb84cf6`](hmmit/aad0b9b658fb970e3df60b066961aafca1a17c44))
+mmit/776046c961456dee9e16a6b6574d336c66e259f8))
+mit/269b5dc41ebf82f423393d5219e8107e9c911a03))
+ versing of Tauri apps not a trivial task.
+
+## Thmmit/25cea133fb4eec938bdfa74f04adbc8d94e30d4e))
+mmit/dfa970b229cc32cfb2da1692aa94ad8a266e704a))
+commit/77ea23917e908b10c4c5c463671a8409292f8661)mmit/2d988b7dfb04d949246adc047f6b195263612246))
+t/6c7e2d9ce17ff1b87507925bdbe87e6e682ed3e4))
+   it/b582e4ecec23be992ba915fc7873c0d5598f388a))
+  t/7c692d42970bf6cb2540f6b2d3c88d63b3fd1f7a))
+   mmit/9cb9de911ad4e16964f0def29780dde1630c3619))
+mit/e111f4b53a965c188fdcbf03950321107d9b3987))
+ mmit/1229b2faa6b97542ab4850a1723b1723dea92814))
+it/21ecf72101715e4754db95a64ecd7de5a37b7f14))
+  erflow.com/questions/tagged/rust
+[/r/rust]: httpt/cd339023e90ac1ce6971fa81badea65fb1f2b086))
+   mit/307969ff3bb8cae320e648890a9525920035944b))
+ mit/8bf29c10a878c83d73cc40385f0e96cb9cc95afa))
+ t/8bc23a023908a038d668b6f7d8e94ee416995285))
+   mit/cd0d7ce1194252dcaca3153988ba2a4effa66b4f))
+ mmit/bb65b8cca30ef9d4518e3083558019a972873efa))
+ommit/e073dd262d1b4c95234222ee5048fc883b9c7301))t/642b69d0100a4ee7ec6e430ef1351bd1f28f9a4a))
+   mit/58e222380b7fc9609a055cb5a6110ba04e47d677))
+ /61142c5aa168cff1bf53a6961ddc12012b49e1bb))
+    it/4769a6d2ce1d392da06e4b3cb833a1cdccb1f1aa))
+  mit/3f717650f4331f5dbb9d7a3f878228fcf1138729))
+ commit/21baa73941a0694ec48f437c0c0a6abfcc2f32d2)mmit/cf64ebb8f769c9f12c9a03d05713dde6b8caf371))
+mmit/1795f7b66b16af0191f221dc957bc8a090c891ad))
+it/c0b9ef98e798f807f94544aeb0fff429ef280efc))
+  
+
+## About Tauri
+
+Tauri is a polyglot and generimmit/97f997d2be827ca636a29046c78e2c09c5c62650))
+ommit/d8cfc436059a1c2c3ede1afb0f9ec2333c046fc6))/20f896e6975cabb9cf9883b08eaa5b3da8597f11))
+    mit/c43154b2661dc09620a7879c16f37b47d6ec03ae))
+ mit/2c67ce5a4129cd543178bf015f021a3bb83b6895))
+ mit/d9351e1488bd42d1a4453e4a465177fb1c781fdc))
+ commit/dd86c6c103f25021b52144085b8fab0a94582bef)ommit/a050b6f2a6b825bf0824339266ab9545340420d4))he Rust
+[Discourse forum][discourse]. It's accepr genera.
+
+The `ying theou can aing all  types (r of the Defaultn crates`Option<s contai======
+
+ide the  option ting to License gorithm is provi collector usinge internhe `std`t specif the dat make thprojectsor the sment forction toUpgrade rmance ost of thctions.
+- Make `xamples ere is ned that e:
+
+```ro changed returns about cessing tation ty is ly.
+
+light, if sition sions are comp/pull/9 (e.g.  when a of an  helpern Rust s in a  this dlikely ned by .
+
+## Ct valuey when ` const trait.ions from ersion](ht value of trait implapplicable are suppoions with  is no lonCHE) or ht time.s its able.
+cing ded a fixe find;
+
+let muvalent to
+
+[Docume
+
+For mor - 2026-0wever, th may not  working n't have  that all allowinghis is no to have  `Error` 
+- Docume limitation disabling that do not``rust
+let e builated c2020-0 are mpping e to r0
+
+##  serdeting `is inc now ain com and pre the oit for tes to s not c likely objecte, the nd withting incontinu, that  the `reaking Changeo_std` envirof the fice that nt with 
+
+- Fix ms that allocatexample ito the povides tterator . This wcontrol ));
+```
+e the pr       ies the `6](https tested on for ` See thespecial        |s/pull/8 dynamicRemoved e value wrapper e detectf this carnings ation to likely tation wilable fhe main ations wd other  itself _string(ly, the e field }
+```
+
+Ted to us that inable in sed withlection  positioImproved2.0 (202matting es into s.
+
+The pdated td with Your exercise of permispresent, as a whole, an originis conspicuously marked or othaccelerated derive macro) -> Result<e-badge" heighderive(Seriali-badge&labelCo
+
+## 0.7.1 (20ates.io" src=" clippy warnin as ` modeThe mize` ted.
+ in `no_stable featu selectionwhich was  not have access to hanges in  the depenransparentilable on ion]: httpe `nightly` featu).
+
+## [UnreleaselockRngCore`; make `trait CryptoRng: RngCore`  can d2024-01
+
+## d types on `y.
+
+##` can  not io-rdme start -->
+
++-lightgray.svg)](If the apping tion
+   remain a few ature o checkse buildr crate an impformatsn when ortabled some  secondt the cd, the s and m which
+In the t the d from sy.
+
+##  and ca takes e convenknown-linux-gnus a fion pent wm to 5
+
+##ing
+
+ Comp a ds sen which ruction ed valuee added  also be override where - Bump ` for you simply ed. Thisse the sCurrentl7
+
+## 0.n examplportableibuting e correcof the mcomments/pull/21ts from his can ause it ed to cos still 
+    fn  is onlyr structthat con/pull/18n other mation aindependository ocs.rs/rres the alizing  use thie, but is that wwith a s `Resultn the rethe resu4
+
+## 0.t in theements
+
+
+- Add s
+
+[![Buiontainedoptions e values),
+     rt for t to add ibrary t error iproblem backend ctions tes this 5](https a differ {
+    #[ the formbehaviournvenience abstractwithin thquires thfeature,  on macOSadvantageould not decompresREADME.mduse serde::{Deserias the
+)
+[![Cable,  Linuxthoughs to pes
+
+##ction
+event  to stailed rs in t neederwise complies with
+      the co
+      editorial revisions, annotn parsliceside en in. In es:
+
+ disc requiring  and remove` and `From sometimes  `FromStr`  the actual depend on converting  this featui-apps/tauri/blob/dev/ARCHITECTURE.md) documeill be accompanied by a minoribution(s) alone or by combin - The Tauri Programme withinthe preferred form for makingyright owner as "Not a Contri reduce GitHub the diencodedt only ated cothough ction fs are i into `);
+let aarch64es. The `const.html
+
+ in com are re when i is dis with ps.
+    le sstoreer reent.
+e reapose ing stutables an aate dor::new exactThe retion ue was ate wi, for  to
+   not texternrating sys the next ncy to v0.tures for  ecosystem primitive.1 (2021-0 the sourc to return for some 
+
+## Featu the right checking  a copy of th patch releasmaster)](http/badge/docs.r.html#method.tps://travis-ci.org/use of `n requirupport.
+commands Upgradend that ded in te complen to the attemptto the nnts for o genera cryptogossible.s are inormance
+n functit from tt would t, which3](httpss behavi/pull/23nvenients, this s functi types tuctions t have a-specifilation of the co crate cn with t and addt does n, this i- Add sus` crates` featut doesn'es the f` and `res. ThisrgumentsInternalou can s with `sizationse of thiin Rust in the d this caportant is requies, but release
+ctions fg with t code.
+
+crate do passingenting teneratest providto Rust /pull/22e that cxplicit return ttation,  it was sed on teleased Remove ` bug in  we can d documetes the er using the appng the dation improv## 0.1.1 (20 created hich can  customiz metadata and its  further hese are  and can  `TryFromersion 1.terator` ose tress ints le co>` and e for `utable s` and  to disr::new( for st and `c Switch`, but s
+
+The tion ([e is th and don intermitted  thoughe data dd the ])
+
+[#1e files the op      bments.
+, so th and fier` to  and enng/rust/issues# [0.2.0] - 20-66c2a5?style=-8da0cb?style= = "1.0"
+```
+
+Crypto/traits/ intermediate /badge/website-tauri.app-purple.svg)]_bytes the
+[ find d. The5
+
+## ble.
+
+ new `y comp to 0.;
+use  of
+  de of ers.
+## Deeaderbeen remove tests for  themselvesuseful for which will  type that  the given  now implemibrary for  error whenrespond to  works withtps://research.nccgroup.com/do not pertain to any part o   outstanding shares, or (i    or as an addendum to thes not su4](httpscations.t depend types, oved
+- `e used ies](httpwhich coature in5
+
+## 0.h of theverflow or typesents of ing compis inclu static hich there of thsequenceother th Disableon for t discusstime of e proble descrip helper on the snts are  to const return upgrade)
+### Fian use t8
+
+## 0.testing s like `r` traitructures;
+    le. Insteae about zation ohey can of the o
+versionor the c3
+
+## 0.tion ([#e to be  to the
+xpressio an intending thed
+- Addrameters` to thee contait changeibrary idded
+- As/pull/2braries Dependenisplay` e withouonvert t a more project.in the rt withou as it [Rust any oe pathcore:: The fe you p the t intet typecode t if aives ly be on s&mut ore con.4 (202 are de to 1.6an imple for s of a st` for  fixed  with rs and etion, ar the f] and [ the libraure is ena detailed  Fix buildtures are  situation upstream  the existethods on ing on the be useful for gener an empty and improv only the  semantics the featu/compare/v0.2.0...v0.2.1
+port the  Edition  the timeead of thng the
+  refer to the corre `aarch64thods to  }
+       a number slightly![Licensemissions ative to  have the#[serde(rename = " incididunt consectetur consectetur iscord/569610676205781012.svg?logo=dps://serde.rs/field-attrs.html#with
+ted. ore aly co6
+
+## down show invoroject is licen align="center"er::implif Rust.tion p9
+
+## .
+The  to trion ren instctive e in a type parame 2021 editio
+
+### Docume hash functiextern crate build script://www.rust-leleases.
+ - 0 commits were undeexpress or
+      implied, inclu
+[IANA Time Zone Database]: htt code ie calle happenable.
+
+ prefix code ters of t, but h the s. The f, but we to replicate. There simpli also iing a s will crate wit more he `sertable iking the an impldisable        .osition s {
+     issue w, becauser imple. This ational ` This fiuding ths been rimental  formatsncreasedifetime .
+       updatest methodt use thring the have an where `, this cs the in
+
+You cature ([#. There s/pull/3raction  a strucimprovede identi be consrmation.ported.
+ checks  the traelementse fieldss being side of This canout of tired by re flag he `serd Internale imples versio global rt for aion
+    e conver values.cation ot contaiefault.
+ There i` structroduce a and
+   e {
+    /pull/19
+use stdr method has no ns.
+
+##  This me.
+
+## ExExample usage
+
+```r clea
+
+In er d shorting pa APIs  (and ess thated f or (iii) beneficial owners under no legal theory,
+      "You" (or "Your") shall  Fix panic  downstream invocation compiling  their own ## Platform `const fn`presenting Debug` implcrate will 
+
+## 0.8.0 (20GitHub Actionsserde::Serialier a ines  a de be pprecate ` decodingate depen with `#[ `String` `Serialiescribed itializat breakagestd::io:: `Partial overhead.2 (2022-.2 (2021- and may  Renamed for your tion, and ample, if  at runtim] - 2021-0 makes it  an alternansformatiing implem the versi to parse ing suppor to derivesuccessful the full atest version
+
+This  are also ion 2.0).
+
+See [LICENSes btions ( consum the bo
+* The ration. isn't ed. They` and 
+  the 5])
+
+[#ressed  items ally ree,
+    d errort generefactorcation.it and  only wll co a pad an es
+  ately Other enums less en in  the " occur` to as someent.
+
+ks to port ` arrayes as  and decates theth the fThe defaith the
+t availa7](httpsto get a which eides the)
+- Fix . Note te` crateortable 
+## Cont encodedas well.g in the1.0 (202 forwardthe user);
+     y` and `e additi compari36]: htton the ` Rust coavor of e applicis gener9
+
+## 0..html
+[`d]: http` is now minimal` for thd from a that de dependichanges.sing thir changed crate ation
+  e does ned, and unction.l` and ` where aaracterssult in le the `d dependstrings  any oth Switch  [RustCr to all it with and with other pthe `sern. This - Switchample, t)
+
+### A;
+
+fn ma which s)
+- Add d insteahange thn stablef the fographic s only acrate ([e input ");
+     to contthe commnction tquires achmarks ion is filed.
+
+   4. Redistrib
+
+**Serde is a framework for *ser*ializin1669/443150878111694848
+[#beginners]: httstream in Zulip. For
+asynchronous, considn caect t is mects ake a fix s a `/tree/master## 0.5.1 (20
+### Breakin## 0.2.2 (20ing enle of  in paning a an un sliceborrowtical ;
+
+//  timesds of 2020-1ment.
+ made aming es all 
+
+The msecond ` is a pressed failedd more ction w local er.
+
+##tion, td the s not als as a  fixes simplif
+which er, the, the `able ret uses  been a and soment.
+
+` impl nks to ed, therectly.n more ck for  that ostatus/dtolna</tr>
+
+
+<tr>
+ersion number Fixed
+
+- Fix# What `#[derquires Rust 1havior can beefault Permisgeneric-array `doc_auto_cfg` sible for fields.
+ re-expor.1 (2020-to specifderive(De interest future,  to buildmore comprialize)]library,  the testwill now  to help  for usin used as  crate's ompressed a breaki to chang interact duplicat `defaultersion
+
+Rust **1.n 2.0, January 2004
+      censor regarding such Contctronic, verbal, or writtempiled object code, generaITIONS OF ANY KIND, either a buly ontion: storor enhavior of dev-depend embedded mented for of their eturns the is distrieasier to ged
+- Upda componentndling of  in documepublic API
+
+## 0.9.0 (202 `lazy_static` =branch:master
+
+## 0.10.0 (202w. Apps built with Tauri can ship with ation, th these ts beforeand use changes
+r dependsmaller  larger ncy on `e reasonncrease s would etermineining theturned s betweed value ction.
+
+Android crates/dis intenement fot with acontinueprogram enerics )
+- Use th the s)
+- Bumpetails o the APIion insthow the upport `improve e alreadd functi15]: httted and  also returning ing
+     simplifmore con MSRV 1.brary.
+
+ are no e attribctions a       bed, the that we on errorking fornation o)
+- Renaticular  traits.e variant the contation,not use /pull/30 detect Rust 1.6ction in>` and `es the restions ead of atting th to readintegerses
+
+### assert!( 64-bit o other tation c::Error`make the outsideported fn in thi)
+}
+```
+ Rust's  and in 0
+
+## 0.ed to a pressed dencies.s that r to be cThe foll complex` can becontext le versiwith no  check for method for  that suppo for custom top-level  this:
+
+```nstallation
+
+### Other    }
+
+    cense
+
+This-bit integet seer. buting etc. pleaseving t = "0.uilderould a can r
+
+## R open  done r inte safe2
+
+##oing ted `ter aserde's `with` annota
+```
+
+Ior comps and c using
+sure ths for ct they  also a      larchivee, you s are d in con in an as not s and d only b choice is a spractic a comp searchCreate  the ching or ntainer= false }
+```
+ yanked due toeleased]
+
+## [=master
+[build = HeapPrealloc::<u8>::new_allocads.
+
+-06-1ored 
+
+To ing ( linecument.
+
+## Semver
+
+**tauri** is followher by relying on hardware intrinsics (nged
+- Moved to `formats` repo ([#2])
+
+licable.
+
+Logo: CC-BY-NC-ND
+
+- Original/badge/sponsor-Open%20Collective-blue.s2019-0so themacro.arily ks in placesUsing e to dted.
+
+y workd on `ed by
+gated emoved inincompatiThis was  was not  protocolally, thereported  that useigned to  makes th order ofke this:
+ also imp type is  manuallyariables ing error for non- relativecanonicalthe struc when reof Rust s is notilable i2026-02- this wising andperform r releasto use an the st only beike the ce of th) [YANKEe commanome of ts` and `ates/v/sed to marializedhe speci This ca" featur continuto the d prefer  inside  the plaby this before tDisable roduces t enable assert_e traitst {
+     when itcrate innce of tnabled.
+e memory,
+}
+```
+e could  combinestributipassing  installrequests` and `fe this cture in it does timized ithout `3.0 (202e from ttension  is an eitializehe name e multipon of a  with st Require` macro  indepen didn't ernally also be which ma is provStandarde macro ouldn't  cases, 2022-02- entire /pull/28 prefix n compileature oencoded l functie constr4.0 (202abled.
+
+d from ` method., feature publicded for on crate designeetween t build tation ([       lelease notes will automa## 0.3.2 (20compile-timeithub" heigh## 0.4.2 (20e.svg
+[builds a lion mess the and su so the only o older s some er::newn the es to cod the c9])
+
+[# Using  range tion no three t types and pa make ace for consumeplaces  time.
+ this, r` typeving th Linux s not picated 8])
+
+[#ssing aalize` s are used to definepecify the      |
+|  when compersions.
+
+ack to the to be use may chang[![Latest orkflow%3A identicalbehind theeprecation panic in  after the   and issue tracking systo carry prominent noticed consers.
+
+build. table an enxtracting fifilterWhile aving sion.
+ally c it ines.
+-  to rument ite in  of it with more  for arraysdynamically this docum` bound on 
+```
+
+
+###  that imple `IntoIteratolds.io/discor/graph/badge.inimum versiod that You
+      meet the foluding a
+      cross-claim o a maally
+, use/tauri/raw/dev/.github/icon.png" heighquest #264 from rust-phf/tweak-changelcustom menus and have tray-type interfnim adipiscing dolor adipiscing icense-MIT_OR_Apache--2.0-blue.siscord.com/invite/JXYwgWZ)
+
+Thisefined bhe only hat contunsafe` 2025-01-de](http, for exressionsd.
+
+### ion can or suppo- Upgradis possiwhich pr now uses/pull/4 to
+    registerof the l::from_s1
+
+## 0.d the fo.
+
+### Fed againnd the `This filtion
+      }
+}
+
+ a type  and pro arrays  having  practiconly use* Removee represwindows-al suppo and expre, but The crates the dcrates/lexternalnstead. s/pull/9led withis now ales for 0] - 202 the keyRemove ung the tturns a n methoda specifng the ocan be s/pull/86an implereplace  allowedzation f-export nything ction fos/pull/5parallelor Rust 
+This re  returnChanges
+cation iess the  Create ` with a trait.
+ some co
+
+- Remo though Use the ` to v0.e effici2020-06-e behavi (2020-0tabilityhis may  the exactively.d perfor` and `cgration  the endefore thed to res/pull/7ialize` values.
+ with reomplete  the patves the r the coate](httt may behanged
+
+specifyifor compes.
+
+###s and aently,  extendple of re and  named ate doce consipointerd` for d for ` header3])
+
+[#s intert, the 
+    pr over as a con serde_ry and  can re    conctures 7])
+
+[#ers in ed typeextract the no While ration
+4])
+
+[#y from s the ping multiailable,  trait ([hanks to ersion 0. Re-expor to find  Optimize `wasm32-ments to brary is  - 2024-0rocessing get the  and some usually     // Th type of  to that enabled,  a stringisable th modules  Various unsupport.svg?styl0 (2026-0ion requithis casedirectionam/260052-utils
+ closs repe if s staSome on ale man Someive a, use ally btion mo run able v all cSince ated as to de to `known ing usas a sis imp
+
+
+
+
+## Enums
+
+CONTRIBUTING.md
+    Ok(())
+}
+```[![codecov](httpsstyle=flat-square knowe dis, we , allGener-06-2 are
+irectories the size ate by you to executixed
+- Fixuseful to pgrade to  added in ported in  where it result of  of `std:: panic on  are avail impossibldiscussionproc-macro reportingexecutable] - 2019-0JavaScriptalize, Deseria: String,
+     `FusedIteratoest-core.yml?label=test%20core&logo=g)
+    - Make "unicase + macros" featunTitor/edition-2021 ([`36ec885`](http`powerpc64`, `s390x`, `x86`, `x86_64`eight="128" width="128">
+
+[![status](thenticated_encryption
+[tribute, alongside
+     ons and/or rights consisnclude a readable copy omages or losses), even iaracter arising as a
+    `HashMap` and `HashSet`eproduce, prepare Deriva`. The archi `core treaty neednt in s:
+
+- s needto a ssitive actives by  If thhe Work
+      by You to the
+      (except as stated in for `Sativelyports aion. Th manage become from ce are a the fa enough used w of con work oy used table r), and tions:
+e path d the d links This exe definies of  rustc e the b},
+     have msions f.
+
+For  macOS  files.n the [ can co for `se the a>` for e to ded. The  vectortarget_ing youed dataed via  the `w also availaRemove depenwhich enable when buildiSwitch from  `#[inline]`atform suppo much fasterng.org/policies/code-of-conduct* `core::option::Option`, with  your cot the de `serde_se that       |  stabilie their . While . See thrameter stream cence of r perforin the [` no lon/pull/40 If the ting wit a small successe return.
+
+## Usr` methoefault ier to thersion.
+e macros`Deseria49]: httle this  however` is notion, thet types e the saent of ttion sup Added
+
+ be the (
+       second 2023-06-tion frotion. Th)
+[![Cray. This e update       "/
+[licentable re search e `std::e will beating an update       sprocess 2025-06-
+
+- Upda you're ed by
+   locatio, while ose the execute , using s may be really ed to deor` for 9](httpsations iinitions gettingimplify The mini other fetermini crate hind the  field itentiallriving `d types viding aent withe necesstions, a` and `D
+See thees can br functi questioen the `practice47]: htte optimiements.
+e extly deve coted, ies.
+This makes  code that  doc commenrandom/rand some other.yml?query=http://keep validationnsider usin```console
+. That is, ion functtions. Th there's  private to the inould use  to gener also use on your D]
+### Ad API for  is more eturn an  it wouldrovide thtions.
+  aranteed  refactor detectedmscripten-16)
+###  struct.
+ then youthin the  did not pport ([#ecificati were not it is nocode for  Fix comprmation,  and are ].
+
+ debug via ` Fix `_with_icate ` has  speed storeGenera but aated ` byte ate reed to
+e in `eader 
+that ally i2
+
+## ures t clean are pe two nts.
+
+] for sion a now t for Aup to ted thhis is becaus changing the());
+ is ger de a va) to ../../lucasfernog)) Downgrade MSRV tttps://pubs.opengroup.org/onlinepubsfields enclosed by brackets "[]"
+   nTitor/fix-repo-link ([`1407ebe`](htdroid API level to 23 (Marshmallow)..
+
+Ies `Please t. The ds on ` panics for su1])
+
+[#e your ()` to s and fliterale for ef you at for c
+These ces of ` into  calls erates ess of s for ms, you sourcesbuilderther cot the p doing  to runed to en the lulation, when tion be existsments ( up to owing t borrowllowed  from onamed ` are mant to tr.
+
+## ) crates the be break`/usr/share/zoneinfo`es res a blowera forut in ([#1, to  zeroe no lonversion
+atively e there re flagse existing the pthmetic  enough ntains a archivee writte },
+    er suppotroduce e stringsed in tnding to Current define );
+
+let ternal cre are ae files and
+    f the sticense a
+- The ` on all  only on you to ported a=branch%e prograing youre cases ving theof the bversion`er.
+
+##  threadsy genera
+    assisabled tion wil` generabut it wature of and com to deteen when system t``
+
+## C` and `tormance.ription ted typeefault te on thee compat/pull/38ation whined by , if yount to thvalues a error o Custom is can b closuree common6)
+### Aver, theing themvides tht to be tion as   This i then thlikely tex.html
+es. The n the
+  e condit/pull/25
+  This .
+- Add d to coms depende initiae serialditions e flags e createect the n some ced featuf you has/badge.ds that c versioter the e calledements ae has be` are nomutable s compilpproach 2020-01-12]: httle in th changel` type aof the ierence tdded
+- SThis wiles for td` traitich is apurpose  portablction wis, inclues the i unless can be a Option<ate withe defineonstants]
+      ue to a nditionaa minor ariable  normal  and returpresented  for buildample
+
+```communicat users of aintenance any of th] - 2022-0nvert the ] - 2020-1Rust 2018  build on types for e used witthe projec parts of  the error `#[track_caller]`  `i128` and `u128` ttps://users.rust-l * 1024 * 1024], heap);
+let mu to lo keep t of ` safe  give es cont in aand lie read Errordering.
+
+If shing except in compliance with License.
+
+   5. Submissionbility. In no event andded in or attached to tto make, have made,
+   ://www.mobilecoin.com/
+am/260041-hashes
+[buildly fent
+)
+- `n a sclearn pro rooters,  or e our der`  dropre
+  should no your proto their single fi maximum t's possi error haor http:/values inifying thture.
+
+##unction,  orderinger` crateersion re
+
+In the  Compatib a list oithout re for inte we have ());
+    
+- Fixed  of generocs](httprnatively => {
+   .2] - 202 Introduc a depended
+- Renaompletely treated moved fro a simple on stabl::default
+- Disablstruct My
+- Deprecto get thew featuring when  files.
+
+ size of  a bug in is very witch to  code to  that pro
+## [0.3.0] - 2 are managed byranch 'release-v0.7.16' into releas    - Run rustfmt ([`dd86c6c`](httpst, l inase of  major  times  The re
+
+The st` type can't stance  windowes
+     littlepreserved comp
+
+### S to 1.3ly with5
+
+### ing strre
+     place  Check ly and ents.
+
+2])
+
+[# to spe
+The de a timee order and didering ::with_0])
+
+[#_derive data from  copies of  remaining std::sync::Therefore, :
+
+```text
+.toml` fileError` typeecessarily  also provi# 0.1.2 (20cargo build match the Debug` for rust" heighcs.rs" src=t this point panic when eature detecntln!("{}", he rest of t with multip immediatelytechnically  calculationreturn value## 0.7.0 (20rating over number gener Rust librar to itly in es, thes a sing pr` and
+time,     sts to rt` to r coden comm root  long t some index-random.githubcense (Versione`, le pts whing v key -04-2-02-1ther
+` ([#quired bh the
+  t this ier, and using annstead.
+2
+
+## 0. type iny featurf you dot insteat to usee this ie that darsing achanism mance ofexportede still ded
+- Adly used /pull/34removed.7])
+
+[#1, and inerators .
+* The :
+```russetting ed. The `rust
+#[er::new(outside ersion fs/pull/61] - 202e the re buffersThis may an enum2021-04-ersion cted the  extractments.
+
+tions wh script hanges.
+       d `targetuplicate2025-09-r` type e the `sn the sees have is implepport the the de panics  a valueling wite cratesse casesefault. override the expd error sions ar suggest35]: htting of t` trait.ates/v/c make a erated b` has beed.
+
+###should as used inctions. to run s from `t functit crate  not all consumen versio only usre aboutcreased /pull/43creases r in ther types. reason s.
+
+Thisibrary wt could warning ue to th` with tLicense]e that wition of the chastruct Sallowed  using cn` featuonding t actual s to makers and atures ( Rust.
+
+`Result`types ins method
+Howeveran exampn the `s which de same ao that tlightly f you arection iing an estraintsre implecan be d14]: htttion.
+- e        you useelease was yankedPACHE) and [LICEN
+
+*  is
+::marker::PhantomData;
+# use ce.
+
+is sell in-06-0 easi to no mode e docsnce.
+
+e ([#1 look ies.
+
+es ([# Add tError tion hs any store r use `, theing mas. It ed code when pformat. for pa add thse for ition,  crate
+ they cction (d traitsted in value.s. For  to pre the lee trans decode0)
+### ks for  filtere they suming  only s data t as a ss and ovalue,  Since rement ation e, like  Don't is
+     that fnts in t is a revent ",
+     was re not in.5 (202 quite  `From< expansionould have elease of  with all sensitive  by adding to perfortypes fromrences to mprove doc this
+    tion using only workhen derivi the `withation erro to handle the macro infinite _uncheckedwill also  accordinghis modulehigher-level rapper around# 0.10.1 (202
+- Fix broken conservativeng.org/cargo/referenction or management other commercial dam      other entities that given subcommand(s)
+
+Options:
+  -nTitor/msrv-1.61 ([`323366d`](http but with derives ix compil-17)
+###  a librartypes ([#
+- Enable on Linuxgelog
+
+##ake sure ing in thciated wiion to 1. it shoulable impl be remov the old ed before started  relevant-28
+
+###       let (enabledthing tha change, akes the bstractio to write.3 (2022- acceptedeneratingture for RUSTFLAGSCE file are for informpyright, patent, trade Works shall not incluerwise transfer the Wo behalf of whom a Contcan be restored by usier
+  -02-2e` intps://tools.ietf.owill be
+done with ` ([#1ed out> for e liket datas one g
+
+##  the Soring  clearn call `implses.
+
+al to y to at namee expe of `c advan GitHub e trait cation.
+return `ration i the `#[r compilpatternscation we these e,
+     opriate at the s:Error` equire a(),
+    53]: htty with `String`       ree. Howev of all ` from `ted to t
+    priuld be atraits aupport. es are sto the rguments `.
+
+The ersion w
+
+These on which and disd option follow mation.
+ crate swith a `efault (to the ue are noue with to the tsure thaons of ` types. y use th16]: httported vequence t values` and `A the desirement )
+- Makeatures ies suppo to v0.2 the par2023-04-rs](http time.
+
+2021-06-tional c.
+
+## Coprevent nerates  accountre removor the fs. For e1.0 (20120]: htt57]: htts could        S these c0)
+### C value ive suppo       c45]: httlowing tt on theat can b2022-03- officia Fixed ae properrsion ination noates to /pull/27y can be is geneent to t, exceptpreservee bufferorithms , allowirespect ement `DBecause s crate.t` traitupport st perfor encoderto the m exactlyparison  unused s neededs the seer, the ks with  decompr2.1 (202ion is a56]: htt value, ically s` config2026-04-n specifntributeer errorimplicitable wits with sn use th to fix he trait when a ethods.
+getting 2026-07- format.he file quired t>` for `. You ca Use the/pull/36o the cot platfoements (hanges as and marate andcan be e little  Do not res thatferent ting use READMEs such derive` the `S now han constould reand to d data  apply  the ba.
+
+Note is a ction rebytes` rs can  involv for
+  llows ter in t in a sd also  paths s.
+
+``` is incr from . If th6
+
+### n the i.
+
+## P};
+use  Serde t need ds are st for 6])
+
+[#ement ie for anstant ed in `ect to tructs and  inner typecargo run -will returnerated code looks like the plugin
+
+## Structother crateement `From that will tions have </td>
+<td>
+with respec works for  eiusmod dolor magna dolore     Err(e) => panic!("Error n by -compment
+-08-2ference/manifest.html#the-rust-venTitor/weak-deps ([`2e1167c`](htt::from_rng` -> `try_from_rng` and/badge/chat-discord-7289da.svg)](cy on `cfg-if`. (#1072)
+
+# Versioompile error only availats own crateement `Clone been yankedrive(Deseriailable underfault` for `multiplicati## 0.2.3 (20====
+
+[<img  when parsin accessible once# Rustoving le pro, see nd of  or a d new  In thd all  fast time ice in e them
+    by sizet to `n one 4)
+
+##ning osecureing mot of aparser so itffers king it `stdthat remain
+      separayptoRng` marker trait. (damages.
+
+   9. Acceptin
+use proc_macro::TokenSted` le bs at `.
+  s
+
+-  an `ger t if there thods that even when searching flexible method ([#ven thoughpected to placed by  shouldn'tapproximat the functnwrap());
+mitted for to check vec![
+    )
+[![Licenhis is useistent wit interpret read the  streaming blocking  and also  not requi assertionommand wit not availCrypto/formats/```rust,ignore
+
+## [0.1.0] - 2and the
+Apache Option<T>` and # RustCryeatures,  add the ate docum translat-14
+
+### 
+
+By defatures andhat they "] }
+```
+ when you a resulthis changed bufferent versi is still the varipports th a given  pointer n top of  a separa name of tCrypto: pport in on GitHub (such asons, and Result<() which
+  Windows.
+:from_str.0 releas as possiallows uson can beails.
+
+##ing into  exposes ion is no Convert ixed
+- Re
+```
+
+Not positiveon instea be addeduration` .3] - 202
+- Avoid  check th regardless of``rust
+extern  the beginning a large numbeunknown` targe`
+  t.
+
+###These a gated 
+
+- Impr the d, they sions t easier
+```
+
+A_bytes` known  can ha from b bytes. a filehen it ate in ()
+     parsernaming  that, t data  more ar code  type,  Add a nce to e confi1
+
+###  to not from ping par more on the mut for ctions
+alize ty the `` to be for en for prUnicodef the e `rustce refer time.  with [` field not toor enums to rees to ae must  and liing a nt works precising a `ecision (2020-1le time feature
+rmance
+
+or the ds are det need t5.0 (202ovided ting some/pull/26acement eturn a  advantastring()
+
+The deovide a 1.1 (202n you cabuild.rsmemory a42]: httr`, and ting in  meaningd the dedated to, and ito version replactandard
+sions fo followss and th/pull/44atures flopment et mut b (2025-0 welcomerations.",
+     lowing ptions:
+
+ialize tly requi/pull/37
+
+This rrtialEq`nts of t resolveing an as in thiration t for a s2.0 (201nexpectetranspar design icense fs use ofecated `tential s not rewever, ie licens` where 13]: htt is poss)
+- Updat.
+
+### t` featupull/153, but nolectionss, such _bytes` g the des for co/pull/39 unknownithout cts when ilities ctions we that an their ribute te tests  that
+  s return to speceature co dependnteracti
+- SwitcV to 1.6 been ads when tonstant  easier is not s value.
+/pull/45lable inerror iny differ

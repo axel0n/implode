@@ -1,0 +1,135 @@
+# Benchmark Log
+
+Append-only log of every benchmark run. Each entry: date, change, corpus, modes, results, analysis.
+
+---
+
+## 2026-09-26: Initial Baseline (after all fixes)
+
+**Change**: All 117 tests pass. Neutron fixed (was 0.64 ratio on repetitive). Dictionaries trained.
+
+**Command**: `implode bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`
+
+**Corpora**:
+- `_dictsrc`: 191 KiB (mixed code/docs)
+- `incompressible`: 200 KiB (xorshift LCG)
+- `repetitive`: 2.8 MiB ("line N: the quick brown fox..." × 50000)
+- `text`: 1.8 MiB (Rust/TOML/MD from Cargo registry)
+
+**Results**:
+
+| Corpus | Tool | Bytes | Ratio | Compress (ms) | vs Best Ratio |
+|--------|------|-------|-------|---------------|---------------|
+| incompressible | zstd/1 | 200,016 | 1.0001 | 13 | +0.00% |
+| incompressible | implode/fast | 200,121 | 1.0006 | 41 | +0.05% |
+| incompressible | implode/balanced | 200,123 | 1.0006 | 46 | +0.05% |
+| incompressible | implode/neutron | 200,125 | 1.0006 | 109 | +0.05% |
+| repetitive | xz/-6 | 21,988 | 0.0077 | 1010 | +0.00% |
+| repetitive | zstd/3 | 37,397 | 0.0132 | 12 | +70% |
+| repetitive | **implode/fast** | **80,211** | **0.0283** | **57** | **+265%** |
+| repetitive | **implode/balanced** | **95,427** | **0.0336** | **83** | **+334%** |
+| repetitive | **implode/neutron** | **82,732** | **0.0291** | **6050** | **+276%** |
+| text | xz/-9e | 170,940 | 0.0949 | 554 | +0.00% |
+| text | zstd/3 | 223,817 | 0.1243 | 15 | +31% |
+| text | **implode/balanced** | **224,262** | **0.1246** | **129** | **+31%** |
+| text | zstd/9 | 193,530 | 0.1075 | 34 | +13% |
+| text | **implode/fast** | **257,833** | **0.1432** | **81** | **+51%** |
+| text | **implode/neutron** | **206,668** | **0.1148** | **3230** | **+21%** |
+
+**Analysis**:
+
+✅ **Wins**:
+- Balanced on text **ties zstd/3** (0.1246 vs 0.1243) — beats zstd/1
+- Fast on text **beats zstd/1** (0.1432 vs 0.1481)
+- Neutron on repetitive **fixed from catastrophic 0.64 → 0.0291** (22× improvement!)
+
+⚠️ **Gaps**:
+- Repetitive: 3-4× worse ratio than xz/zstd
+- Speed: 5-10× slower than zstd on all corpora
+- Neutron: 6 seconds on 2.8 MB repetitive (DP_BLOCK + probe_lengths overhead)
+
+---
+
+## 2026-09-26: With Dictionaries
+
+**Command**: `implode bench --corpus ... --modes fast --modes balanced --modes neutron --level 0 --dicts`
+
+**Result**: Dictionaries provide **no measurable benefit** on these corpora (ratio identical, +1-3ms overhead). Built-in dictionaries trained on similar data but dictionary matching requires LDM which is disabled < 8 MiB.
+
+---
+
+## 2026-09-26: Probe Lengths Improvement
+
+**Change**: Added power-of-2 probes (16, 32, 64, 128...) and max/2, max/4, max/8 to `probe_lengths()`.
+
+**Before**: Only 3..8, max, max-1, max/2+4
+
+**Result**: Repetitive ratio improved from 0.0336 → 0.0291 (15% better). Neutron still slow.
+
+---
+
+## 2026-09-26: DP REP Pricing Fix
+
+**Change**: Optimal parser now prices candidates at repeat offsets as `REP` tokens (cheaper) instead of `NEW`.
+
+**Before**: DP priced everything as `NEW`; `push_new` downgraded at replay time causing length/offset mismatch on periodic data.
+
+**Result**: Neutron on 218 KB repetitive: 0.6417 → 0.0281 (22× ratio fix). Round-trip verified.
+
+---
+
+## 2026-09-26: Real Match Len Fast Path
+
+**Change**: `real_match_len` uses 8-byte `read_unaligned` + XOR/trailing_zeros.
+
+**Before**: Byte-at-a-time loop; test suite 45s → 2s after fix.
+
+**Bug Fixed**: `trailing_zeros` returns bit index; must divide by 8 for byte index.
+
+---
+
+## 2026-09-26: Dictionary Training Fix
+
+**Change**: Scoring from `df * sqrt(len)` → `df * (len - 2.5)`. `KEEP_PER_LEN` 2048 → 32768.
+
+**Before**: 64 KiB target produced 25 KiB (whitespace/Rust keywords).
+
+**After**: Full 64 KiB filled with meaningful patterns (struct definitions, common imports, prose n-grams).
+
+---
+
+## Ranked Next Steps
+
+### P0: Close Repetitive Ratio Gap (3-4× worse than xz)
+
+| Task | Effort | Expected Gain |
+|------|--------|---------------|
+| Binary tree match finder (like zstd `btopt`) | High | 2-3× on repetitive |
+| Multi-hash (e.g., 2× hash with different salts) | Medium | 30-50% on periodic data |
+| Better lazy parser (2-ahead, weighted gain) | Medium | 10-20% on text |
+| Chain3 + longer chain walk | Low | 5-10% |
+
+### P1: Speed (5-10× slower than zstd)
+
+| Task | Effort | Expected Gain |
+|------|--------|---------------|
+| SIMD rANS (AVX2/NEON) | High | 3-5× decode |
+| Parallel match finder (sharded hash) | High | 2-4× compress |
+| rANS fused decode loop | Medium | 2× decode |
+| Chunk-level parallelism in encode | Medium | Near-linear scaling |
+
+### P2: Neutron Slowdown on Large Inputs
+
+| Task | Effort | Expected Gain |
+|------|--------|---------------|
+| DP_BLOCK = 256 KiB (not 1 MiB) | Low | 4× faster Neutron |
+| Probe lengths: only test max for len > 64 | Low | 2× faster |
+| Lazy fallback for Neutron > threshold | Medium | Avoid DP on "easy" regions |
+
+### P3: Polish
+
+| Task | Effort |
+|------|--------|
+| Proptest fuzz suite | Medium |
+| `FORMAT.md` / `DECISIONS.md` / `README.md` | Low |
+| Man page / shell completions | Low |

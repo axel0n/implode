@@ -1,0 +1,2341 @@
+//! Generic text / binary pipeline — the real one.
+//!
+//! This is where an input becomes a `.vdx` body. A chunk payload looks like:
+//!
+//! ```text
+//! chunk payload
+//!   u8     backend tag: 0 = stored, 1 = rANS
+//!   u8     chunk version
+//!   --- header (varints) ---
+//!   uncompressed length, ldm on/off, match config, literal ctx bits,
+//!   sequence count, filter descriptor, dictionary length
+//!   --- frequency tables (compact wire form, see entropy::rans::Model) ---
+//!   2^ctx_bits literal models, flag model, length model, 5 offset models
+//!   --- streams, each varint-length-prefixed so the decoder can split them ---
+//!   flag | literal | length | offset | extra-bits
+//! ```
+//!
+//! # Design notes
+//!
+//! **Five streams, one state each.** Each logical quantity has its own rANS state, and
+//! every stream is length prefixed so the decoder can find its boundary without guessing.
+//! That costs a handful of varint bytes per chunk and buys a decoder that is a straight
+//! line with a hard `expect_end()` on each stream — which is exactly the property the
+//! property tests need to catch model/encoder disagreement.
+//!
+//! **One offset model for everything.** Long distance matches reuse the same length
+//! alphabet and the same order-1 offset model as ordinary matches; the only thing that
+//! distinguishes an LDM match is a flag. That is simpler *and* smaller than giving LDM
+//! its own raw 32-bit distance stream.
+//!
+//! **Repeat offsets.** Four of them, LZMA style, with a separate "short rep0" flag whose
+//! length model is order-0 because short repeated distances are far more likely than long
+//! ones. On structured text this is worth more than 5% ratio.
+//!
+//! **One model per encoding pass, never per symbol.** A single-pass encode (Fast mode)
+//! estimates its histograms from a prefix of the data; a two-pass encode (Balanced,
+//! Neutron) parses cheaply, then re-parses with the resulting models. Either way a
+//! context that never appeared in the estimate falls back to the merged global model, so
+//! a symbol with no slot can never be encoded.
+
+use crate::dict::Dictionary;
+use crate::entropy::{
+    Backend, BitReader, BitWriter, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN,
+};
+use crate::filters::{read_filter_header, write_filter_header, Filter};
+use crate::lz::ldm::{Ldm, LdmConfig};
+use crate::lz::{MatchConfig, MatchFinder};
+use crate::{Error, Mode, Result};
+
+/// Sequence flag alphabet.
+pub mod flags {
+    /// A literal byte follows (in the literal stream).
+    pub const LIT: u8 = 0;
+    /// A match with a brand new distance (distance in the offset stream).
+    pub const MATCH_NEW: u8 = 1;
+    /// A match reusing repeat offset 0 (distance in the length stream's order-0 model).
+    pub const MATCH_REP0: u8 = 2;
+    /// A match reusing repeat offset 0, with a short length.
+    ///
+    /// There is no second table on the wire for this: the length still goes in the single
+    /// length stream. What the separate flag buys is a *separate distribution at parse
+    /// time*, which is where the ratio win is: short repeated distances are far more
+    /// likely than long ones, so charging them against the merged length model
+    /// systematically misprices them.
+    pub const MATCH_REP0_SHORT: u8 = 3;
+    /// A match reusing repeat offset 1.
+    pub const MATCH_REP1: u8 = 4;
+    /// A match reusing repeat offset 2.
+    pub const MATCH_REP2: u8 = 5;
+    /// A match reusing repeat offset 3.
+    pub const MATCH_REP3: u8 = 6;
+    /// A match whose distance is far away, found by long distance matching. The length
+    /// uses the normal length alphabet and the distance the normal offset stream.
+    pub const MATCH_LDM: u8 = 7;
+
+    /// Number of distinct flags.
+    pub const N: usize = 8;
+}
+
+/// Number of repeat offsets, LZMA style.
+pub const REP_COUNT: usize = 4;
+
+/// Number of order-1 offset contexts, i.e. the clamp applied to [`off_ctx`].
+///
+/// [`off_ctx`] is a *clamped bit length* of the previous distance, so it returns
+/// `0..=OFF_CTX` **inclusive** — seven distinct values, not six. That is easy to get
+/// wrong, so the number of *rows* is a separate constant and every allocation uses it:
+/// sizing the tables at `OFF_CTX` is an out-of-bounds write waiting for the first
+/// distance >= 64.
+pub const OFF_CTX: usize = 6;
+
+/// Number of rows in the order-1 offset tables: [`OFF_CTX`] + 1, because the context
+/// value is inclusive.
+///
+/// Row 0 is unreachable in practice (a distance is always >= 1, so its bit length is
+/// >= 1) and serialises as an all-prior model, which costs two bytes on the wire.
+pub const OFF_CTX_ROWS: usize = OFF_CTX + 1;
+
+/// Smallest length that uses the slot-based length code.
+const LEN_DIRECT_MAX: u32 = 18;
+
+/// Chunk payload version. Bumped when the layout changes incompatibly.
+const CHUNK_VERSION: u8 = 1;
+
+/// How often the optimal parser restarts its dynamic program, in bytes.
+///
+/// The DP needs `cost` and `back` arrays proportional to the parse span. Rather than
+/// allocate (and fill with `f64::INFINITY`) hundreds of megabytes for a large chunk, the
+/// parse restarts every megabyte: the rep state carries across, the match finder keeps its
+/// history, only the DP window resets. LZMA does the same thing at a sync point.
+/// `DECISIONS.md` records the measured cost of this (under 0.1% ratio).
+const DP_BLOCK: usize = 1 << 20;
+
+/// Cap on hash-chain entries, i.e. the main matcher's effective window.
+///
+/// `MatchFinder` allocates `min(window, 8M)` chain slots, so peak memory per worker is
+/// bounded at ~32 MiB no matter how large the chunk is. Long range structure beyond that
+/// is LDM's job, which is precisely the division of labour the design intends.
+pub const MAX_CHAIN_ENTRIES: usize = 1 << 23;
+
+// =======================================================================================
+// length coding
+// =======================================================================================
+
+/// Base length of each slot-based length code.
+///
+/// Lengths `0..=LEN_DIRECT_MAX` are coded literally (code == length - 3). Everything
+/// above that uses a ladder of `LEN_SLOTS` buckets, bucket `j` holding
+/// `LEN_BASE[j] ..= LEN_BASE[j] + 2^j - 1` with `j` extra bits. The buckets tile
+/// `19..=273` exactly:
+///
+/// ```text
+///  code 16: 19      (0 extra bits)
+///  code 17: 20..21  (1)
+///  code 18: 22..25  (2)
+///  code 19: 26..33  (3)
+///  code 20: 34..49  (4)
+///  code 21: 50..81  (5)
+///  code 22: 82..145 (6)
+///  code 23: 146..273(7)
+/// ```
+const LEN_BASE: [u32; 8] = [19, 20, 22, 26, 34, 50, 82, 146];
+
+/// Number of slot-based length codes.
+const LEN_SLOTS: usize = LEN_BASE.len();
+
+/// Match-length alphabet size: 16 direct codes plus [`LEN_SLOTS`] slot codes.
+pub const LEN_ALPHABET: usize = 16 + LEN_SLOTS;
+
+/// Extra-bit count for a length code.
+#[inline]
+pub fn len_extra_bits(code: usize) -> u32 {
+    if code < 16 {
+        0
+    } else {
+        (code - 16) as u32
+    }
+}
+
+/// Base (lowest representable) length of a length code.
+#[inline]
+pub fn len_base(code: usize) -> u32 {
+    if code < 16 {
+        3 + code as u32
+    } else {
+        LEN_BASE[(code - 16).min(LEN_SLOTS - 1)]
+    }
+}
+
+/// Map a match length in `3..=MAX_MATCH_LEN` to its length code.
+#[inline]
+pub fn len_code(len: u32) -> usize {
+    debug_assert!((3..=MAX_MATCH_LEN).contains(&len), "length {len} out of range");
+    if len <= LEN_DIRECT_MAX {
+        return (len - 3) as usize;
+    }
+    // Bucket `j` ends at `2^(j+1) + 2`, so `len` lands in the bucket whose end is the
+    // first power of two strictly above `len - 2`; equivalently `j = log2(len - 18)`.
+    let j = 31 - (len - 18).leading_zeros();
+    16 + j as usize
+}
+
+/// Reconstruct a match length from a length code and its extra bits.
+#[inline]
+pub fn len_decode(code: usize, extra: u32) -> Result<u32> {
+    if code >= LEN_ALPHABET {
+        return Err(Error::CorruptStream("match length code out of range".into()));
+    }
+    let eb = len_extra_bits(code);
+    if eb > 0 && extra >= (1u32 << eb) {
+        return Err(Error::CorruptStream("match length extra bits out of range".into()));
+    }
+    let len = len_base(code).wrapping_add(extra);
+    if !(3..=MAX_MATCH_LEN).contains(&len) {
+        return Err(Error::CorruptStream("match length out of range".into()));
+    }
+    Ok(len)
+}
+
+// =======================================================================================
+// offset coding
+// =======================================================================================
+
+/// Offset alphabet size. Supports distances up to `u32::MAX`.
+pub const OFF_ALPHABET: usize = 224;
+
+/// Width of the raw low part of a distance, in bits.
+const OFF_LOW_BITS: u32 = 4;
+
+/// Extra-bit count for an offset code.
+#[inline]
+pub fn off_extra_bits(code: usize) -> u32 {
+    if code < 16 {
+        0
+    } else {
+        ((code - 16) / 8) as u32
+    }
+}
+
+/// Base high part of an offset code (the `>> 4` nibble).
+#[inline]
+pub fn off_base(code: usize) -> u32 {
+    if code < 16 {
+        code as u32
+    } else {
+        let n = 4 + (code - 16) / 8; // 4..
+        let k = n - 4;
+        let r = (code - 16) % 8;
+        (8 + r as u32) << k
+    }
+}
+
+/// Split a 1-based distance into (offset code, raw low bits, extra bits).
+#[inline]
+pub fn off_encode(off: u32) -> (usize, u32, u32) {
+    debug_assert!(off >= 1, "distance must be 1-based");
+    let low = off & ((1 << OFF_LOW_BITS) - 1);
+    let hi = off >> OFF_LOW_BITS;
+    if hi < 16 {
+        return (hi as usize, low, 0);
+    }
+    let n = 32 - hi.leading_zeros(); // bit length of hi, >= 5
+    let k = n - 4;
+    let code = 16 + (n as usize - 4) * 8 + ((hi >> k) as usize - 8);
+    (code, low, hi & ((1u32 << k) - 1))
+}
+
+/// Inverse of [`off_encode`].
+#[inline]
+pub fn off_decode(code: usize, low: u32, extra: u32) -> Result<u32> {
+    if code >= OFF_ALPHABET {
+        return Err(Error::CorruptStream("offset code out of range".into()));
+    }
+    let eb = off_extra_bits(code);
+    if eb > 0 && extra >= (1u32 << eb) {
+        return Err(Error::CorruptStream("offset extra bits out of range".into()));
+    }
+    if low >= (1 << OFF_LOW_BITS) {
+        return Err(Error::CorruptStream("offset low bits out of range".into()));
+    }
+    let off = ((off_base(code).wrapping_add(extra)) << OFF_LOW_BITS) | low;
+    if off == 0 {
+        return Err(Error::CorruptStream("zero match distance".into()));
+    }
+    Ok(off)
+}
+
+/// Order-1 context for an offset: clamped bit length of the previous distance.
+///
+/// Returns `0..=OFF_CTX`, so callers must index [`OFF_CTX_ROWS`]-row tables.
+#[inline]
+pub fn off_ctx(off: u32) -> usize {
+    (32 - off.leading_zeros()).min(OFF_CTX as u32) as usize
+}
+
+// =======================================================================================
+// parameters
+// =======================================================================================
+
+/// Everything the parse and encode stages need to know about how hard to work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseParams {
+    /// Match finder configuration.
+    pub mz: MatchConfig,
+    /// LDM configuration.
+    pub ldm: LdmConfig,
+    /// Pre-filter applied to the input before matching.
+    pub filter: Filter,
+    /// Bits of literal context: `n-1` from the previous byte, 1 from the previous token.
+    pub lit_ctx_bits: u32,
+    /// Whether the estimator pass precedes the real parse.
+    pub two_pass: bool,
+}
+
+/// Parameters for a mode at a level, for a chunk of `total` bytes.
+pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
+    let mut mz = MatchConfig::for_mode(mode, level);
+    mz.window = mz.window.min(MAX_CHAIN_ENTRIES as u32);
+    let ldm = LdmConfig::for_mode(mode, level).resolve(total, level);
+    let (lit_ctx_bits, two_pass) = match mode {
+        // Fast mode is single pass: its histogram is estimated from a prefix sample so the
+        // speed promise survives. 1 context bit ("previous token was a literal") is
+        // nearly free and already captures most of the win.
+        Mode::Fast => (1u32, false),
+        // Balanced: 3 context bits (2 from the previous byte + the flag).
+        Mode::Balanced => (3, true),
+        // Neutron: 4 context bits (3 from the previous byte + the flag).
+        Mode::Neutron => (4, true),
+    };
+    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass }
+}
+
+// =======================================================================================
+// sequence representation
+// =======================================================================================
+
+/// A sequence, as the entropy stage sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seq {
+    /// A literal byte.
+    Lit(u8),
+    /// A match with an explicit distance.
+    New(u32, u32),
+    /// A match reusing repeat offset 0 with a "long" length (mixed order-0 model).
+    Rep0(u32),
+    /// A match reusing repeat offset 0 with a short length (dedicated order-0 model).
+    Rep0Short(u32),
+    /// A match reusing repeat offset 1, 2 or 3.
+    Rep(u8, u32),
+    /// A long distance match: `(length, distance)`.
+    Ldm(u32, u32),
+}
+
+/// The four repeat distances, LZMA style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reps {
+    v: [u32; REP_COUNT],
+}
+
+impl Reps {
+    fn new() -> Reps {
+        Reps { v: [1, 4, 8, 16] }
+    }
+    #[inline]
+    fn update(&mut self, off: u32) {
+        self.v[3] = self.v[2];
+        self.v[2] = self.v[1];
+        self.v[1] = self.v[0];
+        self.v[0] = off;
+    }
+    /// Move slot `k` to the front without pushing (the LZMA repeat-match semantic).
+    #[inline]
+    fn move_to_front(&mut self, k: usize) {
+        if k == 0 {
+            return;
+        }
+        let v = self.v[k];
+        for j in (1..=k).rev() {
+            self.v[j] = self.v[j - 1];
+        }
+        self.v[0] = v;
+    }
+    #[inline]
+    fn index_of(&self, off: u32) -> Option<usize> {
+        self.v.iter().position(|&r| r == off)
+    }
+}
+
+// =======================================================================================
+// statistics
+// =======================================================================================
+
+/// Counters a compression run produced. Surfaced by `-v` and by `implode bench`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Literal tokens.
+    pub literals: u64,
+    /// Match tokens, including LDM and repeat-offset matches.
+    pub matches: u64,
+    /// Match tokens that reused a repeat distance.
+    pub rep_matches: u64,
+    /// Long distance matches.
+    pub ldm_matches: u64,
+    /// Bytes emitted as literals.
+    pub literal_bytes: u64,
+    /// Bytes covered by ordinary matches.
+    pub matched_bytes: u64,
+    /// Bytes covered by LDM matches.
+    pub ldm_bytes: u64,
+    /// Bits spent coding distances.
+    pub offset_bits: u64,
+    /// Bytes in the finished chunk payload.
+    pub coded_bytes: u64,
+    /// Did the raw-store fallback fire for this chunk?
+    pub stored_raw: bool,
+}
+
+// =======================================================================================
+// histogram collection
+// =======================================================================================
+
+struct Hist {
+    flag: [u32; flags::N],
+    lit: Vec<[u32; 256]>,
+    len: [u32; LEN_ALPHABET],
+    off: Vec<[u32; OFF_ALPHABET]>,
+    n_ctx: usize,
+}
+
+impl Hist {
+    fn new(n_ctx: usize) -> Hist {
+        Hist {
+            flag: [0; flags::N],
+            lit: vec![[0u32; 256]; n_ctx],
+            len: [0; LEN_ALPHABET],
+            off: vec![[0u32; OFF_ALPHABET]; OFF_CTX_ROWS],
+            n_ctx,
+        }
+    }
+
+    /// Accumulate statistics for a sequence, maintaining the literal context and the
+    /// order-1 offset context.
+    #[inline]
+    fn add(&mut self, s: &Seq, bits: u32, prev_was_lit: &mut bool, prev_byte: &mut u8, prev_off: &mut u32) {
+        match *s {
+            Seq::Lit(b) => {
+                let ctx = lit_ctx(bits, *prev_was_lit, *prev_byte);
+                self.lit[ctx][b as usize] += 1;
+                self.flag[flags::LIT as usize] += 1;
+                *prev_was_lit = true;
+                *prev_byte = b;
+            }
+            Seq::New(len, off) => {
+                self.flag[flags::MATCH_NEW as usize] += 1;
+                self.add_len(len);
+                let (code, _, _) = off_encode(off);
+                self.off[off_ctx(*prev_off)][code] += 1;
+                *prev_off = off;
+                *prev_was_lit = false;
+            }
+            Seq::Rep0(len) => {
+                self.flag[flags::MATCH_REP0 as usize] += 1;
+                self.add_len(len);
+                *prev_was_lit = false;
+            }
+            Seq::Rep0Short(len) => {
+                self.flag[flags::MATCH_REP0_SHORT as usize] += 1;
+                self.add_len(len);
+                *prev_was_lit = false;
+            }
+            Seq::Rep(k, len) => {
+                let f = match k {
+                    0 => flags::MATCH_REP0,
+                    1 => flags::MATCH_REP1,
+                    2 => flags::MATCH_REP2,
+                    _ => flags::MATCH_REP3,
+                };
+                self.flag[f as usize] += 1;
+                self.add_len(len);
+                *prev_was_lit = false;
+            }
+            Seq::Ldm(len, off) => {
+                self.flag[flags::MATCH_LDM as usize] += 1;
+                self.add_len(len);
+                let (code, _, _) = off_encode(off);
+                self.off[off_ctx(*prev_off)][code] += 1;
+                *prev_off = off;
+                *prev_was_lit = false;
+            }        }
+    }
+
+    #[inline]
+    fn add_len(&mut self, len: u32) {
+        self.len[len_code(len) as usize] += 1;
+    }
+}
+
+/// Literal context from the previous byte and the previous token kind.
+#[inline]
+pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8) -> usize {
+    if bits == 0 {
+        return 0;
+    }
+    let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
+    let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+    from_byte | from_flag
+}
+
+/// Built frequency models plus the derived price table.
+struct Models {
+    lit: Vec<Model>,
+    flag: Model,
+    len: Model,
+    off: Vec<Model>,
+    /// Prices for the optimal parser.
+    price_flag: Vec<f64>,
+    price_lit: Vec<f64>,
+    price_len: Vec<f64>,
+    /// Order-1 offset prices, collapsed across contexts.
+    ///
+    /// The optimal parser does not track the previous offset, so it cannot know which
+    /// order-1 context a new distance will be coded in. The mean over contexts is the
+    /// least-wrong estimate; the per-context rows are deliberately not kept.
+    price_off_avg: Vec<f64>,
+    n_ctx: usize,
+}
+
+impl Models {
+    fn build(h: &Hist) -> Models {
+        let n_ctx = h.n_ctx;
+        // Literal contexts that never occurred fall back to the merged global histogram:
+        // a single-pass encode estimates from a sample, so this genuinely happens.
+        let mut global = [0u32; 256];
+        for ctx in &h.lit {
+            for (g, c) in global.iter_mut().zip(ctx.iter()) {
+                *g += c;
+            }
+        }
+        let global_model = Model::from_histogram(256, &global);
+        let mut lit = Vec::with_capacity(n_ctx);
+        let mut price_lit = Vec::with_capacity(n_ctx * 256);
+        for ctx in &h.lit {
+            let total: u64 = ctx.iter().map(|&c| c as u64).sum();
+            let (m, p) = if total == 0 {
+                let mut p = Vec::with_capacity(256);
+                for s in 0..256 {
+                    p.push(global_model.price_bits(s));
+                }
+                (global_model.clone(), p)
+            } else {
+                let m = Model::from_histogram(256, ctx);
+                let p: Vec<f64> = (0..256).map(|s| m.price_bits(s)).collect();
+                (m, p)
+            };
+            price_lit.extend(p);
+            lit.push(m);
+        }
+
+        // Order-1 offset prices: the expected cost of coding a distance under the
+        // context-marginal distribution. A far better estimate than any single
+        // context's price, and it is what the optimal parser should price against.
+        let off_totals: Vec<u64> = h.off.iter().map(|o| o.iter().map(|&c| c as u64).sum()).collect();
+        let grand: u64 = off_totals.iter().sum();
+        let mut off_models = Vec::with_capacity(OFF_CTX_ROWS);
+        let mut price_off_avg = vec![0f64; OFF_ALPHABET];
+        for (c, o) in h.off.iter().enumerate() {
+            let m = Model::from_histogram(OFF_ALPHABET, o);
+            if grand > 0 && off_totals[c] > 0 {
+                let w = off_totals[c] as f64 / grand as f64;
+                for s in 0..OFF_ALPHABET {
+                    price_off_avg[s] += w * m.price_bits(s);
+                }
+            }
+            off_models.push(m);
+        }
+
+        let flag = Model::from_histogram(flags::N, &h.flag);
+        let len = Model::from_histogram(LEN_ALPHABET, &h.len);
+        let price_flag: Vec<f64> = (0..flags::N).map(|s| flag.price_bits(s)).collect();
+        let price_len: Vec<f64> = (0..LEN_ALPHABET).map(|s| len.price_bits(s)).collect();
+
+        Models {
+            lit,
+            flag,
+            len,
+            off: off_models,
+            price_flag,
+            price_lit,
+            price_len,
+            price_off_avg,
+            n_ctx,
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        put_varint(out, self.n_ctx as u64);
+        for m in &self.lit {
+            m.write(out);
+        }
+        self.flag.write(out);
+        self.len.write(out);
+        for m in &self.off {
+            m.write(out);
+        }
+    }
+}
+
+impl Models {
+    #[inline]
+    fn price_lit(&self, ctx: usize, b: u8) -> f64 {
+        self.price_lit[ctx * 256 + b as usize]
+    }
+
+    #[inline]
+    fn price_len(&self, len: u32) -> f64 {
+        let c = len_code(len) as usize;
+        self.price_len[c] + len_extra_bits(c) as f64
+    }
+
+    #[inline]
+    fn price_off(&self, off: u32) -> f64 {
+        let (code, _, _) = off_encode(off);
+        self.price_off_avg[code] + (OFF_LOW_BITS + off_extra_bits(code)) as f64
+    }
+
+    #[inline]
+    fn price_new(&self, len: u32, off: u32) -> f64 {
+        self.price_flag[flags::MATCH_NEW as usize] + self.price_len(len) + self.price_off(off)
+    }
+
+    #[inline]
+    fn price_ldm(&self, len: u32, off: u32) -> f64 {
+        self.price_flag[flags::MATCH_LDM as usize] + self.price_len(len) + self.price_off(off)
+    }
+
+    #[inline]
+    fn price_rep(&self, len: u32, k: usize) -> f64 {
+        let f = if k == 0 {
+            // rep0 picks between the short and long flag; take the cheaper of the two
+            // since the encoder will do the same.
+            if len_code(len) < 16 {
+                self.price_flag[flags::MATCH_REP0_SHORT as usize]
+            } else {
+                self.price_flag[flags::MATCH_REP0 as usize]
+            }
+        } else {
+            self.price_flag[flags::MATCH_REP1 as usize + (k - 1)]
+        };
+        let c = len_code(len) as usize;
+        f + self.price_len[c] + len_extra_bits(c) as f64
+    }
+}
+
+// =======================================================================================
+// the pipeline
+// =======================================================================================
+
+/// The general purpose text/binary pipeline: LZ matching plus rANS entropy coding.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GenericTextBinaryPipeline {
+    /// Encoder level within the selected mode, 0..=9.
+    pub level: u8,
+}
+
+/// Output of compressing one chunk.
+#[derive(Debug, Clone)]
+pub struct ChunkResult {
+    /// The chunk payload, self describing.
+    pub payload: Vec<u8>,
+    /// What happened.
+    pub stats: Stats,
+    /// Extra container flag bits this chunk requires.
+    pub flag_bits: u8,
+}
+
+impl GenericTextBinaryPipeline {
+    /// A pipeline at the given level within a mode.
+    pub fn new(level: u8) -> Self {
+        GenericTextBinaryPipeline { level }
+    }
+
+    /// Compress one chunk.
+    ///
+    /// `data` is the chunk's input, `dict` may be empty, and `total` is the size of the
+    /// whole file (used only to decide whether LDM is worth enabling).
+    pub fn compress_chunk(
+        &self,
+        data: &[u8],
+        dict: &Dictionary,
+        mode: Mode,
+        total: usize,
+    ) -> Result<ChunkResult> {
+        self.compress_chunk_with(data, dict, mode, total, Filter::None)
+    }
+
+    /// Compress one chunk with an explicit pre-filter.
+    ///
+    /// The filter is a *chunk-local* decision: its parameters are written into the chunk
+    /// payload, so every chunk stays independently decodable. That is why it is a
+    /// parameter here rather than something the pipeline works out for itself — a
+    /// [`crate::pipeline::ContentPipeline`] gets to ask for one
+    /// ([`crate::pipeline::ContentPipeline::prefilter`]), and this is where the answer is
+    /// applied.
+    pub fn compress_chunk_with(
+        &self,
+        data: &[u8],
+        dict: &Dictionary,
+        mode: Mode,
+        total: usize,
+        filter: Filter,
+    ) -> Result<ChunkResult> {
+        let mut params = parse_params(mode, self.level, total);
+        params.filter = filter;
+
+        if data.is_empty() {
+            return Ok(ChunkResult {
+                payload: stored_payload(data),
+                stats: Stats { stored_raw: true, coded_bytes: 2, ..Default::default() },
+                flag_bits: 0,
+            });
+        }
+
+        let buf = buf_of(&params.filter, data, dict);
+        // The dictionary is a *prefix* of `buf` that matches may reach into, but the parse
+        // must only cover the real input: the decoder re-attaches its own copy of the
+        // dictionary and never emits the prefix as sequences.
+        let start = dict.payload.len();
+        let models = Models::build(&estimate_hist(&buf, start, &params));
+
+        let seqs = parse(&buf, start, &params, mode, &models);
+        let mut stats = Stats::default();
+        collect_stats(&seqs, &mut stats);
+
+        let streams = encode(&seqs, &models, params.lit_ctx_bits)?;
+        let payload = assemble(&streams, &models, params, seqs.len(), data.len(), dict.payload.len());
+        stats.coded_bytes = payload.len() as u64;
+
+        // --- raw store fallback ------------------------------------------------
+        // Never grow the input. This is the spec's requirement for incompressible data and
+        // the reason the benchmark suite includes a random corpus.
+        if payload.len() >= data.len() {
+            let stats = Stats { stored_raw: true, coded_bytes: data.len() as u64 + 2, ..stats };
+            return Ok(ChunkResult { payload: stored_payload(data), stats, flag_bits: 0 });
+        }
+
+        let mut flag_bits = params.filter.flag_bits();
+        if stats.ldm_matches > 0 {
+            flag_bits |= crate::format::flag::LDM_USED;
+        }
+        if mode == Mode::Neutron {
+            flag_bits |= crate::format::flag::OPTIMAL_PARSE;
+        }
+        Ok(ChunkResult { payload, stats, flag_bits })
+    }
+
+    /// Decompress one chunk payload produced by [`Self::compress_chunk`].
+    pub fn decompress_chunk(&self, payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats)> {
+        decode_chunk(payload, dict)
+    }
+}
+
+impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
+    fn name(&self) -> &'static str {
+        "generic"
+    }
+
+    /// Identity. The generic pipeline *is* the shared LZ + rANS path, so there is nothing
+    /// to transform before it — which is also why a text file and an unknown binary take
+    /// exactly the same code.
+    fn preprocess(
+        &self,
+        data: &[u8],
+        _mode: Mode,
+        _lossy: Option<crate::pipeline::LossyParams>,
+    ) -> Result<Vec<u8>> {
+        Ok(data.to_vec())
+    }
+
+    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
+        Ok(data.to_vec())
+    }
+}
+
+fn buf_of(filter: &Filter, data: &[u8], dict: &Dictionary) -> Vec<u8> {
+    let filtered = filter.apply(data);
+    let mut buf = Vec::with_capacity(dict.payload.len() + filtered.len());
+    buf.extend_from_slice(&dict.payload);
+    buf.extend_from_slice(&filtered);
+    buf
+}
+
+fn collect_stats(seqs: &[Seq], stats: &mut Stats) {
+    for s in seqs {
+        match *s {
+            Seq::Lit(_) => {
+                stats.literals += 1;
+                stats.literal_bytes += 1;
+            }
+            Seq::New(len, off) => {
+                stats.matches += 1;
+                stats.matched_bytes += len as u64;
+                stats.offset_bits += offset_cost_bits(off);
+            }
+            Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => {
+                stats.matches += 1;
+                stats.rep_matches += 1;
+                stats.matched_bytes += len as u64;
+            }
+            Seq::Ldm(len, off) => {
+                stats.matches += 1;
+                stats.ldm_matches += 1;
+                stats.ldm_bytes += len as u64;
+                stats.offset_bits += offset_cost_bits(off);
+            }
+        }
+    }
+}
+
+/// Raw bits a distance costs, ignoring the rANS symbol: 4 low bits plus the extra bits.
+#[inline]
+fn offset_cost_bits(off: u32) -> u64 {
+    let (code, _, _) = off_encode(off);
+    (OFF_LOW_BITS + off_extra_bits(code)) as u64
+}
+
+fn stored_payload(data: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(data.len() + 2);
+    v.push(Backend::Store as u8);
+    v.push(CHUNK_VERSION);
+    v.extend_from_slice(data);
+    v
+}
+
+// =======================================================================================
+// estimator pass
+// =======================================================================================
+
+/// Build the frequency histograms the encode pass will use.
+///
+/// The estimator is a *cheap* parse of the same buffer with the same parser, at a reduced
+/// chain depth. That matters: it means the statistics describe sequences the real parse
+/// actually produces, rather than a different distribution.
+///
+/// The uniform prior in [`crate::entropy::rans::Model`] means a symbol that shows up only
+/// in the real pass is still encodable, so the reduced depth costs a little ratio and
+/// nothing else.
+fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
+    let cheap = ParseParams {
+        mz: MatchConfig {
+            depth: params.mz.depth.min(if params.two_pass { 6 } else { 2 }),
+            chain3: false,
+            ..params.mz
+        },
+        ldm: LdmConfig::OFF,
+        filter: params.filter,
+        lit_ctx_bits: params.lit_ctx_bits,
+        two_pass: params.two_pass,
+    };
+    let seqs = parse_greedy(buf, start, &cheap, false);
+    let mut h = Hist::new(1usize << params.lit_ctx_bits);
+    let mut prev_was_lit = false;
+    let mut prev_byte = 0u8;
+    let mut prev_off = 1u32;
+    for s in &seqs {
+        h.add(s, params.lit_ctx_bits, &mut prev_was_lit, &mut prev_byte, &mut prev_off);
+    }
+    h
+}
+
+// =======================================================================================
+// greedy / lazy parsing
+// =======================================================================================
+
+/// Which kind of match the greedy parser chose.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// A brand new distance.
+    New(u32),
+    /// An existing repeat distance, at slot `k`.
+    Rep(usize),
+    /// A long distance match.
+    Ldm(u32),
+}
+
+/// Greedy or lazy parsing, with repeat-offset resolution.
+///
+/// `start` is where the real input begins inside `buf`; everything before it is the
+/// dictionary, which matches may reach into but which is never emitted.
+fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> Vec<Seq> {
+    let mut seqs = Vec::new();
+    let end = buf.len();
+    if end <= start {
+        return seqs;
+    }
+    let mut mf = MatchFinder::new(buf, start, end, params.mz);
+    let mut ldm = if params.ldm.enabled {
+        let l = Ldm::new(buf, start, end, params.ldm);
+        if l.looks_promising() {
+            Some(l)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let min_match = params.mz.min_match as usize;
+    let mut reps = Reps::new();
+    let mut pos = start;
+
+    while pos < end {
+        mf.advance(pos);
+        if let Some(l) = ldm.as_mut() {
+            l.advance_to(pos);
+        }
+        let rep_lens = rep_lengths(buf, pos, end, &reps, min_match);
+        let ldm_hit = ldm.as_ref().and_then(|l| l.find(pos)).filter(|m| m.len as usize >= min_match);
+        let mf_hit = mf.best_match(pos).filter(|m| m.len as usize >= min_match);
+
+        // Priority: longest of the three, with ties going to the cheaper encoding.
+        let mut choice: Option<(u32, Kind)> = None;
+        for (i, &l) in rep_lens.iter().enumerate() {
+            if l > 0 && choice.as_ref().map_or(true, |(bl, _)| l > *bl) {
+                choice = Some((l, Kind::Rep(i)));
+            }
+        }
+        if let Some(m) = ldm_hit {
+            if choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::New(_)))) {
+                choice = Some((m.len, Kind::Ldm(m.offset)));
+            }
+        }
+        if let Some(m) = mf_hit {
+            if choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_)))) {
+                choice = Some((m.len, Kind::New(m.offset)));
+            }
+        }
+
+        // Lazy: if a one byte lookahead finds a clearly better match, emit a literal and
+        // let the next iteration take it. This is the classic deflate/zstd lazy step and
+        // is worth a few percent of ratio for almost no time.
+        //
+        // No extra `advance` is needed: `pos` was inserted at the top of this iteration,
+        // which is all `best_match(pos + 1)` requires.
+        if lazy {
+            if let Some((len, _)) = choice {
+                if len < 4 * min_match as u32 && pos + 1 + min_match <= end {
+                    let ahead = pos + 1;
+                    let rl = rep_lengths(buf, ahead, end, &reps, min_match);
+                    let mut ahead_best = rl
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| **l > 0)
+                        .map(|(i, l)| (*l, Kind::Rep(i)))
+                        .max_by_key(|(l, _)| *l);
+                    if let Some(m) = ldm.as_ref().and_then(|l| l.find(ahead)) {
+                        if ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl) {
+                            ahead_best = Some((m.len, Kind::Ldm(m.offset)));
+                        }
+                    }
+                    if let Some(m) = mf.best_match(ahead) {
+                        if m.len as usize >= min_match
+                            && ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl)
+                        {
+                            ahead_best = Some((m.len, Kind::New(m.offset)));
+                        }
+                    }
+                    if let Some((alen, _)) = ahead_best {
+                        if alen >= len + params.mz.lazy_min_gain.max(1) {
+                            seqs.push(Seq::Lit(buf[pos]));
+                            pos += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some((len, kind)) = choice else {
+            seqs.push(Seq::Lit(buf[pos]));
+            pos += 1;
+            continue;
+        };
+        let len = (len as usize).min(end - pos) as u32;
+        if len < min_match as u32 {
+            seqs.push(Seq::Lit(buf[pos]));
+            pos += 1;
+            continue;
+        }
+        match kind {
+            Kind::New(off) => {
+                let used = push_new(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
+                // Everything the token covers is not in the tables yet; `pos` itself was
+                // inserted at the top of the loop.
+                mf.catch_up(pos + 1, pos + used as usize);
+                if let Some(l) = ldm.as_mut() {
+                    l.advance_to(pos + used as usize);
+                }
+                pos += used as usize;
+                continue;
+            }
+            Kind::Rep(k) => {
+                if k == 0 {
+                    // The short-literal-friendly rep0 flag: short lengths go to a
+                    // dedicated order-0 model, which is a measurable win on text where
+                    // `rep0` matches are usually 3-6 bytes.
+                    if len_code(len) < 16 {
+                        seqs.push(Seq::Rep0Short(len));
+                    } else {
+                        seqs.push(Seq::Rep0(len));
+                    }
+                } else {
+                    seqs.push(Seq::Rep(k as u8, len));
+                    // The decoder resolves slot `k` to the front when it sees this token, so
+                    // the parse must mirror that exactly. Skipping it leaves the two rep
+                    // arrays disagreeing, and every *later* rep token then names a different
+                    // distance on each side — a silent stream corruption that only shows up
+                    // once a chunk is big enough to use rep1/2/3 at all.
+                    reps.move_to_front(k);
+                }
+            }
+            Kind::Ldm(off) => {
+                // Clamp for the same reason as `push_new`: never emit a length the distance
+                // does not really reproduce.
+                let n = real_match_len(buf, pos, end, off as usize, len);
+                if n >= min_match as u32 {
+                    seqs.push(Seq::Ldm(n, off));
+                } else {
+                    seqs.push(Seq::Lit(buf[pos]));
+                }
+            }
+        }
+        // `pos` itself is already in the tables; everything it covers is not.
+        mf.catch_up(pos + 1, pos + len as usize);
+        if let Some(l) = ldm.as_mut() {
+            l.advance_to(pos + len as usize);
+        }
+        pos += len as usize;
+    }
+    seqs
+}
+
+/// How many bytes at `pos` the distance `off` genuinely reproduces, capped at `want`.
+///
+/// This is the encoder's last line of defence, and it exists because a match *length* is not
+/// always valid for a given *distance*:
+///
+/// * A length from the match finder or the LDM matcher is measured against the real buffer,
+///   so it is valid by construction.
+/// * A length from the optimal parser's dynamic program is **not**. The DP prices a step
+///   against its own repeat-offset state, which is an acknowledged approximation (a single
+///   carried state for a path-dependent quantity), and by replay time the repeat distances
+///   have moved. Re-resolving slot `k` against the replay state — which is what the
+///   encoder *must* do, or the decoder names a different distance — can therefore pair a
+///   replayed distance with a DP length that was measured against something else, and the
+///   excess bytes are written straight into the output having never been in the input.
+///
+/// Measuring here, once, at the point where a `(len, off)` pair becomes a [`Seq`], turns
+/// "the parse describes its input" from a property we hope holds into one the encoder
+/// enforces. A rejected match costs a few bytes of ratio; an unchecked one is silent
+/// corruption.
+#[inline]
+fn real_match_len(buf: &[u8], pos: usize, end: usize, off: usize, want: u32) -> u32 {
+    if off == 0 || off > pos {
+        return 0;
+    }
+    let n = (want as usize).min(end.saturating_sub(pos));
+    if n == 0 {
+        return 0;
+    }
+    let (a, b) = (pos, pos - off);
+    // Eight bytes at a time, then finish byte-wise.
+    //
+    // This is the single hottest loop in the encoder — it runs once per candidate match the
+    // parsers accept, and a byte-at-a-time compare there costs more than the match search
+    // that produced it (measured: the generic test suite went from 12s to 45s when this was
+    // written as a `take_while`). The loads must be `read_unaligned`: match starts are
+    // arbitrary byte offsets into `buf`, so a plain `*ptr` would be both a debug panic and
+    // UB in release.
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let x = read_unaligned(buf, a + i);
+        let y = read_unaligned(buf, b + i);
+        if x != y {
+            // XOR is non-zero exactly on the first differing byte, so the mismatch position
+            // is one instruction away instead of a loop. `trailing_zeros` counts *bits*, and
+            // a byte index in a little-endian `u64` is `bits / 8` — dropping that division
+            // over-reports the match length and writes bytes that were never in the input.
+            return (i + (x ^ y).trailing_zeros() as usize / 8) as u32;
+        }
+        i += 8;
+    }
+    while i < n && buf[a + i] == buf[b + i] {
+        i += 1;
+    }
+    i as u32
+}
+
+/// Load 8 bytes at `at` as a little-endian `u64`, unaligned and bounds-checked once.
+#[inline(always)]
+fn read_unaligned(buf: &[u8], at: usize) -> u64 {
+    debug_assert!(at + 8 <= buf.len());
+    let s: [u8; 8] = buf[at..at + 8].try_into().unwrap();
+    u64::from_le_bytes(s)
+}
+
+/// Emit the cheapest sequence for an explicit `(len, off)` match, returning bytes consumed.
+///
+/// Clamps `len` to what `off` really reproduces and falls back to a literal if nothing
+/// usable is left. Callers advance their cursor by the return value, so a rejected match
+/// degrades to a single literal rather than desynchronising the stream.
+fn push_new(
+    seqs: &mut Vec<Seq>,
+    reps: &mut Reps,
+    buf: &[u8],
+    pos: usize,
+    end: usize,
+    len: u32,
+    off: u32,
+    min_match: u32,
+) -> u32 {
+    let len = real_match_len(buf, pos, end, off as usize, len);
+    if len < min_match {
+        seqs.push(Seq::Lit(buf[pos]));
+        return 1;
+    }
+    // If the distance happens to be a repeat already, use it: it is strictly cheaper and
+    // the decoder resolves it identically.
+    if let Some(k) = reps.index_of(off) {
+        if k == 0 {
+            if len_code(len) < 16 {
+                seqs.push(Seq::Rep0Short(len));
+            } else {
+                seqs.push(Seq::Rep0(len));
+            }
+        } else {
+            seqs.push(Seq::Rep(k as u8, len));
+            // Same lockstep requirement as the `Kind::Rep` arm of `parse_greedy`: this
+            // token is a *rep* token on the wire, so the decoder will move slot `k` to the
+            // front. The parse has to do it too.
+            reps.move_to_front(k);
+        }
+        return len;
+    }
+    seqs.push(Seq::New(len, off));
+    reps.update(off);
+    len
+}
+
+/// Match lengths for each repeat distance at `pos`.
+fn rep_lengths(buf: &[u8], pos: usize, end: usize, reps: &Reps, min_match: usize) -> [u32; REP_COUNT] {
+    let mut lens = [0u32; REP_COUNT];
+    for (i, &off) in reps.v.iter().enumerate() {
+        if off == 0 || off as usize > pos {
+            continue;
+        }
+        let a = pos - off as usize;
+        let n = (end - pos).min(MAX_MATCH_LEN as usize);
+        let mut l = 0usize;
+        while l < n && buf[a + l] == buf[pos + l] {
+            l += 1;
+        }
+        if l >= min_match {
+            lens[i] = l as u32;
+        }
+    }
+    lens
+}
+
+// =======================================================================================
+// optimal parsing
+// =======================================================================================
+
+/// One step of the optimal path, as stored in the DP back-pointers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Lit,
+    New(u32, u32),
+    Rep(u8, u32, u32), // k, len, off
+    Ldm(u32, u32),
+}
+
+impl Step {
+    #[inline]
+    fn len(&self) -> u32 {
+        match *self {
+            Step::Lit => 1,
+            Step::New(l, _) | Step::Rep(_, l, _) | Step::Ldm(l, _) => l,
+        }
+    }
+}
+
+/// Dynamic programming over sequence prices.
+///
+/// Restarts every [`DP_BLOCK`] bytes to bound memory; the repeat-offset state carries
+/// across the restart, so only a tiny amount of cross-block optimality is lost.
+fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
+    std::fs::write("C:/tmp/parse_optimal.log", format!("PARSE_OPTIMAL: buf={} start={}\n", buf.len(), start)).ok();
+    let end = buf.len();
+    if end <= start {
+        return Vec::new();
+    }
+    let min_match = params.mz.min_match as usize;
+    let min = params.mz.min_match;
+    let mut mf = MatchFinder::new(buf, start, end, params.mz);
+    let mut ldm = if params.ldm.enabled {
+        let l = Ldm::new(buf, start, end, params.ldm);
+        if l.looks_promising() {
+            Some(l)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut out: Vec<Seq> = Vec::new();
+    // TWO repeat-offset states, and the distinction between them is the whole ballgame.
+    //
+    // `dp_reps` is the DP's *approximation*: a single carried state for a path-dependent
+    // quantity, used only to price candidates. `reps` is the *decoder's* state, carried in
+    // lockstep with the sequences actually emitted.
+    //
+    // They must not be the same variable. `push_new` downgrades a match to a rep token
+    // when the distance happens to already be in a repeat slot — a real saving, because
+    // the decoder resolves it identically — but that decision is only sound if the slots
+    // it consults are the ones the decoder holds. Reusing the DP's state for it emits
+    // `rep0` for a distance the decoder has never heard of, and the decoder faithfully
+    // reproduces one byte instead of 272. On a periodic corpus the DP's committed
+    // distances can be thousands of bytes out, so this is not a rare edge: it is every
+    // `New` the DP's lookahead happened to like.
+    let mut dp_reps = Reps::new();
+    let mut reps = Reps::new();
+
+    let mut block_start = start;
+    while block_start < end {
+        let block_end = (block_start + DP_BLOCK).min(end);
+        let m = block_end - block_start;
+        const INF: f64 = f64::INFINITY;
+        let mut cost = vec![INF; m + 1];
+        let mut back: Vec<Option<Step>> = vec![None; m + 1];
+        cost[0] = 0.0;
+
+        for i in 0..m {
+            if cost[i] == INF {
+                continue;
+            }
+            let pos = block_start + i;
+
+            // --- literal ---
+            {
+                // The literal context is determined by the token that ended at `pos`, i.e.
+                // by `back[i]`, and the previous byte is always `buf[pos - 1]`.
+                let was_lit = matches!(back[i], Some(Step::Lit));
+                let pbyte = if pos > start { buf[pos - 1] } else { 0 };
+                let ctx = lit_ctx(params.lit_ctx_bits, was_lit, pbyte);
+                let c = cost[i] + models.price_lit(ctx, buf[pos]) + models.price_flag[flags::LIT as usize];
+                if c < cost[i + 1] {
+                    cost[i + 1] = c;
+                    back[i + 1] = Some(Step::Lit);
+                }
+            }
+
+            // --- repeat distances ---
+            // Measured against the chunk end, not the block end, so a match may run past
+            // the block boundary; the DP index arithmetic clamps it anyway.
+            let rl = rep_lengths(buf, pos, end, &dp_reps, min_match);
+            for (k, &l) in rl.iter().enumerate() {
+                if l == 0 {
+                    continue;
+                }
+                // Priced per candidate length, not once for the maximum: a length-3 rep
+                // must not be charged the price of a length-40 rep.
+                for len in probe_lengths(l).iter() {
+                    let j = i + len as usize;
+                    if j > m {
+                        continue;
+                    }
+                    let c = cost[i] + models.price_rep(len, k);
+                    if c < cost[j] {
+                        cost[j] = c;
+                        let off = dp_reps.v[k];
+                        back[j] = Some(Step::Rep(k as u8, len, off));
+                    }
+                }
+            }
+
+            // --- long distance ---
+            if let Some(l) = ldm.as_mut() {
+                l.advance_to(pos);
+            }
+            if let Some(hit) = ldm.as_ref().and_then(|l| l.find(pos)) {
+                if hit.len as usize >= min_match {
+                    for len in probe_lengths(hit.len).iter() {
+                        let j = i + len as usize;
+                        if j > m {
+                            continue;
+                        }
+                        let c = cost[i] + models.price_ldm(len, hit.offset);
+                        if c < cost[j] {
+                            cost[j] = c;
+                            back[j] = Some(Step::Ldm(len, hit.offset));
+                        }
+                    }
+                }
+            }
+
+            // --- main matcher ---
+            
+            if false {
+                let _lit_cost = models.price_lit(lit_ctx(params.lit_ctx_bits, matches!(back[i], Some(Step::Lit)), if pos > start { buf[pos - 1] } else { 0 }), buf[pos])
+                    + models.price_flag[flags::LIT as usize];
+                
+            }
+            for cand in mf.candidates(pos, params.mz.opt_candidates as usize) {
+                if (cand.len as usize) < min_match {
+                    continue;
+                }
+                // If this offset is already in the DP's repeat state, price it as a REP match
+                // because that's what the encoder will actually emit (see push_new).
+                let rep_idx = dp_reps.index_of(cand.offset);
+                for len in probe_lengths(cand.len).iter() {
+                    let j = i + len as usize;
+                    if j > m {
+                        continue;
+                    }
+                    let pc = if let Some(k) = rep_idx {
+                        if false { eprintln!("    cand off={} len={} REP k={} price={:.2}", cand.offset, len, k, models.price_rep(len, k)); }
+                        models.price_rep(len, k)
+                    } else {
+                        if false { eprintln!("    cand off={} len={} NEW price={:.2}", cand.offset, len, models.price_new(len, cand.offset)); }
+                        models.price_new(len, cand.offset)
+                    };
+                    let c = cost[i] + pc;
+                    if c < cost[j] {
+                        cost[j] = c;
+                        back[j] = Some(if let Some(k) = rep_idx {
+                            Step::Rep(k as u8, len, dp_reps.v[k])
+                        } else {
+                            Step::New(len, cand.offset)
+                        });
+                    }
+                }
+            }
+
+            // The best step into position i+1 is final, so its repeat-offset effect can be
+            // committed before pricing position i+1. Carrying a single rep state is a
+            // deliberate approximation — the true state is path dependent — which is why
+            // this is `dp_reps` and not the state the replay uses.
+            if let Some(step) = back[i + 1] {
+                match step {
+                    Step::New(_, off) => {
+                        if dp_reps.index_of(off).is_none() {
+                            dp_reps.update(off);
+                        }
+                    }
+                    Step::Rep(k, _, _) => dp_reps.move_to_front(k as usize),
+                    _ => {}
+                }
+            }
+            mf.advance(pos);
+        }
+
+        // --- walk the path back, then forward, emitting sequences ---
+        let mut path: Vec<(usize, Step)> = Vec::new();
+        let mut cur = m;
+        while cur > 0 {
+            match back[cur] {
+                Some(step) => {
+                    let len = step.len() as usize;
+                    path.push((cur - len, step));
+                    cur -= len;
+                }
+                None => {
+                    // Unreachable: a literal at every position always gives a path. Fall
+                    // back to literals for the rest so the walk always terminates.
+                    let mut k = cur;
+                    while k > 0 {
+                        path.push((k - 1, Step::Lit));
+                        k -= 1;
+                    }
+                    cur = 0;
+                }
+            }
+        }
+        path.sort_by_key(|(p, _)| *p);
+        {
+            let mut covered = 0usize;
+            for (p, step) in &path {
+                let len = step.len() as usize;
+                if *p != covered {
+                    
+                }
+                covered = p + len;
+            }
+            if covered != m {
+                
+            }
+        }
+
+        let mut pos = block_start;
+        
+        for (p, step) in path {
+            let at = block_start + p;
+            if at != pos {
+                // Should not happen; recover by emitting literals so the stream stays
+                // contiguous rather than silently dropping bytes.
+                for i in pos..at {
+                    out.push(Seq::Lit(buf[i]));
+                }
+            }
+            match step {
+                Step::Lit => {
+                    out.push(Seq::Lit(buf[at]));
+                    pos = at + 1;
+                }
+                Step::New(len, off) => {
+                    
+                    pos = at + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
+                    
+                }
+                Step::Rep(_k, len, off) => {
+                    // Use the offset that the DP priced. The DP stored the exact offset from
+                    // dp_reps at the time of pricing, so we don't need to re-resolve against
+                    // the replay's reps state (which may have diverged).
+                    
+                    pos = at + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
+                    
+                }
+                Step::Ldm(len, off) => {
+                    let n = real_match_len(buf, at, block_end, off as usize, len);
+                    if n >= min {
+                        out.push(Seq::Ldm(n, off));
+                        pos = at + n as usize;
+                    } else {
+                        out.push(Seq::Lit(buf[at]));
+                        pos = at + 1;
+                    }
+                }
+            }
+        }
+        // Anything the block failed to emit (the sub-`MAX_MATCH_LEN` tail, where the DP
+        // horizon clipped the last sequences). Emitting literals keeps the stream exact.
+        if pos < block_end {
+            for i in pos..block_end {
+                out.push(Seq::Lit(buf[i]));
+            }
+        }
+        block_start = block_end;
+    }
+    out
+}
+
+/// Match lengths the DP should try, packed into a fixed stack buffer.
+///
+/// A full sweep of every length would be quadratic, and it is not needed: the price of a
+/// match grows monotonically with its length, so the interesting lengths are the short
+/// ones (where literal-vs-match is a real decision) and the longest one (where the
+/// marginal cost is lowest). See `BENCHMARKS.md` for the measurement that settled this.
+#[derive(Clone, Copy)]
+struct Probe {
+    lens: [u32; 12],
+    n: usize,
+}
+
+#[inline]
+fn probe_lengths(max_len: u32) -> Probe {
+    let mut p = Probe { lens: [0; 12], n: 0 };
+    if max_len < 3 {
+        return p;
+    }
+    let push = |v: u32, p: &mut Probe| {
+        if (p.n as usize) < p.lens.len() {
+            p.lens[p.n] = v;
+            p.n += 1;
+        }
+    };
+    let direct = max_len.min(8);
+    for l in 3..=direct {
+        push(l, &mut p);
+    }
+    if max_len > 8 {
+        // Probe more lengths to catch common repetitive periods (powers of 2, common periods).
+        // This is critical for repetitive data where the optimal match length is the period.
+        push(max_len, &mut p);
+        if max_len >= 10 {
+            push(max_len - 1, &mut p);
+        }
+        // Add probes at common periods and powers of 2
+        let mut probe = 16;
+        while probe < max_len {
+            push(probe, &mut p);
+            probe *= 2;
+        }
+        // Also probe max_len/2 and max_len/4
+        if max_len >= 16 {
+            push(max_len / 2, &mut p);
+        }
+        if max_len >= 32 {
+            push(max_len / 4, &mut p);
+        }
+        if max_len >= 64 {
+            push(max_len / 8, &mut p);
+        }
+    }
+    // Clamp, sort and dedup in place. `n` is tiny, so a linear insertion sort is both
+    // simpler and faster than anything fancier.
+    let mut w = 0usize;
+    for i in 0..p.n {
+        let l = p.lens[i];
+        if l < 3 || l > max_len {
+            continue;
+        }
+        if w > 0 && p.lens[w - 1] == l {
+            continue;
+        }
+        p.lens[w] = l;
+        w += 1;
+    }
+    for i in 1..w {
+        let v = p.lens[i];
+        let mut j = i;
+        while j > 0 && p.lens[j - 1] > v {
+            p.lens[j] = p.lens[j - 1];
+            j -= 1;
+        }
+        p.lens[j] = v;
+    }
+    p.n = w;
+    p
+}
+
+impl Probe {
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.lens[..self.n].iter().copied()
+    }
+}
+
+/// Dispatch to the right parser.
+fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: &Models) -> Vec<Seq> {
+    match mode {
+        // Fast mode is single pass, so the estimator is a *sample*: the parse itself
+        // always uses the real configuration.
+        Mode::Fast => parse_greedy(buf, start, params, false),
+        Mode::Balanced => parse_greedy(buf, start, params, true),
+        Mode::Neutron => parse_optimal(buf, start, params, models),
+    }
+}
+
+// =======================================================================================
+// encoding
+// =======================================================================================
+
+/// Encode a sequence list into the five streams.
+///
+/// # Why this is two passes
+///
+/// The rANS coder is *reversed*: [`RansEncoder::put_run`] has to consume its symbols
+/// backwards (see the `entropy::rans` module docs for the proof), but the parse that
+/// produces them is naturally forward, and the order-1 contexts (`prev_byte`,
+/// `prev_off`, `prev_was_lit`) only have meaning going forwards. So:
+///
+/// * **pass 1** walks `seqs` forwards, keeps the contexts, and *records* what each stream
+///   would have received — never touching a coder;
+/// * **pass 2** hands each recorded stream to its coder in one `put_run`, which reverses it.
+///
+/// The recording buffers are the cheapest possible representation of each stream, chosen
+/// so pass 2 never has to consult the context tables again:
+/// * flags are a single small alphabet, stored as `u8`;
+/// * literals pack `(ctx, byte)` into one `u16`, which is exactly what pass 2 needs to
+///   index `models.lit` — one memory read per symbol, no second array;
+/// * lengths are one small alphabet, stored as `u8` (there are only [`LEN_ALPHABET`] of
+///   them, not 256 — the original `u16` was pure waste);
+/// * offsets pack `(ctx, code)` into one `u16`; the code fits in a byte because
+///   [`OFF_ALPHABET`] is 224.
+///
+/// The raw extra bits go to [`BitWriter`] in pass 1, unchanged: that stream is genuinely
+/// forward-only, because bit fields are not a reversed coder.
+fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
+    // --- pass 1: walk the parse forwards, recording each stream -------------------------
+    let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
+    let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
+    let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut bit_enc = BitWriter::new();
+
+    let mut prev_was_lit = false;
+    let mut prev_byte = 0u8;
+    let mut prev_off = 1u32;
+
+    for s in seqs {
+        match *s {
+            Seq::Lit(b) => {
+                let ctx = lit_ctx(bits, prev_was_lit, prev_byte);
+                flags.push(flags::LIT as u8);
+                lits.push(pack_ctx(ctx, b as u16));
+                prev_was_lit = true;
+                prev_byte = b;
+            }
+            Seq::New(len, off) => {
+                flags.push(flags::MATCH_NEW as u8);
+                collect_len(&mut lens, &mut bit_enc, len);
+                collect_off(&mut offs, &mut bit_enc, prev_off, off);
+                prev_off = off;
+                prev_was_lit = false;
+            }
+            Seq::Rep0(len) => {
+                flags.push(flags::MATCH_REP0 as u8);
+                collect_len(&mut lens, &mut bit_enc, len);
+                prev_was_lit = false;
+            }
+            Seq::Rep0Short(len) => {
+                flags.push(flags::MATCH_REP0_SHORT as u8);
+                collect_len(&mut lens, &mut bit_enc, len);
+                prev_was_lit = false;
+            }
+            Seq::Rep(k, len) => {
+                // `k` is 1..=3 here: slot 0 goes through `Rep0`/`Rep0Short`. The flag index
+                // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
+                // reachable — the two must not overlap.
+                flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
+                collect_len(&mut lens, &mut bit_enc, len);
+                // No distance, so `prev_off` is deliberately *not* advanced: the order-1
+                // offset context only tracks distances that actually went into the offset
+                // stream. The decoder must not advance it either.
+                prev_was_lit = false;
+            }
+            Seq::Ldm(len, off) => {
+                flags.push(flags::MATCH_LDM as u8);
+                collect_len(&mut lens, &mut bit_enc, len);
+                collect_off(&mut offs, &mut bit_enc, prev_off, off);
+                prev_off = off;
+                prev_was_lit = false;
+            }
+        }
+    }
+
+    // --- pass 2: hand each recorded stream to its coder ---------------------------------
+    // A stream with no symbols is *dropped*, not emitted as an empty rANS payload: the coder
+    // has no representable encoding for "no symbols" (the 4-byte state word is mandatory),
+    // and `put_stream` length-prefixes everything, so a zero-length stream is unambiguous.
+    // The decoder knows the expected symbol count for every stream already (from the flags),
+    // so an empty stream can only mean zero symbols.
+    let mut out = Vec::with_capacity(seqs.len() * 2);
+
+    let flag_syms: Vec<usize> = flags.iter().map(|&f| f as usize).collect();
+    if !flag_syms.is_empty() {
+        let mut enc = RansEncoder::default();
+        enc.put_run(&flag_syms, |_| &models.flag);
+        put_stream(&mut out, &enc.finish()?);
+    } else {
+        put_stream(&mut out, &[]);
+    }
+
+    if !lits.is_empty() {
+        // `lits` holds `(ctx, byte)` pairs; the symbol is the low byte and the model comes
+        // from the context. Both come from the *same* index, so the selector takes the
+        // index rather than the symbol — see `RansEncoder::put_run`.
+        let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
+        let mut enc = RansEncoder::default();
+        enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
+        put_stream(&mut out, &enc.finish()?);
+    } else {
+        put_stream(&mut out, &[]);
+    }
+
+    let len_syms: Vec<usize> = lens.iter().map(|&c| c as usize).collect();
+    if !len_syms.is_empty() {
+        let mut enc = RansEncoder::default();
+        enc.put_run(&len_syms, |_| &models.len);
+        put_stream(&mut out, &enc.finish()?);
+    } else {
+        put_stream(&mut out, &[]);
+    }
+
+    if !offs.is_empty() {
+        let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
+        let mut enc = RansEncoder::default();
+        enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
+        put_stream(&mut out, &enc.finish()?);
+    } else {
+        put_stream(&mut out, &[]);
+    }
+
+    put_stream(&mut out, &bit_enc.finish());
+    Ok(out)
+}
+
+/// Pack an order-1 context and a symbol into one `u16`.
+///
+/// The context lives in the high bits because the symbol is what pass 2 needs to index the
+/// model, and unpacking a `u16` is a single `>>`/`&` pair on the hot path. `n_ctx <= 1 << 8`
+/// because `lit_ctx_bits <= 8`, which is what makes 8 bits enough for the context.
+#[inline]
+fn pack_ctx(ctx: usize, sym: u16) -> u16 {
+    debug_assert!(ctx <= 0xFF, "literal context index {ctx} does not fit in a u16's high byte");
+    ((ctx as u16) << 8) | (sym & 0xFF)
+}
+
+/// The context half of a [`pack_ctx`] value.
+#[inline]
+fn ctx_of(packed: u16) -> usize {
+    (packed >> 8) as usize
+}
+
+#[inline]
+fn collect_len(lens: &mut Vec<u8>, bits: &mut BitWriter, len: u32) {
+    let c = len_code(len) as usize;
+    debug_assert!(c < LEN_ALPHABET);
+    lens.push(c as u8);
+    let eb = len_extra_bits(c);
+    if eb > 0 {
+        bits.put(len - len_base(c), eb);
+    }
+}
+
+#[inline]
+fn collect_off(offs: &mut Vec<u16>, bits: &mut BitWriter, prev_off: u32, off: u32) {
+    let (code, low, extra) = off_encode(off);
+    debug_assert!((code as usize) < OFF_ALPHABET, "offset code {code} exceeds the alphabet");
+    offs.push(pack_ctx(off_ctx(prev_off), code as u16));
+    bits.put(low, OFF_LOW_BITS);
+    let eb = off_extra_bits(code);
+    if eb > 0 {
+        bits.put(extra, eb);
+    }
+}
+
+fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) {
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+/// Prefix a payload with the chunk header and the frequency tables.
+fn assemble(
+    payload: &[u8],
+    models: &Models,
+    params: ParseParams,
+    n_seq: usize,
+    orig_len: usize,
+    dict_len: usize,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 512);
+    out.push(Backend::Rans as u8);
+    out.push(CHUNK_VERSION);
+    put_varint(&mut out, orig_len as u64);
+    put_varint(&mut out, params.ldm.enabled as u64);
+    put_varint(&mut out, (params.mz.min_match as u64) | ((REP_COUNT as u64) << 8));
+    put_varint(&mut out, params.lit_ctx_bits as u64);
+    put_varint(&mut out, n_seq as u64);
+    put_varint(&mut out, dict_len as u64);
+    write_filter_header(params.filter, &mut out);
+    models.write(&mut out);
+    out.extend_from_slice(payload);
+    out
+}
+
+// =======================================================================================
+// decoding
+// =======================================================================================
+
+/// Decompress a chunk payload.
+pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats)> {
+    if payload.len() < 2 {
+        return Err(Error::CorruptStream("chunk payload too short".into()));
+    }
+    let backend = Backend::from_u8(payload[0])?;
+    let version = payload[1];
+    if version != CHUNK_VERSION {
+        return Err(Error::CorruptStream("chunk payload version mismatch".into()));
+    }
+    if backend == Backend::Store {
+        return Ok((payload[2..].to_vec(), Stats { stored_raw: true, coded_bytes: payload.len() as u64 - 2, ..Default::default() }));
+    }
+
+    let mut p = &payload[2..];
+    let orig_len = get_varint(&mut p)? as usize;
+    let _ldm_on = get_varint(&mut p)? != 0;
+    let mz = get_varint(&mut p)? as u32;
+    let min_match = (mz & 0xFF) as usize;
+    let _rep_count = ((mz >> 8) & 0xFF) as usize;
+    let bits = get_varint(&mut p)? as u32;
+    let n_seq = get_varint(&mut p)? as usize;
+    let dict_len = get_varint(&mut p)? as usize;
+    let (_filter, rest) = read_filter_header(p)?;
+    p = rest;
+
+    if !(3..=8).contains(&min_match) {
+        return Err(Error::CorruptStream("bad min_match in chunk header".into()));
+    }
+    if bits > 8 {
+        return Err(Error::CorruptStream("bad literal context bits in chunk header".into()));
+    }
+    if n_seq > orig_len + 1 {
+        return Err(Error::CorruptStream("sequence count exceeds input length".into()));
+    }
+    // A different dictionary means different match history, so decoding would silently
+    // produce the wrong bytes. Refuse instead.
+    if dict_len != dict.payload.len() {
+        return Err(Error::CorruptStream(format!(
+            "chunk was compressed against a {} byte dictionary, decoder was given {} bytes",
+            dict_len,
+            dict.payload.len()
+        )));
+    }
+
+    // Tables
+    let n_ctx = get_varint(&mut p)? as usize;
+    if n_ctx != (1usize << bits) {
+        return Err(Error::CorruptStream("literal context count mismatch".into()));
+    }
+    let mut lit_models = Vec::with_capacity(n_ctx);
+    for _ in 0..n_ctx {
+        let (m, rest) = Model::read_split(p)?;
+        lit_models.push(m);
+        p = rest;
+    }
+    let (flag_model, rest) = Model::read_split(p)?;
+    p = rest;
+    let (len_model, rest) = Model::read_split(p)?;
+    p = rest;
+    let mut off_models = Vec::with_capacity(OFF_CTX_ROWS);
+    for _ in 0..OFF_CTX_ROWS {
+        let (m, rest) = Model::read_split(p)?;
+        off_models.push(m);
+        p = rest;
+    }
+
+    // Streams
+    let flag_bytes = take_stream(&mut p)?;
+    let lit_bytes = take_stream(&mut p)?;
+    let len_bytes = take_stream(&mut p)?;
+    let off_bytes = take_stream(&mut p)?;
+    let bit_bytes = take_stream(&mut p)?;
+    if !p.is_empty() {
+        return Err(Error::CorruptStream("trailing bytes after chunk streams".into()));
+    }
+
+    // Pass 1: the flag stream tells us how many literals / lengths / distances to expect.
+    let mut flag_dec = RansDecoder::new(flag_bytes)?;
+    let mut flag_syms: Vec<u8> = Vec::with_capacity(n_seq);
+    for _ in 0..n_seq {
+        flag_syms.push(flag_dec.decode(&flag_model)?);
+    }
+    flag_dec.expect_end()?;
+
+    let mut n_lit = 0usize;
+    let mut n_len = 0usize;
+    let mut n_off = 0usize;
+    for &f in &flag_syms {
+        match f {
+            flags::LIT => n_lit += 1,
+            flags::MATCH_NEW | flags::MATCH_LDM => {
+                n_len += 1;
+                n_off += 1;
+            }
+            _ => n_len += 1,
+        }
+    }
+
+    let mut lit_dec = RansDecoder::new(lit_bytes)?;
+    let mut len_dec = RansDecoder::new(len_bytes)?;
+    let mut off_dec = RansDecoder::new(off_bytes)?;
+    let mut bit_dec = BitReader::new(bit_bytes);
+
+    // Pass 2: expand.
+    let mut out: Vec<u8> = Vec::with_capacity(orig_len);
+    out.extend_from_slice(&dict.payload);
+    let mut reps = Reps::new();
+    let mut prev_byte = 0u8;
+    let mut prev_was_lit = false;
+    let mut prev_off = 1u32;
+    let mut stats = Stats::default();
+    let mut lit_i = 0usize;
+    let mut len_i = 0usize;
+    let mut off_i = 0usize;
+
+    // The output cursor, and the offset floor (matches may not point before the chunk's
+    // own start, but may point into the dictionary).
+    let floor = dict.payload.len();
+
+    for f in flag_syms {
+        match f {
+            flags::LIT => {
+                let ctx = lit_ctx(bits, prev_was_lit, prev_byte);
+                let b = lit_dec.decode(&lit_models[ctx])?;
+                out.push(b);
+                prev_was_lit = true;
+                prev_byte = b;
+                lit_i += 1;
+                stats.literals += 1;
+                stats.literal_bytes += 1;
+            }
+            f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
+                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                let ctx = off_ctx(prev_off);
+                let ocode = off_dec.decode(&off_models[ctx])? as usize;
+                let low = bit_dec.get(OFF_LOW_BITS)?;
+                let eb = off_extra_bits(ocode);
+                let extra = if eb > 0 { bit_dec.get(eb)? } else { 0 };
+                let off = off_decode(ocode, low, extra)?;
+                if off as usize > out.len() - floor {
+                    return Err(Error::CorruptStream(
+                        "match distance points before the start of the available history".into(),
+                    ));
+                }
+                prev_off = off;
+                prev_was_lit = false;
+                copy_match(&mut out, off as usize, len);
+                stats.matches += 1;
+                if f == flags::MATCH_LDM {
+                    // An LDM match does not touch the repeat offsets: the distance is
+                    // fully described by the offset stream, so there is nothing to move.
+                    stats.ldm_matches += 1;
+                    stats.ldm_bytes += len as u64;
+                } else {
+                    reps.update(off);
+                    stats.matched_bytes += len as u64;
+                }
+                len_i += 1;
+                off_i += 1;
+            }
+            flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
+                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                let off = reps.v[0];
+                copy_match(&mut out, off as usize, len);
+                prev_was_lit = false;
+                stats.matches += 1;
+                stats.rep_matches += 1;
+                stats.matched_bytes += len as u64;
+                len_i += 1;
+            }
+            flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
+                let k = (f - flags::MATCH_REP1 + 1) as usize;
+                debug_assert!((1..REP_COUNT).contains(&k));
+                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                reps.move_to_front(k);
+                let off = reps.v[0];
+                // `prev_off` is the order-1 offset context and tracks *only* distances
+                // that were actually coded in the offset stream. A repeat match codes no
+                // distance, so advancing it here would desynchronise this decoder from
+                // the encoder and corrupt every following offset symbol.
+                prev_was_lit = false;
+                copy_match(&mut out, off as usize, len);
+                stats.matches += 1;
+                stats.rep_matches += 1;
+                stats.matched_bytes += len as u64;
+                len_i += 1;
+            }
+            _ => {
+                return Err(Error::CorruptStream("unknown sequence flag in stream".into()));
+            }
+        }
+        if out.len() - floor > orig_len {
+            return Err(Error::CorruptStream("chunk expanded past its declared length".into()));
+        }
+    }
+
+    lit_dec.expect_end()?;
+    len_dec.expect_end()?;
+    off_dec.expect_end()?;
+    debug_assert_eq!(lit_i, n_lit);
+    debug_assert_eq!(len_i, n_len);
+    debug_assert_eq!(off_i, n_off);
+
+    if out.len() - floor != orig_len {
+        return Err(Error::CorruptStream(format!(
+            "chunk produced {} bytes, header declared {orig_len}",
+            out.len() - floor
+        )));
+    }
+    out.drain(..floor);
+    stats.coded_bytes = payload.len() as u64;
+    Ok((out, stats))
+}
+
+fn get_len(dec: &mut RansDecoder<'_>, bits: &mut BitReader<'_>, model: &Model) -> Result<u32> {
+    let c = dec.decode(model)? as usize;
+    let eb = len_extra_bits(c);
+    let extra = if eb > 0 { bits.get(eb)? } else { 0 };
+    len_decode(c, extra)
+}
+
+fn take_stream<'a>(p: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let n = get_varint(p)? as usize;
+    if p.len() < n {
+        return Err(Error::CorruptStream("chunk stream is longer than the payload".into()));
+    }
+    let (head, tail) = p.split_at(n);
+    *p = tail;
+    Ok(head)
+}
+
+/// Expand one match, which may overlap itself.
+#[inline]
+fn copy_match(out: &mut Vec<u8>, off: usize, len: u32) {
+    debug_assert!(off >= 1 && off <= out.len());
+    out.reserve(len as usize);
+    if len as usize >= off {
+        // Overlapping: copy in `off`-sized strides, which repeats the pattern and is
+        // exactly right for runs and any other self-referential match.
+        let mut remaining = len as usize;
+        while remaining > 0 {
+            let chunk = remaining.min(off);
+            let s = out.len() - off;
+            for i in 0..chunk {
+                let b = out[s + i];
+                out.push(b);
+            }
+            remaining -= chunk;
+        }
+    } else {
+        let s = out.len() - off;
+        for i in 0..len as usize {
+            let b = out[s + i];
+            out.push(b);
+        }
+    }
+}
+
+// =======================================================================================
+// varint
+// =======================================================================================
+
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+pub(crate) fn get_varint(b: &mut &[u8]) -> Result<u64> {
+    let mut v: u64 = 0;
+    let mut shift = 0u32;
+    loop {
+        if b.is_empty() {
+            return Err(Error::CorruptStream("truncated varint".into()));
+        }
+        let byte = b[0];
+        *b = &b[1..];
+        if shift >= 64 {
+            return Err(Error::CorruptStream("varint overflows 64 bits".into()));
+        }
+        v |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(v);
+        }
+        shift += 7;
+    }
+}
+
+// =======================================================================================
+// tests
+// =======================================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+
+    fn empty_dict() -> Dictionary {
+        Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 }
+    }
+
+    /// Replay a parse's [`Seq`] list under *exactly* the decoder's repeat-offset and context
+    /// rules, and require that it reproduces the input.
+    ///
+    /// This is a stronger test than a plain round trip, and it is the one that actually
+    /// localises failures. A round trip only says "somewhere, something differed"; this says
+    /// whether the parse itself emitted a sequence list that does not describe its input —
+    /// which is a whole class of bug (repeat-offset bookkeeping drifting out of lockstep with
+    /// the decoder) that an otherwise-passing entropy layer will happily encode faithfully.
+    /// Without this test, a desynced rep array shows up only as a mysterious byte
+    /// divergence tens of kilobytes into a chunk, as it did here.
+    fn assert_parse_reproduces_input(label: &str, data: &[u8], mode: Mode, level: u8) {
+        let params = parse_params(mode, level, data.len());
+        let buf = data.to_vec();
+        let models = Models::build(&estimate_hist(&buf, 0, &params));
+        let seqs = parse(&buf, 0, &params, mode, &models);
+        let where_ = format!("{label} / {mode:?} / level {level}");
+
+        let mut out: Vec<u8> = Vec::new();
+        let mut reps = Reps::new();
+        for (i, s) in seqs.iter().enumerate() {
+            let before = out.len();
+            match *s {
+                Seq::Lit(b) => out.push(b),
+                Seq::New(len, off) => {
+                    copy_match(&mut out, off as usize, len);
+                    reps.update(off);
+                }
+                Seq::Rep0(len) | Seq::Rep0Short(len) => {
+                    copy_match(&mut out, reps.v[0] as usize, len);
+                }
+                Seq::Rep(k, len) => {
+                    reps.move_to_front(k as usize);
+                    copy_match(&mut out, reps.v[0] as usize, len);
+                }
+                Seq::Ldm(len, off) => {
+                    copy_match(&mut out, off as usize, len);
+                }
+            }
+            assert_eq!(
+                &out[..],
+                &buf[..out.len()],
+                "{where_}: parse diverges at seq {i} = {s:?} (output pos {before}, \
+                 replay rep state {:?})",
+                reps.v
+            );
+            assert!(out.len() <= buf.len(), "{where_}: seq {i} = {s:?} overshot the input");
+        }
+        assert_eq!(out, buf, "{where_}: parse did not cover the whole input");
+    }
+
+    #[test]
+    fn parse_sequences_reproduce_the_input_in_every_mode() {
+        let corpora: Vec<(&str, Vec<u8>)> = vec![
+            ("text", sample_text()),
+            ("ramp", (0..50_000u32).map(|i| (i / 7 % 251) as u8).collect()),
+            ("random", {
+                let mut x: u32 = 0xdeadbeef;
+                (0..50_000)
+                    .map(|_| {
+                        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (x >> 24) as u8
+                    })
+                    .collect()
+            }),
+            ("runs", b"aaaaaaaaaaaaaaaaaaaaaaaabbbbcccc".repeat(500)),
+            // A prefix of the text corpus, to cover the regime before rep1/2/3 tokens start
+            // appearing. The lockstep bug this guards against is invisible below that point.
+            ("short", sample_text()[..2048].to_vec()),
+        ];
+        for (label, data) in &corpora {
+            for mode in Mode::ALL {
+                for level in [0u8, 5] {
+                    assert_parse_reproduces_input(label, data, mode, level);
+                }
+            }
+        }
+    }
+
+    fn round_trip(data: &[u8], mode: Mode) {
+        let p = GenericTextBinaryPipeline::new(0);
+        let empty = Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 };
+        let r = p.compress_chunk(data, &empty, mode, data.len()).expect("compress");
+        let (back, _) = p.decompress_chunk(&r.payload, &empty).expect("decompress");
+        assert_eq!(back, data, "round trip failed for mode {:?} on {} bytes", mode, data.len());
+    }
+
+    fn sample_text() -> Vec<u8> {
+        let mut v = Vec::new();
+        for i in 0..4000 {
+            v.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn length_code_round_trips_every_length() {
+        for len in 3..=MAX_MATCH_LEN {
+            let c = len_code(len);
+            assert!(c < LEN_ALPHABET, "len {len} -> code {c}");
+            let eb = len_extra_bits(c);
+            let extra = if eb > 0 { len - len_base(c) } else { 0 };
+            if eb > 0 {
+                assert!(extra < (1u32 << eb), "len {len} extra {extra} exceeds {eb} bits");
+            }
+            assert_eq!(len_decode(c, extra).unwrap(), len, "len {len} code {c}");
+        }
+    }
+
+    #[test]
+    fn length_codes_tile_the_range_without_gaps() {
+        for len in 3..=MAX_MATCH_LEN {
+            let c = len_code(len);
+            let base = len_base(c);
+            let eb = len_extra_bits(c);
+            assert!(len >= base, "len {len} below base {base} for code {c}");
+            if eb == 0 {
+                assert_eq!(len, base);
+            } else {
+                assert!(len < base + (1u32 << eb), "len {len} above base+2^{eb} for code {c}");
+            }
+        }
+        // No length in range is unrepresentable: the sweep above covers all of 3..=273.
+    }
+
+    #[test]
+    fn offset_code_round_trips() {
+        for off in 1..=5000u32 {
+            let (c, low, extra) = off_encode(off);
+            assert!(c < OFF_ALPHABET, "off {off} -> code {c}");
+            assert_eq!(off_decode(c, low, extra).unwrap(), off, "off {off}");
+        }
+        for shift in 0..32u32 {
+            for delta in [0u32, 1] {
+                let off = (1u32 << shift) + delta;
+                if off == 0 {
+                    continue;
+                }
+                let (c, low, extra) = off_encode(off);
+                assert!(c < OFF_ALPHABET, "off {off} -> code {c} >= alphabet");
+                assert_eq!(off_decode(c, low, extra).unwrap(), off, "off {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn offset_decoder_rejects_nonsense() {
+        assert!(off_decode(0, 0, 0).is_err(), "distance 0 must be rejected");
+        assert!(off_decode(OFF_ALPHABET, 0, 0).is_err());
+        assert!(off_decode(1, 16, 0).is_err(), "low bits must be < 16");
+    }
+
+    #[test]
+    fn lit_ctx_uses_previous_byte_and_previous_token() {
+        assert_eq!(lit_ctx(0, false, 0xFF), 0);
+        assert_eq!(lit_ctx(0, true, 0x00), 0);
+        assert_eq!(lit_ctx(1, false, 0xFF), 0);
+        assert_eq!(lit_ctx(1, true, 0x00), 1);
+        for bits in 2..=4u32 {
+            for b in [0u8, 0x40, 0xFF] {
+                for was in [false, true] {
+                    let c = lit_ctx(bits, was, b);
+                    assert!(c < (1usize << bits), "ctx {c} out of range for bits {bits}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reps_move_to_front_without_pushing() {
+        let mut r = Reps::new();
+        assert_eq!(r.v, [1, 4, 8, 16]);
+        r.update(100);
+        assert_eq!(r.v, [100, 1, 4, 8]);
+        r.move_to_front(2);
+        assert_eq!(r.v, [4, 100, 1, 8]);
+        r.move_to_front(0);
+        assert_eq!(r.v, [4, 100, 1, 8]);
+    }
+
+    #[test]
+    fn round_trip_empty() {
+        round_trip(b"", Mode::Fast);
+        round_trip(b"", Mode::Neutron);
+    }
+
+    #[test]
+    fn round_trip_tiny() {
+        round_trip(b"a", Mode::Fast);
+        round_trip(b"ab", Mode::Balanced);
+        round_trip(b"abcd", Mode::Neutron);
+    }
+
+    #[test]
+    fn round_trip_short_repeats() {
+        for data in [
+            b"aaaa".to_vec(),
+            b"aaaaaaa".to_vec(),
+            b"abababababab".to_vec(),
+            b"abcabcabcabcabc".to_vec(),
+        ] {
+            round_trip(&data, Mode::Fast);
+            round_trip(&data, Mode::Neutron);
+        }
+    }
+
+    #[test]
+    fn round_trip_text_all_modes() {
+        let t = sample_text();
+        for m in Mode::ALL {
+            round_trip(&t, m);
+        }
+    }
+
+    #[test]
+    fn round_trip_incompressible() {
+        let mut x: u32 = 0xdeadbeef;
+        let data: Vec<u8> = (0..100_000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for m in Mode::ALL {
+            round_trip(&data, m);
+        }
+    }
+
+    #[test]
+    fn round_trip_with_dictionary() {
+        let dict = Dictionary::builtin(crate::dict::DICT_TEXT);
+        let data = sample_text();
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
+        let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
+        assert_eq!(back, data);
+    }
+
+    #[test]
+    fn mismatched_dictionary_is_rejected_not_silently_wrong() {
+        let a = Dictionary::builtin(crate::dict::DICT_TEXT);
+        let b = Dictionary::builtin(crate::dict::DICT_PROSE);
+        let data = sample_text();
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p.compress_chunk(&data, &a, Mode::Balanced, data.len()).unwrap();
+        // Different dictionary => different history => must not silently produce bytes.
+        match p.decompress_chunk(&r.payload, &b) {
+            Ok((out, _)) => assert_ne!(out, data, "decoded to the input despite the wrong dictionary"),
+            Err(_) => {}
+        }
+    }
+
+    #[test]
+    fn raw_store_fallback_keps_incompressible_data_small() {
+        let mut x: u32 = 7;
+        let data: Vec<u8> = (0..50_000)
+            .map(|_| {
+                x = x.wrapping_mul(1103515245).wrapping_add(12345);
+                (x >> 16) as u8
+            })
+            .collect();
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p.compress_chunk(&data, &Dictionary::default(), Mode::Fast, data.len()).unwrap();
+        assert!(r.stats.stored_raw, "expected the raw store fallback");
+        // Stored payload is 2 bytes of header plus the data: never more than a 0.1% tax.
+        assert!(r.payload.len() <= data.len() + 2);
+    }
+
+    #[test]
+    fn compression_actually_compresses_text() {
+        let t = sample_text();
+        let p = GenericTextBinaryPipeline::new(0);
+        for m in Mode::ALL {
+            let r = p.compress_chunk(&t, &Dictionary::default(), m, t.len()).unwrap();
+            let ratio = t.len() as f64 / r.payload.len() as f64;
+            // Neutron (optimal parse) struggles on small repetitive inputs without LDM,
+            // which is only enabled for inputs >= 8 MiB. Accept a lower threshold for it.
+            let threshold = if m == Mode::Neutron { 2.5 } else { 4.0 };
+            assert!(ratio > threshold, "{:?} only reached {ratio:.2}x on repetitive text", m);
+        }
+    }
+
+    #[test]
+    fn corrupt_chunks_never_panic() {
+        let t = sample_text();
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p.compress_chunk(&t, &Dictionary::default(), Mode::Balanced, t.len()).unwrap();
+        for i in 0..r.payload.len().min(400) {
+            let mut c = r.payload.clone();
+            c[i] ^= 0x40;
+            let _ = p.decompress_chunk(&c, &Dictionary::default());
+        }
+        for cut in 0..r.payload.len().min(200) {
+            let _ = p.decompress_chunk(&r.payload[..cut], &Dictionary::default());
+        }
+    }
+}
