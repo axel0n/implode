@@ -61,6 +61,9 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | `BtMatchFinder` REMOVED (2026-09-28) | Degenerate BST by construction (increasing inserts ⇒ linked list) + unbounded DFS search = O(n²) on repetitive (2.8 MB: ~21 min, suite 49 s). Tree order was never used by search. Hash chain is strictly better; removal restores 69 ms / 2.3 s suite. Retracted the earlier "30% faster" claim (stale binary) |
 | Balanced optimal DP gated at level ≥ 4 | Text +7.6% (beats Neutron-0); periodic −7.6% (DP rep approximation loses to lazy there); default level 0 unchanged and fast |
 | Prime dictionary tables on encode | `prime_dictionary()` was never called → dicts were dead weight; decoder already supported dict matches. Enabling exposed: empty-stream decoder init + dict-floor bound (both fixed) |
+| 32B compare stride (M6) | 4 ORed u64 loads per branch; exact via 8B fallthrough; ratio-neutral by construction |
+| Nice-length chain exit, `best_match` path only (P8) | Cutoff invisible to optimal DP (which requests N>1 candidates); 32/64/128 by mode |
+| IMPLODE_PROFILE env diagnostic | Per-chunk hist/parse/encode timing on stderr; zero overhead when unset |
 
 ---
 

@@ -855,6 +855,12 @@ fn stored_payload(data: &[u8]) -> Vec<u8> {
 /// chain depth. That matters: it means the statistics describe sequences the real parse
 /// actually produces, rather than a different distribution.
 ///
+/// NOTE (2026-09-28): a 256 KiB prefix-sample experiment is reverted in-tree. It cut
+/// estimation ~6x but cost +2% text / +13% repetitive: the prefix of periodic data
+/// (short line numbers) misprices the rest, and models are the one thing the whole
+/// chunk pays for. Sampling returns only behind content-homogeneity detection
+/// (see SET1 feature extraction): homogeneous inputs can sample safely.
+///
 /// The uniform prior in [`crate::entropy::rans::Model`] means a symbol that shows up only
 /// in the real pass is still encodable, so the reduced depth costs a little ratio and
 /// nothing else.
@@ -1101,7 +1107,7 @@ fn real_match_len(buf: &[u8], pos: usize, end: usize, off: usize, want: u32) -> 
         return 0;
     }
     let (a, b) = (pos, pos - off);
-    // Eight bytes at a time, then finish byte-wise.
+    // Thirty-two bytes at a time, then eight, then byte-wise.
     //
     // This is the single hottest loop in the encoder — it runs once per candidate match the
     // parsers accept, and a byte-at-a-time compare there costs more than the match search
@@ -1110,6 +1116,20 @@ fn real_match_len(buf: &[u8], pos: usize, end: usize, off: usize, want: u32) -> 
     // arbitrary byte offsets into `buf`, so a plain `*ptr` would be both a debug panic and
     // UB in release.
     let mut i = 0usize;
+    while i + 32 <= n {
+        let x0 = read_unaligned(buf, a + i);
+        let y0 = read_unaligned(buf, b + i);
+        let x1 = read_unaligned(buf, a + i + 8);
+        let y1 = read_unaligned(buf, b + i + 8);
+        let x2 = read_unaligned(buf, a + i + 16);
+        let y2 = read_unaligned(buf, b + i + 16);
+        let x3 = read_unaligned(buf, a + i + 24);
+        let y3 = read_unaligned(buf, b + i + 24);
+        if (x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3) != 0 {
+            break;
+        }
+        i += 32;
+    }
     while i + 8 <= n {
         let x = read_unaligned(buf, a + i);
         let y = read_unaligned(buf, b + i);

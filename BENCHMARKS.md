@@ -4,6 +4,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: M6 + P8 + sampled-estimate experiment (speed round)
+
+**Profile** (`IMPLODE_PROFILE=1`, Balanced 1.8 MB text): hist-estimate 44 ms, parse 59 ms,
+encode 6 ms. rANS is 5% of compress — Phase 1 order adjusted: interleave (E1/E2) matters
+for *decode*; compress needs estimate+parse work first.
+
+- **M6 32B compare** (`compare`, `real_match_len`): 4 ORed u64 loads, one branch per
+  32 B. Exact (falls through to 8B loop) → ratio-neutral by construction. KEPT.
+- **P8 nice-length exit** (`Config.nice_len` 32/64/128): chain walk stops on the
+  `best_match` path only (`max_candidates == 1`); optimal DP always gets the full
+  list. Text +460 B (+0.2%) for ~10% parse time. KEPT.
+- **Sampled estimation (256 KiB prefix): REVERTED.** 6x faster estimate, but +2% text
+  / +13% repetitive — periodic prefix misprices everything, and models are the one
+  thing the whole chunk pays for. Returns only behind SET1 homogeneity detection.
+
+Net this round: balanced text 107→100 ms, ratios ~unchanged (repetitive byte-identical
+95,427). Small wins; structural items (S1 sharding, E1/E2 interleave, SET1-gated
+sampling) remain.
+
+---
+
 ## 2026-09-28: Dictionaries actually work (prime fix + 2 latent decoder bugs)
 
 **Change**: `parse_greedy`/`parse_optimal` now call `mf.prime_dictionary()` — previously

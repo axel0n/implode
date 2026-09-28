@@ -101,6 +101,11 @@ pub struct Config {
     /// How far back the "hash chain 3-way" optimisation is allowed to skip.
     /// 0 disables it.
     pub chain3: bool,
+    /// Nice length: stop the chain walk once a candidate this long is found, but
+    /// only on the `best_match` path (`max_candidates == 1`). The optimal parser
+    /// asks for N candidates and always gets the full walk — capping there would
+    /// trade ratio for nothing, since the DP needs the whole list to price well.
+    pub nice_len: u32,
 }
 
 impl Config {
@@ -122,6 +127,7 @@ impl Config {
                 lazy_min_gain: 0,
                 opt_candidates: 0,
                 chain3: false,
+                nice_len: 32,
             },
             crate::Mode::Balanced => Config {
                 parse: Parse::Lazy,
@@ -134,6 +140,7 @@ impl Config {
                 lazy_min_gain: 1 + (level >= 3) as u32,
                 opt_candidates: 4,
                 chain3: level >= 3,
+                nice_len: 64,
             },
             crate::Mode::Neutron => Config {
                 parse: Parse::MultiHash,
@@ -146,6 +153,7 @@ impl Config {
                 lazy_min_gain: 0,
                 opt_candidates: 8 + level * 2, // 8..26
                 chain3: true,
+                nice_len: 128,
             },
         }
     }
@@ -298,6 +306,28 @@ impl<'a> MatchFinder<'a> {
         // because reading `data[a..a+8]` may overlap the bytes being produced.
         if off >= 8 {
             let mut i = 0usize;
+            // 32 bytes per iteration: four unaligned loads ORed together, so long
+            // matches cost one branch per 32 bytes instead of per 8. On mismatch
+            // fall through to the 8-byte loop, which locates the exact byte.
+            // SAFETY: all loads are `read_unaligned` (match starts are arbitrary
+            // byte offsets) and bounded by `n` (see the loop conditions).
+            while i + 32 <= n {
+                unsafe {
+                    let p = self.data.as_ptr();
+                    let x0 = p.add(a + i).cast::<u64>().read_unaligned();
+                    let y0 = p.add(b + i).cast::<u64>().read_unaligned();
+                    let x1 = p.add(a + i + 8).cast::<u64>().read_unaligned();
+                    let y1 = p.add(b + i + 8).cast::<u64>().read_unaligned();
+                    let x2 = p.add(a + i + 16).cast::<u64>().read_unaligned();
+                    let y2 = p.add(b + i + 16).cast::<u64>().read_unaligned();
+                    let x3 = p.add(a + i + 24).cast::<u64>().read_unaligned();
+                    let y3 = p.add(b + i + 24).cast::<u64>().read_unaligned();
+                    if (x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3) != 0 {
+                        break;
+                    }
+                }
+                i += 32;
+            }
             while i + 8 <= n {
                 // `read_unaligned`, not `*ptr`: matches start at arbitrary byte offsets
                 // inside the buffer, so the address is generally not 8-byte aligned.
@@ -354,7 +384,7 @@ impl<'a> MatchFinder<'a> {
         let mut steps = 0usize;
         let mut seen: Vec<u32> = Vec::with_capacity(depth);
 
-        while cur != 0 {
+        'walk: while cur != 0 {
             let cand = (cur - 1) as usize;
             cur = self.chain[cand & self.chain_mask];
             if cand >= pos {
@@ -389,6 +419,13 @@ impl<'a> MatchFinder<'a> {
                 if len >= self.cfg.min_match {
                     seen.push(off);
                     out.push(Match { offset: off, len });
+                    // Nice-length early exit, best_match path only: a match this
+                    // long is worth taking without walking the rest of the chain.
+                    // The optimal parser (max_candidates > 1) always gets the full
+                    // list, so its pricing never sees this cutoff.
+                    if max_candidates == 1 && len >= self.cfg.nice_len {
+                        break 'walk;
+                    }
                 }
             }
             if steps >= depth {
@@ -609,6 +646,26 @@ impl<'a> MultiHashMatchFinder<'a> {
         }
         if off >= 8 {
             let mut i = 0usize;
+            // 32 bytes per iteration (see `MatchFinder::compare`): four ORed loads,
+            // one branch per 32 bytes on long matches.
+            // SAFETY: `read_unaligned`, bounded by `n`.
+            while i + 32 <= n {
+                unsafe {
+                    let p = self.data.as_ptr();
+                    let x0 = p.add(a + i).cast::<u64>().read_unaligned();
+                    let y0 = p.add(b + i).cast::<u64>().read_unaligned();
+                    let x1 = p.add(a + i + 8).cast::<u64>().read_unaligned();
+                    let y1 = p.add(b + i + 8).cast::<u64>().read_unaligned();
+                    let x2 = p.add(a + i + 16).cast::<u64>().read_unaligned();
+                    let y2 = p.add(b + i + 16).cast::<u64>().read_unaligned();
+                    let x3 = p.add(a + i + 24).cast::<u64>().read_unaligned();
+                    let y3 = p.add(b + i + 24).cast::<u64>().read_unaligned();
+                    if (x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3) != 0 {
+                        break;
+                    }
+                }
+                i += 32;
+            }
             while i + 8 <= n {
                 let x = unsafe { self.data.as_ptr().add(a + i).cast::<u64>().read_unaligned() };
                 let y = unsafe { self.data.as_ptr().add(b + i).cast::<u64>().read_unaligned() };
@@ -652,7 +709,7 @@ impl<'a> MultiHashMatchFinder<'a> {
         let depth = (self.cfg.depth as usize / ntables).max(1);
         let mut seen: Vec<u32> = Vec::with_capacity(depth * ntables);
 
-        for t in 0..self.heads.len() {
+        'tables: for t in 0..self.heads.len() {
             let mut cur = self.heads[t][self.hash_with_salt(pos, self.salts[t])];
             let mut steps = 0usize;
             while cur != 0 {
@@ -686,6 +743,12 @@ impl<'a> MultiHashMatchFinder<'a> {
                     if len >= self.cfg.min_match {
                         seen.push(off);
                         out.push(Match { offset: off, len });
+                        // Nice-length early exit, best_match path only (see
+                        // `MatchFinder::candidates`). A hit here also skips the
+                        // remaining tables: good enough is good enough.
+                        if max_candidates == 1 && len >= self.cfg.nice_len {
+                            break 'tables;
+                        }
                     }
                 }
                 if steps >= depth {
