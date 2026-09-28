@@ -44,7 +44,7 @@ use crate::entropy::{
 };
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
-use crate::lz::{MatchConfig, MatchFinder, BtMatchFinder, Parse, MatchFinderBase};
+use crate::lz::{MatchConfig, MatchFinder, BtMatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
 use crate::{Error, Mode, Result};
 
 /// Sequence flag alphabet.
@@ -868,6 +868,10 @@ fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> 
         Parse::BinaryTree => {
             // Use BtMatchFinder for binary tree parsing
             Box::new(BtMatchFinder::new(buf, start, end, cfg))
+        }
+        Parse::MultiHash => {
+            // Use MultiHashMatchFinder for multi-hash parsing
+            Box::new(MultiHashMatchFinder::new(buf, start, end, cfg))
         }
         _ => {
             // Default to hash-chain matcher for Greedy, Lazy, Optimal

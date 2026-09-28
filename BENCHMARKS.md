@@ -4,6 +4,46 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: Multi-Hash Match Finder (salt-diversified tables)
+
+**Change**: New `MultiHashMatchFinder` (`Parse::MultiHash`, `Config.hash_count`): N independent
+hash-chain tables with different salts, fixed total search budget split across tables
+(`depth / ntables` per table), allocation-free insert (`[u64; 4]` salts, no `Vec` clone
+per byte). 118 tests pass (new `multihash_finds_repeats_and_reports_no_false_positives`).
+Balanced stays on `BinaryTree`; Neutron moves to `MultiHash` (3 tables).
+
+**Command**: `implode bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`
+
+**Results** (engine rows only; competitors unchanged from baseline):
+
+| Corpus | Tool | Bytes | Ratio | Compress | vs Baseline |
+|--------|------|-------|-------|----------|-------------|
+| repetitive | implode/balanced (BinaryTree) | 95,413 | 0.0336 | 390 ms | ratio same, see note |
+| repetitive | implode/neutron (MultiHash x3) | 82,481 | 0.0291 | 7.96 s | ratio same, +30% time |
+| text | implode/balanced (BinaryTree) | 223,911 | 0.1244 | 364 ms | -351 B, +235 ms |
+| text | implode/neutron (MultiHash x3) | 206,669 | 0.1148 | 4.35 s | same, +1.1 s |
+
+**Analysis**:
+
+Salt-only multi-hash does **not** move the repetitive ratio, and the reason is structural,
+not a tuning miss: a salt reshuffles the hash of the *same* bytes, but "line 0:" and
+"line 1:" are *different* bytes at the line start, so no salt makes them collide. The
+suffix match still has to be found by the parse (literals over the variable prefix, then
+a match) — which the existing parsers already do (98.3% matched bytes). The remaining
+3-4x gap to xz on repetitive is *encoding efficiency per match* (offset/literal coding),
+not match discovery.
+
+Two real bugs fixed along the way (both would have shipped a slowdown for no gain):
+- `insert_all` cloned a `Vec<u64>` per input byte (one allocation per byte).
+- Search budget was `depth` *per table* (N x work); now `depth / ntables` (fixed budget).
+
+Decision: Balanced (the default) stays on `BinaryTree` — MultiHash cost it 5x time
+(75 ms -> 363 ms) for +0.00% ratio on repetitive. Neutron (max-ratio mode) keeps
+`MultiHash` so the code is exercised by bench + suite. The follow-up that *would* move
+repetitive ratio is offset-shifted keys (hash at `pos` *and* `pos+k`), not more salts.
+
+---
+
 ## 2026-09-26: Initial Baseline (after all fixes)
 
 **Change**: All 117 tests pass. Neutron fixed (was 0.64 ratio on repetitive). Dictionaries trained.

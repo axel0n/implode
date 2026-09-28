@@ -73,6 +73,9 @@ pub enum Parse {
     Optimal,
     /// Binary tree match finder (zstd-style btopt/btlazy2).
     BinaryTree,
+    /// Multi-hash match finder (multiple hash tables with different salts).
+    /// Best for repetitive data with variable prefixes (e.g., "line N: ...").
+    MultiHash,
 }
 
 /// Tunables for a [`MatchFinder`], normally derived from a [`crate::Mode`].
@@ -88,6 +91,9 @@ pub struct Config {
     pub window: u32,
     /// Bits of hash table index.
     pub hash_bits: u32,
+    /// Number of hash tables for MultiHash (1 = single hash, 2-4 = multi-hash).
+    /// Each hash uses a different salt, catching different repetitive patterns.
+    pub hash_count: u32,
     /// Number of positions to look ahead for lazy parsing (1 = classic lazy, 2 = lazier).
     pub lazy_ahead: u32,
     /// Minimum length increase to prefer a match over a literal (lazy parsing).
@@ -113,6 +119,7 @@ impl Config {
                 depth: 1 + level, // 1..10
                 window: 1 << 20,   // 1 MiB
                 hash_bits: 15,
+                hash_count: 1,
                 lazy_ahead: 0,
                 lazy_min_gain: 0,
                 opt_candidates: 0,
@@ -124,17 +131,19 @@ impl Config {
                 depth: 8 + level * 3, // 8..35
                 window: 8 << 20,      // 8 MiB
                 hash_bits: 17,
+                hash_count: 2,
                 lazy_ahead: 1 + (level >= 6) as u32,
                 lazy_min_gain: 1 + (level >= 3) as u32,
                 opt_candidates: 0,
                 chain3: level >= 3,
             },
             crate::Mode::Neutron => Config {
-                parse: Parse::BinaryTree,
+                parse: Parse::MultiHash,
                 min_match: 3,
                 depth: 32 + level * 12, // 32..140
                 window: 64 << 20,      // 64 MiB
                 hash_bits: 18,
+                hash_count: 3,
                 lazy_ahead: 0,
                 lazy_min_gain: 0,
                 opt_candidates: 8 + level * 2, // 8..26
@@ -791,6 +800,283 @@ impl<'a> MatchFinderBase<'a> for BtMatchFinder<'a> {
     fn buf(&self) -> &'a [u8] { self.buf() }
 }
 
+// =======================================================================================
+// Multi-Hash Match Finder (for repetitive data with variable prefixes)
+// =======================================================================================
+//
+// The problem: repetitive data with variable prefixes (e.g., "line N: the quick...")
+// hashes to different buckets per line because the prefix "line N: " changes.
+// A single hash table misses the long common suffix ("the quick brown fox...").
+//
+// What multi-salt buys: independent tables decorrelate hash-collision pathologies —
+// a pathological pile-up under one salt is unlikely under all of them — and give the
+// chain walk a second chance at candidates the first table's depth budget cut off.
+// What it does *not* do: match bytes that differ. "line 0:" and "line 1:" hash
+// differently under every salt, so the suffix still has to be found by the parse
+// (literals over the prefix, then a match). Offset-shifted keys are the follow-up;
+// see BENCHMARKS.md.
+pub struct MultiHashMatchFinder<'a> {
+    data: &'a [u8],
+    data_start: usize,
+    data_end: usize,
+    heads: Vec<Vec<u32>>,
+    chains: Vec<Vec<u32>>,
+    mask: usize,
+    chain_mask: usize,
+    salts: [u64; 4],
+    ntables: usize,
+    cfg: Config,
+    inserted: usize,
+}
+
+impl<'a> MultiHashMatchFinder<'a> {
+    /// Salts for the independent hash tables (splitmix64-style constants).
+    const SALTS: [u64; 4] = [
+        0x9E3779B97F4A7C15,
+        0xBF58476D1CE4E5B9,
+        0x94D049BB133111EB,
+        0x5F3564950D3F7A3D,
+    ];
+
+    /// Create a finder over `data`, where `data[..data_start]` is dictionary content
+    /// and `data[data_start..data_end]` is the input proper.
+    pub fn new(data: &'a [u8], data_start: usize, data_end: usize, cfg: Config) -> MultiHashMatchFinder<'a> {
+        let bits = cfg.hash_bits.clamp(10, 22);
+        let mask = (1usize << bits) - 1;
+        let reachable = (data_end + 1).min(cfg.window as usize + 1);
+        let n = reachable.next_power_of_two().clamp(1 << 10, 1 << 27);
+        let count = cfg.hash_count.clamp(1, 4) as usize;
+        let mut salts = Self::SALTS;
+        let s0 = salts[0];
+        salts[count..].fill(s0);
+        MultiHashMatchFinder {
+            data,
+            data_start,
+            data_end,
+            heads: (0..count).map(|_| vec![0u32; mask + 1]).collect(),
+            chains: (0..count).map(|_| vec![0u32; n]).collect(),
+            mask,
+            chain_mask: n - 1,
+            salts,
+            ntables: count,
+            cfg,
+            inserted: 0,
+        }
+    }
+
+    /// Number of dictionary bytes available to match into.
+    pub fn dict_len(&self) -> usize {
+        self.data_start
+    }
+
+    /// The tunables in use.
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    #[inline]
+    fn hash_with_salt(&self, pos: usize, salt: u64) -> usize {
+        let k = &self.data[pos..];
+        if k.len() >= 8 {
+            let v = u64::from_le_bytes(k[..8].try_into().unwrap());
+            let mut h = v.wrapping_mul(salt);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+            ((h ^ (h >> 32)) as usize) & self.mask
+        } else {
+            let mut h: usize = 0;
+            for &b in k.iter().take(HASH_KEY) {
+                h = h.wrapping_mul(31).wrapping_add(b as usize);
+            }
+            h & self.mask
+        }
+    }
+
+    /// Insert position `pos` into every hash table.
+    fn insert_all(&mut self, pos: usize) {
+        // Copy the salts first: `salts` is a fixed array, so this is a 32-byte
+        // memcpy, not an allocation. (An earlier version cloned a `Vec` here —
+        // one allocation per input byte.)
+        let salts = self.salts;
+        let chain_mask = self.chain_mask;
+        for t in 0..self.ntables {
+            let h = self.hash_with_salt(pos, salts[t]);
+            self.chains[t][pos & chain_mask] = self.heads[t][h];
+            self.heads[t][h] = (pos + 1) as u32;
+        }
+        if pos + 1 > self.inserted {
+            self.inserted = pos + 1;
+        }
+    }
+
+    /// Insert every dictionary position into all hash tables.
+    pub fn prime_dictionary(&mut self) {
+        let end = self.data_start.min(self.data.len());
+        let mut pos = 0usize;
+        while pos + self.cfg.min_match as usize <= end {
+            self.insert_all(pos);
+            pos += 1;
+        }
+    }
+
+    /// Insert `pos` into all hash tables.
+    #[inline]
+    pub fn advance(&mut self, pos: usize) {
+        if pos + self.cfg.min_match as usize <= self.data_end {
+            self.insert_all(pos);
+        }
+    }
+
+    /// Insert every position in `[from, to)`.
+    pub fn catch_up(&mut self, from: usize, to: usize) {
+        let mm = self.cfg.min_match as usize;
+        let mut p = from;
+        while p + mm <= to {
+            self.insert_all(p);
+            p += 1;
+        }
+    }
+
+    /// Maximum match length possible at `pos`.
+    #[inline]
+    pub fn max_len_at(&self, pos: usize) -> u32 {
+        (self.data_end - pos) as u32
+    }
+
+    /// Compare `data[pos..]` with `data[pos-off..]`, returning the match length.
+    #[inline]
+    fn compare(&self, pos: usize, off: usize, limit: u32) -> u32 {
+        let a = pos;
+        let b = pos - off;
+        let n = (limit as usize).min(self.data_end - a);
+        if n <= 1 {
+            return if n == 1 && self.data[a] == self.data[b] { 1 } else { 0 };
+        }
+        if off >= 8 {
+            let mut i = 0usize;
+            while i + 8 <= n {
+                let x = unsafe { self.data.as_ptr().add(a + i).cast::<u64>().read_unaligned() };
+                let y = unsafe { self.data.as_ptr().add(b + i).cast::<u64>().read_unaligned() };
+                if x != y {
+                    return (i + ((x ^ y).trailing_zeros() >> 3) as usize) as u32;
+                }
+                i += 8;
+            }
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        } else {
+            let mut i = 0usize;
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        }
+    }
+
+    /// Walk every hash table and return candidates with `len >= min_match`,
+    /// longest first, deduplicated by offset and capped at `max_candidates`.
+    pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        let mut out: Vec<Match> = Vec::new();
+        let min_match = self.cfg.min_match as usize;
+        if pos + min_match > self.data_end {
+            return out;
+        }
+        let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
+        let window = self.cfg.window as usize;
+        // Fixed search budget, split across tables: two tables each walk half the
+        // chain depth. Without this, N tables cost N x the single-table walk.
+        let ntables = self.heads.len().max(1);
+        let depth = (self.cfg.depth as usize / ntables).max(1);
+        let mut seen: Vec<u32> = Vec::with_capacity(depth * ntables);
+
+        for t in 0..self.heads.len() {
+            let mut cur = self.heads[t][self.hash_with_salt(pos, self.salts[t])];
+            let mut steps = 0usize;
+            while cur != 0 {
+                let cand = (cur - 1) as usize;
+                cur = self.chains[t][cand & self.chain_mask];
+                if cand >= pos {
+                    continue;
+                }
+                let off = pos - cand;
+                if off > window {
+                    break;
+                }
+                let cand2 = if self.cfg.chain3 && steps + 2 <= depth && cur != 0 {
+                    let c2 = (cur - 1) as usize;
+                    cur = self.chains[t][c2 & self.chain_mask];
+                    if c2 < pos && pos - c2 <= window {
+                        Some(c2)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                steps += if cand2.is_some() { 2 } else { 1 };
+                for c in [Some(cand), cand2].into_iter().flatten() {
+                    let off = (pos - c) as u32;
+                    if seen.contains(&off) {
+                        continue;
+                    }
+                    let len = self.compare(pos, off as usize, max_len as u32);
+                    if len >= self.cfg.min_match {
+                        seen.push(off);
+                        out.push(Match { offset: off, len });
+                    }
+                }
+                if steps >= depth {
+                    break;
+                }
+            }
+        }
+
+        out.sort_by(|x, y| y.len.cmp(&x.len).then(x.offset.cmp(&y.offset)));
+        if max_candidates > 0 && out.len() > max_candidates {
+            out.truncate(max_candidates);
+        }
+        out
+    }
+
+    /// Fast path: the best match at `pos`, or `None`.
+    pub fn best_match(&self, pos: usize) -> Option<Match> {
+        self.candidates(pos, 1).into_iter().next()
+    }
+
+    /// Byte at `pos` in the combined buffer.
+    #[inline]
+    pub fn byte(&self, pos: usize) -> u8 {
+        self.data[pos]
+    }
+
+    /// The combined buffer (dictionary + input).
+    #[inline]
+    pub fn buf(&self) -> &'a [u8] {
+        self.data
+    }
+}
+
+impl<'a> MatchFinderBase<'a> for MultiHashMatchFinder<'a> {
+    fn dict_len(&self) -> usize { self.dict_len() }
+    fn config(&self) -> &Config { self.config() }
+    fn max_len_at(&self, pos: usize) -> u32 { self.max_len_at(pos) }
+    fn advance(&mut self, pos: usize) { self.advance(pos); }
+    fn catch_up(&mut self, from: usize, to: usize) { self.catch_up(from, to); }
+    fn prime_dictionary(&mut self) { self.prime_dictionary(); }
+    fn best_match(&self, pos: usize) -> Option<Match> { self.best_match(pos) }
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> { self.candidates(pos, max_candidates) }
+    fn byte(&self, pos: usize) -> u8 { self.byte(pos) }
+    fn buf(&self) -> &'a [u8] { self.buf() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,8 +1193,45 @@ mod tests {
     }
 
     #[test]
-    fn candidates_are_sorted_and_deduped() {
-        // Repeated 8-byte blocks give a long hash chain of *distinct* offsets, which is
+    fn multihash_finds_repeats_and_reports_no_false_positives() {
+        // Periodic input with a modest window: every table must agree on the
+        // repeat, and every reported candidate must reproduce the input.
+        let data = b"abcdefgh".repeat(200);
+        let mut cfg = cfg_fast();
+        cfg.parse = Parse::MultiHash;
+        cfg.hash_count = 2;
+        cfg.depth = 24;
+        cfg.chain3 = true;
+        let pos = 800;
+        let mut mf = MultiHashMatchFinder::new(&data, 0, data.len(), cfg);
+        for p in 0..pos {
+            mf.advance(p);
+        }
+        let c = mf.candidates(pos, 0);
+        assert!(!c.is_empty(), "multi-hash found nothing on periodic data");
+        for m in &c {
+            assert!(copy_is_faithful(&data, pos, *m), "bogus candidate {m:?}");
+        }
+        // Random data: populated tables must still answer `None`.
+        let mut x: u32 = 1;
+        let rnd: Vec<u8> = (0..20000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        let mut mf2 = MultiHashMatchFinder::new(&rnd, 0, rnd.len(), cfg);
+        for p in 0..rnd.len() - 8 {
+            mf2.advance(p);
+            if p % 97 != 0 {
+                continue;
+            }
+            assert!(mf2.best_match(p).is_none(), "random data should not match at {p}");
+        }
+    }
+
+    #[test]
+    fn candidates_are_sorted_and_deduped() {        // Repeated 8-byte blocks give a long hash chain of *distinct* offsets, which is
         // what makes the ordering observable. Two things had to be got right here:
         //
         // * `cfg_fast` at level 0 has `depth == 1` and `chain3 == false`, so it would

@@ -57,6 +57,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Length codes: 16 direct + 8 slot | Balances code space vs extra bits; tiles 3..273 exactly |
 | Offset: 4 low bits raw + high bits slotted | Low bits most entropic; slotted high bits compressible |
 | 4 repeat offsets + `REP0_SHORT` | Covers 95% of rep matches; 4 slots = optimal tradeoff |
+| Multi-salt hash tables (`MultiHashMatchFinder`) | Decorrelates collision pile-ups; fixed budget split (`depth/ntables`), array salts (no alloc/byte); does NOT match differing bytes — offset-shifted keys are the follow-up |
 
 ---
 
