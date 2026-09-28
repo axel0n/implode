@@ -60,6 +60,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Multi-salt hash tables (`MultiHashMatchFinder`) | Decorrelates collision pile-ups; fixed budget split (`depth/ntables`), array salts (no alloc/byte); does NOT match differing bytes — offset-shifted keys are the follow-up |
 | `BtMatchFinder` REMOVED (2026-09-28) | Degenerate BST by construction (increasing inserts ⇒ linked list) + unbounded DFS search = O(n²) on repetitive (2.8 MB: ~21 min, suite 49 s). Tree order was never used by search. Hash chain is strictly better; removal restores 69 ms / 2.3 s suite. Retracted the earlier "30% faster" claim (stale binary) |
 | Balanced optimal DP gated at level ≥ 4 | Text +7.6% (beats Neutron-0); periodic −7.6% (DP rep approximation loses to lazy there); default level 0 unchanged and fast |
+| Prime dictionary tables on encode | `prime_dictionary()` was never called → dicts were dead weight; decoder already supported dict matches. Enabling exposed: empty-stream decoder init + dict-floor bound (both fixed) |
 
 ---
 

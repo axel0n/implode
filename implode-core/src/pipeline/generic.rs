@@ -724,14 +724,29 @@ impl GenericTextBinaryPipeline {
         // must only cover the real input: the decoder re-attaches its own copy of the
         // dictionary and never emits the prefix as sequences.
         let start = dict.payload.len();
+        let t_hist = std::time::Instant::now();
         let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
-
+        let dt_hist = t_hist.elapsed();
+        let t_parse = std::time::Instant::now();
         let seqs = parse(&buf, start, &params, mode, &models);
+        let dt_parse = t_parse.elapsed();
         let mut stats = Stats::default();
         collect_stats(&seqs, &mut stats);
 
+        let t_enc = std::time::Instant::now();
         let streams = encode(&seqs, &models, params.lit_ctx_bits)?;
         let payload = assemble(&streams, &models, params, seqs.len(), data.len(), dict.payload.len());
+        let dt_enc = t_enc.elapsed();
+        if std::env::var("IMPLODE_PROFILE").is_ok() {
+            eprintln!(
+                "[profile] mode={:?} bytes={} hist={:.1}ms parse={:.1}ms encode={:.1}ms",
+                mode,
+                data.len(),
+                dt_hist.as_secs_f64() * 1e3,
+                dt_parse.as_secs_f64() * 1e3,
+                dt_enc.as_secs_f64() * 1e3
+            );
+        }
         stats.coded_bytes = payload.len() as u64;
 
         // --- raw store fallback ------------------------------------------------
@@ -907,6 +922,10 @@ fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> V
         return seqs;
     }
     let mut mf = make_match_finder(buf, start, end, params.mz);
+    // Index the dictionary prefix so early input bytes can already reference it.
+    // Without this the tables start empty at `start` and dictionary matches never
+    // fire (the decoder has always supported them — see `decode_chunk`'s floor).
+    mf.prime_dictionary();
     let mut ldm = if params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
@@ -1215,6 +1234,10 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     let min_match = params.mz.min_match as usize;
     let min = params.mz.min_match;
     let mut mf = make_match_finder(buf, start, end, params.mz);
+    // Index the dictionary prefix so early input bytes can already reference it.
+    // Without this the tables start empty at `start` and dictionary matches never
+    // fire (the decoder has always supported them — see `decode_chunk`'s floor).
+    mf.prime_dictionary();
     let mut ldm = if params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
@@ -1875,9 +1898,33 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         }
     }
 
-    let mut lit_dec = RansDecoder::new(lit_bytes)?;
-    let mut len_dec = RansDecoder::new(len_bytes)?;
-    let mut off_dec = RansDecoder::new(off_bytes)?;
+    let mut lit_dec = if n_lit > 0 {
+        Some(RansDecoder::new(lit_bytes)?)
+    } else {
+        // The encoder drops empty streams (a rANS payload needs its 4-byte state
+        // word, so "no symbols" has no encoding); a non-empty payload here means
+        // the container disagrees with its own flag stream.
+        if !lit_bytes.is_empty() {
+            return Err(Error::CorruptStream("unexpected literal stream bytes".into()));
+        }
+        None
+    };
+    let mut len_dec = if n_len > 0 {
+        Some(RansDecoder::new(len_bytes)?)
+    } else {
+        if !len_bytes.is_empty() {
+            return Err(Error::CorruptStream("unexpected length stream bytes".into()));
+        }
+        None
+    };
+    let mut off_dec = if n_off > 0 {
+        Some(RansDecoder::new(off_bytes)?)
+    } else {
+        if !off_bytes.is_empty() {
+            return Err(Error::CorruptStream("unexpected offset stream bytes".into()));
+        }
+        None
+    };
     let mut bit_dec = BitReader::new(bit_bytes);
 
     // Pass 2: expand.
@@ -1900,7 +1947,10 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         match f {
             flags::LIT => {
                 let ctx = lit_ctx(bits, prev_was_lit, prev_byte);
-                let b = lit_dec.decode(&lit_models[ctx])?;
+                let b = lit_dec
+                    .as_mut()
+                    .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                    .decode(&lit_models[ctx])?;
                 out.push(b);
                 prev_was_lit = true;
                 prev_byte = b;
@@ -1911,12 +1961,21 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
             f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
                 let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
                 let ctx = off_ctx(prev_off);
-                let ocode = off_dec.decode(&off_models[ctx])? as usize;
+                let ocode = off_dec
+                    .as_mut()
+                    .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?
+                    .decode(&off_models[ctx])? as usize;
                 let low = bit_dec.get(OFF_LOW_BITS)?;
                 let eb = off_extra_bits(ocode);
                 let extra = if eb > 0 { bit_dec.get(eb)? } else { 0 };
                 let off = off_decode(ocode, low, extra)?;
-                if off as usize > out.len() - floor {
+                // The copy source `[out.len() - off, ...)` must already exist. That
+                // includes the dictionary prefix: `floor` is where the *output* starts,
+                // not where history starts. (An earlier version compared against
+                // `out.len() - floor`, which forbade every dictionary match. It went
+                // unnoticed because the encoder never primed its tables, so no match
+                // ever reached into the dictionary.)
+                if off as usize > out.len() {
                     return Err(Error::CorruptStream(
                         "match distance points before the start of the available history".into(),
                     ));
@@ -1973,9 +2032,15 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         }
     }
 
-    lit_dec.expect_end()?;
-    len_dec.expect_end()?;
-    off_dec.expect_end()?;
+    if let Some(d) = lit_dec {
+        d.expect_end()?;
+    }
+    if let Some(d) = len_dec {
+        d.expect_end()?;
+    }
+    if let Some(d) = off_dec {
+        d.expect_end()?;
+    }
     debug_assert_eq!(lit_i, n_lit);
     debug_assert_eq!(len_i, n_len);
     debug_assert_eq!(off_i, n_off);
@@ -1991,8 +2056,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     Ok((out, stats))
 }
 
-fn get_len(dec: &mut RansDecoder<'_>, bits: &mut BitReader<'_>, model: &Model) -> Result<u32> {
-    let c = dec.decode(model)? as usize;
+fn get_len(dec: &mut Option<RansDecoder<'_>>, bits: &mut BitReader<'_>, model: &Model) -> Result<u32> {
+    let c = dec
+        .as_mut()
+        .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?
+        .decode(model)? as usize;
     let eb = len_extra_bits(c);
     let extra = if eb > 0 { bits.get(eb)? } else { 0 };
     len_decode(c, extra)
@@ -2341,6 +2409,30 @@ mod tests {
         let r = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
         let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
         assert_eq!(back, data);
+    }
+
+    #[test]
+    fn dictionary_matches_fire_and_pay() {
+        // Regression test for dead dictionaries: the match finder tables used to
+        // start empty at the input, so no match ever reached into the dict prefix
+        // and `--dict` was pure overhead (fingerprint TLV + primed histograms only).
+        // Input = 32 KiB of the dict itself, each byte once: near-incompressible
+        // without the dict, almost all matches with it.
+        let dict = Dictionary::builtin(crate::dict::DICT_TEXT);
+        assert!(dict.payload.len() >= 32768);
+        let data = dict.payload[..32768].to_vec();
+        let p = GenericTextBinaryPipeline::new(0);
+        let empty = Dictionary::default();
+        let r_plain = p.compress_chunk(&data, &empty, Mode::Balanced, data.len()).unwrap();
+        let r_dict = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
+        let (back, _) = p.decompress_chunk(&r_dict.payload, &dict).unwrap();
+        assert_eq!(back, data);
+        assert!(
+            r_dict.payload.len() * 2 < r_plain.payload.len(),
+            "dict should at least halve this input: with={} without={}",
+            r_dict.payload.len(),
+            r_plain.payload.len()
+        );
     }
 
     #[test]

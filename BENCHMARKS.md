@@ -4,6 +4,30 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: Dictionaries actually work (prime fix + 2 latent decoder bugs)
+
+**Change**: `parse_greedy`/`parse_optimal` now call `mf.prime_dictionary()` — previously
+never called, so **zero dictionary matches ever fired** and `--dict` was pure overhead.
+Enabling it exposed two latent decoder bugs that could never trigger before:
+
+1. Empty streams: encoder drops symbol-less streams (no valid rANS encoding exists),
+   but the decoder unconditionally built `RansDecoder` for lit/len/off → "payload
+   shorter than its state word" on all-match inputs. Fixed with `Option` decoders +
+   empty-payload consistency checks (non-empty bytes with zero expected symbols = corrupt).
+2. Dict-floor bound: the history check compared against `out.len() - floor`, forbidding
+   every dictionary match the format was designed for. Now `off ≤ out.len()` (identical
+   when no dict). The old bound embodied the same dead-dict assumption as the missing
+   prime call.
+
+**Results** (`--modes balanced --level 0 --dicts`): text+dict1 224,262→**219,335** (−2.2%),
+**beats zstd/3 (223,817)** — first outright text win. text+dict2 −1.3%. Repetitive/incompressible
++0.3%/+0.0001 (text-trained dicts irrelevant there + TLV overhead; correct behavior is ~neutral).
+
+120 tests pass (new `dictionary_matches_fire_and_pay` is non-vacuous: fails without the
+prime call). This unblocks D3 (auto-dict selection) and D8 (self-dictionary).
+
+---
+
 ## 2026-09-28: `BtMatchFinder` removed (degenerate-BST post-mortem) + #25 level-gated optimal Balanced
 
 **Change**: Deleted `BtMatchFinder` (~340 lines), `Parse::BinaryTree`, its export and

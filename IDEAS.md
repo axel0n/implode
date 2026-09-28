@@ -209,4 +209,5 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | Date | Item | Result |
 |------|------|--------|
 | 2026-09-28 | #1 dictionary-primed literal histograms | DONE. Encoder-only (models ride the stream). Unit test proves direction; MB-scale bench neutral as predicted (4K counts vs MBs of input). Payoff is small inputs + unseen contexts. |
+| 2026-09-28 | Dead-dictionary bugfix (prime tables; unblocks D3/D8) | DONE. `prime_dictionary()` was never called → zero dict matches ever. Enabling it exposed 2 latent decoder bugs (empty-stream `RansDecoder::new`, dict-floor bound), both fixed. Text+dict1: 224,262→219,335 B (−2.2%), **beats zstd/3 (223,817)**. |
 | 2026-09-28 | #25 optimal parsing for Balanced (level ≥ 4) | DONE. Text 224,262→207,176 B (+7.6%, beats Neutron-0, approaches zstd/9) for 107 ms→2.5 s. Periodic REGRESSES 95,427→102,744 (−7.6%): DP rep-approximation + probe set lose to lazy there; use level ≤3 for periodic. Same turn also REMOVED `BtMatchFinder` (see BENCHMARKS post-mortem). |
