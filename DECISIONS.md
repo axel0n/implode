@@ -101,6 +101,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | 64 KiB target, min_docs=2, n-gram 4..48 | Fits L2; doc frequency = format-aware |
 | Dictionary = prefix to match finder buffer | Offsets resolve identically encode/decode |
 | `DICT_FINGERPRINT` TLV (8B) | Catches mismatched dict silently producing garbage |
+| Dict-primed literal fallback (stride-sampled, ~4K counts) | Unseen contexts start from dict distribution, not uniform; encoder-only, zero wire risk |
 
 ---
 

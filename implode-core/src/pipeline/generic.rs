@@ -506,11 +506,27 @@ struct Models {
 }
 
 impl Models {
-    fn build(h: &Hist) -> Models {
+    /// Build frequency models plus the derived price table.
+    ///
+    /// `dict` primes the global literal fallback: dictionary bytes are stride-sampled
+    /// (capped at ~4K counts) into the merged histogram, so unseen contexts start from
+    /// the dictionary's byte distribution instead of uniform. Encoder-only — the models
+    /// ride the stream, so the decoder never calls this.
+    fn build(h: &Hist, dict: &[u8]) -> Models {
         let n_ctx = h.n_ctx;
         // Literal contexts that never occurred fall back to the merged global histogram:
         // a single-pass encode estimates from a sample, so this genuinely happens.
+        // Dictionary bytes are folded in first, so the fallback already knows what
+        // "typical" bytes look like before the input contributes a single count.
         let mut global = [0u32; 256];
+        if !dict.is_empty() {
+            // Stride-sample so a 64 KiB dictionary contributes at most ~4K counts:
+            // decisive for tiny inputs, a whisper for megabyte ones.
+            let step = (dict.len() / 4096).max(1);
+            for &b in dict.iter().step_by(step) {
+                global[b as usize] += 1;
+            }
+        }
         for ctx in &h.lit {
             for (g, c) in global.iter_mut().zip(ctx.iter()) {
                 *g += c;
@@ -705,7 +721,7 @@ impl GenericTextBinaryPipeline {
         // must only cover the real input: the decoder re-attaches its own copy of the
         // dictionary and never emits the prefix as sequences.
         let start = dict.payload.len();
-        let models = Models::build(&estimate_hist(&buf, start, &params));
+        let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
 
         let seqs = parse(&buf, start, &params, mode, &models);
         let mut stats = Stats::default();
@@ -2073,7 +2089,7 @@ mod tests {
     fn assert_parse_reproduces_input(label: &str, data: &[u8], mode: Mode, level: u8) {
         let params = parse_params(mode, level, data.len());
         let buf = data.to_vec();
-        let models = Models::build(&estimate_hist(&buf, 0, &params));
+        let models = Models::build(&estimate_hist(&buf, 0, &params), &[]);
         let seqs = parse(&buf, 0, &params, mode, &models);
         let where_ = format!("{label} / {mode:?} / level {level}");
 
@@ -2152,6 +2168,32 @@ mod tests {
             v.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
         }
         v
+    }
+
+    #[test]
+    fn dict_priming_moves_unseen_context_prices_toward_dict_bytes() {
+        // Thin histogram: context 0 saw a single 'a', context 1 saw nothing, so
+        // context 1 falls back to the merged global histogram.
+        let mut h = Hist::new(2);
+        h.lit[0][b'a' as usize] = 1;
+        let plain = Models::build(&h, &[]);
+        // Dictionary dominated by 'z': 4096 bytes stride-sampled to ~4096 counts.
+        let dict = vec![b'z'; 4096];
+        let primed = Models::build(&h, &dict);
+        let z = 1 * 256 + b'z' as usize;
+        let a = 1 * 256 + b'a' as usize;
+        assert!(
+            primed.price_lit[z] < plain.price_lit[z] - 1.0,
+            "'z' should be dramatically cheaper primed ({} vs {})",
+            primed.price_lit[z],
+            plain.price_lit[z]
+        );
+        assert!(
+            primed.price_lit[a] > plain.price_lit[a],
+            "'a' (absent from dict) should cost more primed ({} vs {})",
+            primed.price_lit[a],
+            plain.price_lit[a]
+        );
     }
 
     #[test]

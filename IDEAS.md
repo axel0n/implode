@@ -1,0 +1,210 @@
+# 70 Ideas to Make Implode's Models Way Better
+
+"Models" = everything statistical: literal/offset/length distributions, match finder,
+parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
+status: `TODO` / `DOING` / `DONE` / `WONT` (with reason). Ratio impact is estimated;
+everything lands only with a green suite + benchmark entry.
+
+Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected gain.
+
+---
+
+## A. Entropy models (1–12)
+
+1. **Dictionary-primed literal histograms** `[R +0.5-2%]` — seed the global literal
+   fallback (and empty contexts) with built-in/custom dict byte counts. Encoder-only
+   change (models ride the stream), so zero correctness risk. Status: `DOING`.
+2. **SIMD rANS decode (AVX2/NEON)** `[S 3-5x decode]` — 4–8 interleaved streams,
+   branch-free renormalize. Hot loops already isolated. Status: `TODO`.
+3. **Interleaved rANS encode** `[S 2x compress]` — 4-way interleaving for ILP in the
+   hot loop. Status: `TODO`.
+4. **tANS for the flag stream** `[R +1%, S]` — 8-symbol alphabet is ideal for tabled
+   ANS; faster tables, better fit than rANS-4K. Status: `TODO`.
+5. **Order-2 literal contexts for Neutron** `[R +2-4%]` — 6–8 context bits
+   (prev 2 bytes + flag). Table cost amortized at Neutron effort. Status: `TODO`.
+6. **Context mixing (PAQ-lite) for literals** `[R +3-7% on text]` — mix 2–3 weak
+   contexts with learned weights instead of picking one. Status: `TODO`.
+7. **RLE-aware literal precode** `[R +1-3% on runs]` — detect runs, code (byte, count)
+   instead of N literal symbols. Status: `TODO`.
+8. **Offset context by match length** `[R +1-2%]` — long matches skew far; short
+   matches skew near. Second-order row split. Status: `TODO`.
+9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
+   lengths have different distributions; split the model. Status: `TODO`.
+10. **16-bit rANS precision option** `[R +0.5-1%]` — `SCALE_BITS=16` for large chunks
+    where table cost amortizes. Status: `TODO`.
+11. **Compress the model tables** `[R +0.2-0.5% on small files]` — default-table
+    fallback: if a table is within epsilon of uniform/fixed, send 1 flag bit instead
+    of the table. Status: `TODO`.
+12. **Adaptive (single-pass) entropy coding** `[S 1.5x compress]` — forward-adaptive
+    rANS with periodic resync instead of two-pass estimate. Trades ~1% ratio for no
+    estimate parse. Status: `TODO`.
+
+---
+
+## B. Match finder (13–22)
+
+13. **Offset-shifted keys** `[R +5-15% on variable-prefix repetition]` — hash at `pos`
+    *and* `pos+k` (k = 4..8); a hit at `pos+k` becomes literals + long match. The real
+    fix for `line N:`-style data (salts alone can't match differing bytes).
+    Status: `TODO`.
+14. **Multiple key lengths (4B + 8B tables)** `[R +2-5%]` — short table catches short
+    matches the 8-byte key misses; standard zstd technique. Status: `TODO`.
+15. **Suffix array for Neutron** `[R +2-4% on repetitive]` — exact longest match,
+    no chain-depth cutoff. Status: `TODO`.
+16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
+    as an option for Balanced and measure vs hash-chain. Status: `TODO`.
+17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
+    runs only on hard windows. Status: `TODO`.
+18. **Rep-aware candidate boosting** `[S]` — test rep distances *before* the chain walk;
+    early exit when a rep covers the position. Status: `TODO`.
+19. **32-byte long-match fast path** `[S]` — `memcmp`-style 32B compare before the
+    8B loop in `compare()`/`real_match_len()`. Status: `TODO`.
+20. **Warm tables across chunks** `[R +0.5-1%]` — carry the last N KiB of match history
+    across chunk boundaries (decode stays parallel; only the *search* overlaps).
+    Status: `TODO`.
+21. **Content-defined chunking** `[R +1-3%]` — split at low-entropy boundaries (Rabin)
+    instead of fixed sizes, so matches don't die at arbitrary cuts. Status: `TODO`.
+22. **Dictionary key deduplication** `[S]` — skip re-inserting identical dict keys;
+    smaller tables, faster prime. Status: `TODO`.
+
+---
+
+## C. Parser (23–32)
+
+23. **k-best DP states (rep-exact parsing)** `[R +1-3%]` — carry K rep states instead
+    of one `dp_reps` approximation; kills the whole approximation class of bugs.
+    Status: `TODO`.
+24. **True order-1 offset pricing in DP** `[R +1-2%]` — track `prev_off` in the DP state
+    instead of `price_off_avg`. Status: `TODO`.
+25. **Optimal parsing for Balanced** `[R +2-3%, S cost]` — run DP at Balanced effort
+    with fewer candidates; measure time/ratio vs lazy. Status: `TODO`.
+26. **Bidirectional DP** `[R +0.5-1%]` — forward-backward pass to fix horizon effects
+    at `DP_BLOCK` boundaries. Status: `TODO`.
+27. **Learned price corrections** `[R +1-2%]` — calibrate `price_*` against actual rANS
+    output sizes offline; store correction table. Status: `TODO`.
+28. **Adaptive probe set** `[R +0.5%, S]` — scale `probe_lengths` with remaining length
+    and level instead of fixed set. Status: `TODO`.
+29. **2-ahead lazy (lazier)** `[R +1-2% on text]` — look two positions ahead; classic
+    zstd lazier. Status: `TODO`.
+30. **Nice-length early exit per level** `[S]` — skip DP/chain walk once a match exceeds
+    the level's nice length. Status: `TODO`.
+31. **Block splitting by segment (Brotli-style)** `[R +3-8%]` — choose mode/params per
+    segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`.
+32. **Fractional-bit DP with real rANS prices** `[R +0.5%]` — price with the exact
+    built tables (post-estimate) rather than `-log2` estimates. Status: `TODO`.
+
+---
+
+## D. LDM — long distance matching (33–38)
+
+33. **LDM below 8 MiB (adaptive threshold)** `[R +1-5% on mid-size repetitive]` —
+    enable when the estimator sees long-range structure, not by size alone.
+    Status: `TODO`.
+34. **Backward match extension for LDM** `[R +1-2%]` — extend LDM hits backward to the
+    true start (currently forward-only). Status: `TODO`.
+35. **Multi-grid LDM (several steps)** `[R +1%]` — 2–3 step grids catch periods the
+    single grid aliases. Status: `TODO`.
+36. **LDM with offset-shifted keys** `[R +1-2%]` — same idea as #13 for the LDM table.
+    Status: `TODO`.
+37. **Content-defined LDM anchors (Rabin)** `[R +2-4% on big files]` — anchor the LDM
+    table on content fingerprints instead of a fixed grid; robust to insertions.
+    Status: `TODO`.
+38. **LDM hit coalescing** `[R +0.5%]` — merge adjacent LDM hits into one token.
+    Status: `TODO`.
+
+---
+
+## E. Dictionaries (39–46)
+
+39. **Real COVER trainer (suffix-array)** `[R +5-10% with dict]` — proper COVER with
+    segment-growth accounting instead of greedy n-gram packing. Status: `TODO`.
+40. **Per-content-type dictionaries** `[R]` — ship `code`, `prose`, `binary`, `csv`
+    dicts; router picks by content type. Status: `TODO`.
+41. **Auto-dictionary selection** `[R +2-5%]` — compress a sample with each dict, keep
+    the best, record the id. Status: `TODO`.
+42. **Dictionary slicing per chunk** `[S]` — use only the relevant dict slice per chunk
+    (smaller hash tables). Status: `TODO`.
+43. **Dictionary Prime for offset/length models** `[R +0.5%]` — like #1 but for
+    offset/length histograms (common distances in dict-attached data). Status: `TODO`.
+44. **Dictionary diffs (delta vs built-in)** `[Q]` — ship 1 KiB diffs instead of
+    64 KiB custom dicts. Status: `TODO`.
+45. **Word-level dictionary tokens** `[R +2-4% on text]` — multi-byte common words as
+    single symbols in a text mode. Status: `TODO`.
+46. **Dictionary training from the file itself (self-dict)** `[R +5-15% on big files]`
+    — first megabytes train a dict applied to the rest (zstd-style dictionary
+    compression / Brotli custom dict). Status: `TODO`.
+
+---
+
+## F. Prefilters & transforms (47–54)
+
+47. **BWT for text chunks** `[R +5-10% on text]` — Burrows-Wheeler + MTF + move-to-front
+    RLE before LZ; classic text win. Status: `TODO`.
+48. **Generalized stride delta** `[R]` — audio has it; extend stride detection to any
+    smooth data (sensors, telemetry). Status: `TODO`.
+49. **x86/ARM branch-call-jump (BCJ) filter** `[R +5-15% on executables]` — convert
+    relative addresses to absolute pre-compression (like xz BCJ). Status: `TODO`.
+50. **Word-tokenizing text transform** `[R +3-6% on prose]` — split words/punctuation
+    into separate streams with their own models. Status: `TODO`.
+51. **RLE prefilter for runs** `[R +2-5% on runs]` — collapse long runs pre-LZ.
+    Status: `TODO`.
+52. **Bit-plane separation for media** `[R on images/audio]` — separate MSB/LSB planes;
+    MSBs compress far better alone. Status: `TODO`.
+53. **Palette detection for images** `[R on indexed images]` — detect <=256 colors,
+    map to indices, compress the palette + index stream. Status: `TODO`.
+54. **PNG-style row filters for 2D data** `[R on images]` — Sub/Up/Average/Paeth
+    predictors per row, best-filter-chosen. Status: `TODO`.
+
+---
+
+## G. Format & container (55–60)
+
+55. **Cross-chunk (linked) blocks option** `[R +1-2%]` — allow matches across chunk
+    boundaries (serial decode for those chunks only). Status: `TODO`.
+56. **Shared model tables across chunks** `[R +0.5-1% on small files]` — amortize table
+    cost when chunks are homogeneous. Status: `TODO`.
+57. **Delta-coded chunk table** `[R tiny, Q]` — smaller headers on many-chunk files.
+    Status: `TODO`.
+58. **Seekable index (sample positions)** `[Q]` — periodic sync points for random
+    access without full decode. Status: `TODO`.
+59. **Streaming mode (unknown size)** `[Q]` — emit chunks without knowing total size;
+    patch header at end. Status: `TODO`.
+60. **Extended repeat slots (8 reps)** `[R +0.5%]` — 8 repeat offsets for highly
+    periodic data. Status: `TODO`.
+
+---
+
+## H. Speed & parallelism (61–65)
+
+61. **Parallel match finder (sharded tables)** `[S 2-4x compress]` — shard hash tables
+    by hash prefix across threads within a chunk. Status: `TODO`.
+62. **Zero-copy pipeline** `[S]` — slice-based buffers, no `concat`/copy between
+    stages. Status: `TODO`.
+63. **Parse+encode pipelining** `[S]` — overlap DP parse of block N+1 with rANS encode
+    of block N. Status: `TODO`.
+64. **Tiny-input fast path (fixed tables)** `[S]` — skip model estimation under ~4 KiB;
+    use fixed tables. Status: `TODO`.
+65. **PGO + LTO release builds** `[S 10-20%]` — profile-guided optimization on the
+    benchmark corpus. Status: `TODO`.
+
+---
+
+## I. Correctness, testing & UX (66–70)
+
+66. **Proptest fuzz suite (round-trip properties)** `[Q]` — property tests: random
+    inputs round-trip in every mode/level/dict/filter combination. Status: `TODO`.
+67. **Differential fuzzing vs zstd** `[Q]` — same input, compare *decoded bytes*
+    (not ratios) under mutation. Status: `TODO`.
+68. **`implode doctor`** `[Q]` — per-chunk cost breakdown (flag/lit/len/off bits) +
+    diagnosis ("offset-heavy: try ..."). Guides all future work. Status: `TODO`.
+69. **Auto mode selection** `[Q]` — sample the input, pick mode/level/dict
+    automatically. Status: `TODO`.
+70. **WASM decompression target** `[Q]` — browser-side `.vdx` decode. Status: `TODO`.
+
+---
+
+## Log
+
+| Date | Item | Result |
+|------|------|--------|
+| 2026-09-28 | #1 dictionary-primed literal histograms | DONE. Encoder-only (models ride the stream). Unit test proves direction; MB-scale bench neutral as predicted (4K counts vs MBs of input). Payoff is small inputs + unseen contexts. |
