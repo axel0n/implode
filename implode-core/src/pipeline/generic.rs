@@ -46,6 +46,7 @@ use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
 use crate::lz::{MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
 use crate::{Error, Mode, Result};
+use rayon::prelude::*;
 
 /// Sequence flag alphabet.
 pub mod flags {
@@ -293,6 +294,11 @@ pub struct ParseParams {
     /// Effort level within the mode, 0..=9. Gates parser upgrades (e.g. Balanced
     /// switches from lazy to optimal DP at higher levels).
     pub level: u8,
+    /// Worker threads available for windowed parallel parsing, 0/1 = serial.
+    /// Set by the caller (chunk parallelism already covers multi-chunk files, so
+    /// windows only engage for single-chunk inputs); unit tests leave it 0 and
+    /// stay deterministic.
+    pub threads: usize,
 }
 
 /// Parameters for a mode at a level, for a chunk of `total` bytes.
@@ -310,7 +316,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // Neutron: 4 context bits (3 from the previous byte + the flag).
         Mode::Neutron => (4, true),
     };
-    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9) }
+    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
 }
 
 // =======================================================================================
@@ -659,6 +665,10 @@ impl Models {
 pub struct GenericTextBinaryPipeline {
     /// Encoder level within the selected mode, 0..=9.
     pub level: u8,
+    /// Worker threads for windowed parallel parsing within a chunk, 0/1 = serial.
+    /// Multi-chunk files parallelize across chunks instead, so this only engages
+    /// for single-chunk inputs. Unit tests leave the default and stay serial.
+    pub threads: usize,
 }
 
 /// Output of compressing one chunk.
@@ -675,7 +685,7 @@ pub struct ChunkResult {
 impl GenericTextBinaryPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        GenericTextBinaryPipeline { level }
+        GenericTextBinaryPipeline { level, threads: 1 }
     }
 
     /// Compress one chunk.
@@ -710,6 +720,7 @@ impl GenericTextBinaryPipeline {
     ) -> Result<ChunkResult> {
         let mut params = parse_params(mode, self.level, total);
         params.filter = filter;
+        params.threads = self.threads;
 
         if data.is_empty() {
             return Ok(ChunkResult {
@@ -876,6 +887,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         lit_ctx_bits: params.lit_ctx_bits,
         two_pass: params.two_pass,
         level: params.level,
+        threads: params.threads,
     };
     let seqs = parse_greedy(buf, start, &cheap, false);
     let mut h = Hist::new(1usize << params.lit_ctx_bits);
@@ -917,13 +929,99 @@ fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> 
     }
 }
 
+/// Read-only history tail visible to each window. 64 KiB covers the offsets that
+/// dominate (short-range); longer cross-boundary matches are still lost, exactly
+/// as with chunk boundaries.
+const PARALLEL_HISTORY: usize = 64 << 10;
+
 /// Greedy or lazy parsing, with repeat-offset resolution.
 ///
 /// `start` is where the real input begins inside `buf`; everything before it is the
 /// dictionary, which matches may reach into but which is never emitted.
+///
+/// Inputs above [`PARALLEL_WINDOW_MIN`] with `params.threads > 1` split into
+/// independently parsed windows (see [`parse_greedy_range`]); smaller inputs and
+/// `threads <= 1` take the serial path, which is byte-identical to the windowed
+/// path with one window.
 fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> Vec<Seq> {
-    let mut seqs = Vec::new();
     let end = buf.len();
+    if end <= start {
+        return Vec::new();
+    }
+    let wins = greedy_windows(end - start, params.threads);
+    if wins <= 1 {
+        return parse_greedy_range(buf, start, end, start, params, lazy, true);
+    }
+    // 64 KiB-aligned windows, tiled exactly like chunks: a boundary costs what a
+    // chunk boundary costs (fresh tables and rep state, no cross-boundary matches),
+    // and every worker stays independently correct, so concatenation is the parse.
+    let mut per = (end - start).div_ceil(wins);
+    const ALIGN: usize = 64 << 10;
+    per = per.next_multiple_of(ALIGN);
+    let mut spans = Vec::with_capacity(wins);
+    let mut off = start;
+    while off < end {
+        let len = per.min(end - off);
+        spans.push((off, off + len));
+        off += len;
+    }
+    spans
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, (ws, we))| {
+            // LDM stays off inside windows: its table is a forward sweep over
+            // history the worker never built. Sub-threshold inputs (the only ones
+            // that reach windows single-chunked) wouldn't enable it anyway.
+            let mut wp = *params;
+            wp.ldm = LdmConfig::OFF;
+            // Read-only history tail before the span: matches may reach across
+            // the boundary, but emission stays inside [ws, we), so stitching is
+            // still exact. Rep state still resets per window (the decoder does).
+            let hist = if i == 0 { ws } else { ws.saturating_sub(PARALLEL_HISTORY).max(start) };
+            parse_greedy_range(buf, ws, we, hist, &wp, lazy, false)
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// How many windows to split a greedy parse into.
+///
+/// Serial below 512 KiB (threading overhead exceeds the gain), at most 8 windows
+/// (each carries full finder tables), at least 256 KiB per window.
+fn greedy_windows(len: usize, threads: usize) -> usize {
+    const PARALLEL_WINDOW_MIN: usize = 512 << 10;
+    const PARALLEL_WINDOW_SIZE: usize = 256 << 10;
+    const PARALLEL_WINDOW_MAX: usize = 8;
+    if threads <= 1 || len < PARALLEL_WINDOW_MIN {
+        return 1;
+    }
+    threads
+        .min(PARALLEL_WINDOW_MAX)
+        .min(len / PARALLEL_WINDOW_SIZE)
+        .max(1)
+}
+
+/// Parse exactly `[start, end)`, with read-only history from `hist`.
+///
+/// `hist <= start`: positions `[hist, start)` are inserted for match *discovery*
+/// but never emitted (emission starts at `start`). This recovers cross-boundary
+/// matches at O(history) inserts per window; rep state still resets at `start`
+/// because the decoder does. Serial callers pass `hist == start`.
+///
+/// This is the whole greedy parser: `parse_greedy` is a one-window call with LDM,
+/// the windowed path calls it per span without LDM. Tables, rep state and LDM are
+/// all local, so a returned sequence list covers its span contiguously and
+/// concatenation across spans is the full parse.
+fn parse_greedy_range(
+    buf: &[u8],
+    start: usize,
+    end: usize,
+    hist: usize,
+    params: &ParseParams,
+    lazy: bool,
+    use_ldm: bool,
+) -> Vec<Seq> {
+    let mut seqs = Vec::new();
     if end <= start {
         return seqs;
     }
@@ -932,7 +1030,17 @@ fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> V
     // Without this the tables start empty at `start` and dictionary matches never
     // fire (the decoder has always supported them — see `decode_chunk`'s floor).
     mf.prime_dictionary();
-    let mut ldm = if params.ldm.enabled {
+    // History tail: discoverable, never emitted. Clamped to `[.., start)` — the
+    // worker must not emit (or even advance into, as output) another span.
+    {
+        let mm = params.mz.min_match as usize;
+        let mut p = hist.min(start);
+        while p + mm <= start {
+            mf.advance(p);
+            p += 1;
+        }
+    }
+    let mut ldm = if use_ldm && params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
             Some(l)

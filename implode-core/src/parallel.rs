@@ -79,11 +79,24 @@ pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
     if total == 0 {
         return vec![Chunk { offset: 0, len: 0 }];
     }
-    if total <= PARALLEL_THRESHOLD || threads <= 1 {
+    // `threads = 0` means "decide for me": use the pool size. An explicit 1 (or a
+    // tiny input) stays serial — threading overhead exceeds the gain there.
+    let t = if threads == 0 {
+        rayon::current_num_threads().max(1)
+    } else {
+        threads
+    };
+    if total <= PARALLEL_THRESHOLD || t <= 1 {
         return vec![Chunk { offset: 0, len: total }];
     }
     let target = chunk_size(mode);
-    let n = total.div_ceil(target).max(threads.min(total));
+    // Explicit thread counts pin the chunk count up (never fewer chunks than workers);
+    // auto mode stays target-driven (model tables + boundary loss per chunk are real).
+    let n = if threads == 0 {
+        total.div_ceil(target)
+    } else {
+        total.div_ceil(target).max(t.min(total))
+    };
     let n = n.max(1);
     let mut per = total.div_ceil(n);
     // Align up to 64 KiB so a chunk starts on a friendly boundary for the hash chains.
@@ -283,7 +296,13 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     let dict = &opts.dict;
     let plan = plan_chunks(prepared.len(), opts.mode, opts.threads);
     let nthreads = worker_count(opts.threads, plan.len());
-    let engine = GenericTextBinaryPipeline::new(opts.level);
+    let mut engine = GenericTextBinaryPipeline::new(opts.level);
+    // Single-chunk inputs leave the pool idle, so lend the workers to windowed
+    // parsing inside the chunk. Multi-chunk inputs parallelize across chunks and
+    // keep windows off (nested parallelism would only add join overhead).
+    if plan.len() == 1 {
+        engine.threads = nthreads;
+    }
     let level = opts.level;
     let mode = opts.mode;
     let total_for_ldm = prepared.len();
@@ -744,6 +763,53 @@ mod tests {
         let p = plan_chunks(0, Mode::Fast, 8);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].len, 0);
+    }
+
+    #[test]
+    fn auto_threads_plan_parallel_chunks_for_big_inputs() {
+        // threads = 0 means "decide for me": on a machine with >1 core, a big
+        // input must split (previously 0 forced a single chunk, always).
+        if rayon::current_num_threads() <= 1 {
+            return;
+        }
+        let total = PARALLEL_THRESHOLD * 3;
+        let p = plan_chunks(total, Mode::Balanced, 0);
+        assert!(p.len() >= 2, "auto threads should parallelize 12 MiB, got {}", p.len());
+        let mut at = 0usize;
+        for c in &p {
+            assert_eq!(c.offset, at, "chunk table is not contiguous");
+            at += c.len;
+        }
+        assert_eq!(at, total);
+    }
+
+    #[test]
+    fn windowed_parallel_parse_round_trips() {
+        // 600 KiB single-chunk input with 4 threads: exercises windowed parsing
+        // (windows engage at >= 512 KiB) through the full container path.
+        let data = text(600 << 10);
+        for mode in [Mode::Fast, Mode::Balanced] {
+            let mut o = CompressOptions::new(mode, 0);
+            o.threads = 4;
+            let (f, rep) = compress(&data, &o).expect("compress");
+            assert!(rep.verified, "{mode:?} skipped verification");
+            assert_eq!(rep.chunks, 1, "600 KiB must stay single-chunk");
+            let (back, _) = decompress(&f, &DecompressOptions::default()).expect("decompress");
+            assert_eq!(back, data, "{mode:?} windowed parse diverged");
+        }
+    }
+
+    #[test]
+    fn windowed_parse_is_deterministic_for_fixed_threads() {
+        // Independent tables per window make output a pure function of the
+        // thread count: same input + same threads must give identical bytes.
+        let data = text(600 << 10);
+        let run = || {
+            let mut o = CompressOptions::new(Mode::Balanced, 0);
+            o.threads = 4;
+            compress(&data, &o).expect("compress").0
+        };
+        assert_eq!(run(), run(), "windowed output must be deterministic");
     }
 
     #[test]

@@ -4,6 +4,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: S1 windowed parallel greedy parse (2x on text)
+
+**Change**: `parse_greedy` splits single-chunk inputs ≥ 512 KiB into ≤ 8 windows
+(≥ 256 KiB, 64 KiB aligned) parsed on the rayon pool and concatenated. Each window
+gets a 64 KiB read-only history tail (match discovery across boundaries; emission
+stays in-span so stitching is exact), fresh tables/reps (decoder-scoped, like chunks),
+no LDM (forward-sweep table the worker never built; sub-threshold inputs wouldn't
+enable it anyway). `plan_chunks` threads=0 now means auto (was: forced serial —
+against documented intent). Threads plumbing: `ParseParams.threads` +
+`GenericTextBinaryPipeline.threads` (default serial → deterministic unit tests);
+windows engage only when the chunk plan is length 1 (multi-chunk files already
+parallelize across chunks). Same threads → same bytes (3 new tests).
+
+**Results** (level 0): balanced text 100→**56 ms** (~1.8x) at +0.2% size (224,731, still
+ties zstd/3); fast/repetitive 80,211→**75,585 (−5.8%)** — windowed estimate fits
+windowed parse better than serial estimate fits serial parse (mechanism noted, effect
+measured twice); balanced/repetitive +1.3% boundary cost (history tail recovered ~40%
+of it; rep resets are irreducible). Speed criterion: 7.9x→**4.1x** vs zstd/3.
+
+---
+
 ## 2026-09-28: M6 + P8 + sampled-estimate experiment (speed round)
 
 **Profile** (`IMPLODE_PROFILE=1`, Balanced 1.8 MB text): hist-estimate 44 ms, parse 59 ms,
