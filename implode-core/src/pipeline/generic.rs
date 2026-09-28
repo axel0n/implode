@@ -44,7 +44,7 @@ use crate::entropy::{
 };
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
-use crate::lz::{MatchConfig, MatchFinder};
+use crate::lz::{MatchConfig, MatchFinder, BtMatchFinder, Parse, MatchFinderBase};
 use crate::{Error, Mode, Result};
 
 /// Sequence flag alphabet.
@@ -862,6 +862,20 @@ enum Kind {
     Ldm(u32),
 }
 
+/// Create the appropriate match finder for the given parse strategy.
+fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> Box<dyn MatchFinderBase<'_> + '_> {
+    match cfg.parse {
+        Parse::BinaryTree => {
+            // Use BtMatchFinder for binary tree parsing
+            Box::new(BtMatchFinder::new(buf, start, end, cfg))
+        }
+        _ => {
+            // Default to hash-chain matcher for Greedy, Lazy, Optimal
+            Box::new(MatchFinder::new(buf, start, end, cfg))
+        }
+    }
+}
+
 /// Greedy or lazy parsing, with repeat-offset resolution.
 ///
 /// `start` is where the real input begins inside `buf`; everything before it is the
@@ -872,7 +886,7 @@ fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> V
     if end <= start {
         return seqs;
     }
-    let mut mf = MatchFinder::new(buf, start, end, params.mz);
+    let mut mf = make_match_finder(buf, start, end, params.mz);
     let mut ldm = if params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
@@ -1174,14 +1188,13 @@ impl Step {
 /// Restarts every [`DP_BLOCK`] bytes to bound memory; the repeat-offset state carries
 /// across the restart, so only a tiny amount of cross-block optimality is lost.
 fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
-    std::fs::write("C:/tmp/parse_optimal.log", format!("PARSE_OPTIMAL: buf={} start={}\n", buf.len(), start)).ok();
     let end = buf.len();
     if end <= start {
         return Vec::new();
     }
     let min_match = params.mz.min_match as usize;
     let min = params.mz.min_match;
-    let mut mf = MatchFinder::new(buf, start, end, params.mz);
+    let mut mf = make_match_finder(buf, start, end, params.mz);
     let mut ldm = if params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
