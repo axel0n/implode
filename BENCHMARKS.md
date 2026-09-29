@@ -4,6 +4,19 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: M2 multi-length keys — proven mechanism, negative end-to-end, reverted
+
+**Built**: head-only 4B short table in `MatchFinder` (no second chain: +128 KiB not
++32 MiB), gated rescue probe (fires only when the 8B walk found nothing over
+2×min_match), unit test proving it links what 8B keys miss. Then A/B showed
++16B text / +59–149B repetitive, so reverted via stash-drop (zero diff vs base).
+
+**Why it loses**: a len-4..7 take usually costs more bits than the literals it
+replaces, and longest-wins has no notion of that. The right fix is in the PARSER
+(new idea 33: price short matches vs literals in greedy choice), not the finder.
+
+---
+
 ## 2026-09-29: S5 true PGO (+15–25% text, ratios identical)
 
 **Recipe** (RUSTFLAGS-driven; `Cargo.toml` untouched so default builds stay reproducible):

@@ -93,6 +93,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`.
 32. **Fractional-bit DP with real rANS prices** `[R +0.5%]` — price with the exact
     built tables (post-estimate) rather than `-log2` estimates. Status: `TODO`.
+33. **Price short matches vs literals in greedy choice** `[R +0.5-1%]` — longest-wins
+    takes len-4..7 matches that cost more bits than the literals they replace
+    (M2 post-mortem: +16B text from extra short takes). Skip a short match when
+    its estimated cost exceeds the literal run. Status: `TODO`.
 
 ---
 
@@ -217,3 +221,4 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-28 | M1 offset-shifted keys | REVERTED. Built fully (matcher API + greedy integration + 2 tests, 126 green) but effect was chaotic reps-perturbation noise (±2%, sign flips across modes), not mechanism: gain formula was bit-blind (diverted cheap reps to far NEW matches) and table perturbation amplified through rep feedback. Attribution correction: fast/rep −5.8% persists WITHOUT M1 — it belongs to S1 windows+history. May return as DP edges (#23) where pricing is exact. |
 | 2026-09-28 | E1+E2 interleaved rANS | REVERTED per prompt rule (no help → revert). Lane-blob striping measured −10% decode A/B/A/B (dispatch overhead > ILP gain; flag-batch experiment ≈ 0). Estimator kept exact+serial (nice MAX, threads 1): windowed/P8-cut estimates skewed models (+5% neutron). Untried alternative: shared-renorm-stream interleave (zstd-style). |
 | 2026-09-28 | #25 optimal parsing for Balanced (level ≥ 4) | DONE. Text 224,262→207,176 B (+7.6%, beats Neutron-0, approaches zstd/9) for 107 ms→2.5 s. Periodic REGRESSES 95,427→102,744 (−7.6%): DP rep-approximation + probe set lose to lazy there; use level ≤3 for periodic. Same turn also REMOVED `BtMatchFinder` (see BENCHMARKS post-mortem). |
+| 2026-09-29 | M2 multi-length keys (4B head-only table) | REVERTED via stash-drop (zero diff). Mechanism proven by unit test, but end-to-end +16B text / +59–149B repetitive: short takes (len 4–7) lose vs well-modeled literals, and longest-wins can't see that. Lesson → new idea 33 (price shorts vs literals in greedy choice). |
