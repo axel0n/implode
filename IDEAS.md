@@ -31,7 +31,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
    lengths have different distributions; split the model. Status: `DONE` (2026-09-29: adaptive split, chunk v2, v1 golden; neutron rep -5.7%, text -0.5% all modes).
 10. **16-bit rANS precision option** `[R +0.5-1%]` — `SCALE_BITS=16` for large chunks
-    where table cost amortizes. Status: `TODO`.
+    where table cost amortizes. Status: `WONT` (2026-09-29: precision is wire state, not a knob — 13-bit trial broke the v1 golden file; dual-decoders cost more than +0.5% is worth).
 11. **Compress the model tables** `[R +0.2-0.5% on small files]` — default-table
     fallback: if a table is within epsilon of uniform/fixed, send 1 flag bit instead
     of the table. Status: `TODO`.

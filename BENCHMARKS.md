@@ -4,6 +4,19 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: idea 10 rANS precision 12 -> 13 bit — REVERTED (wire break)
+
+**Built**: `SCALE_BITS=13`, `STATE_LO=1<<24`, u64 encoder intermediates (exact
+`t <= 2^32-1` bound preserved), docs/invariants renumbered, `corrupt_state` test
+re-pointed. 125 lib tests green — but the v1 **golden file failed to decode**:
+rANS precision is wire state (models rebuild slot tables from it), not a free
+tuning knob. Shipping it would silently break every file ever written; the honest
+version needs dual decoders behind a container bump, worth far more than the
+expected +0.2-0.5%. Reverted; golden green again. Lesson: anything the decoder
+rebuilds tables from is format, even when it lives in a `const`.
+
+---
+
 ## 2026-09-29: idea 8 offset ctx by length — REVERTED (all-worse)
 
 **Built**: v3 14-row offset tables (`off_ctx2` = order-1 band x length class,
