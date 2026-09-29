@@ -514,6 +514,10 @@ fn print_stats(s: &implode_core::pipeline::generic::Stats) {
     println!("  ldm matches  : {} ({} bytes)", s.ldm_matches, s.ldm_bytes);
     println!("  literal bytes: {} ({:.1}% of input)", s.literal_bytes, pct(s.literal_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
     println!("  matched bytes: {} ({:.1}% of input)", s.matched_bytes, pct(s.matched_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
+    if s.matches > 0 {
+        println!("  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",
+            s.match_len_sum as f64 / s.matches as f64, s.match_len_over64, pct(s.match_len_over64, s.matches));
+    }
     if s.stored_raw {
         println!("  note         : at least one chunk fell back to a raw store");
     }

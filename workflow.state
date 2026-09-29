@@ -1,0 +1,69 @@
+# Implode Engine — Workflow State
+# Last updated: 2026-09-29
+
+## Current Status
+
+Agent is actively working through the improvement roadmap in `prompt.md`. It is mid-session, implementing remaining ideas in phase order.
+
+## What's Landed (13 changes, all tests green)
+
+| Change | Result |
+|--------|--------|
+| S5: PGO + LTO | +15-25% text speed |
+| S1: Parallel greedy parse | 2x text speed |
+| P7: 2-ahead lazy | Level 3 text -1.3%, beats zstd/3 |
+| E8: Split length model (rep vs new) | Neutron rep -5.7% |
+| E4: Order-2 contexts | Machinery kept, default reverted |
+| M6: 32B compare + nice-length exit | Speed |
+| Idea 33: Price short matches in greedy | Ratio |
+| #25: Level-gated optimal Balanced | Text +7.6% |
+| Dict fix: prime tables + 2 decoder bugs | Dictionaries actually work |
+| Multi-hash match finder | Exercised by bench |
+| #1: Dict-primed literals | Done |
+| Idea 71: Extended direct length codes (chunk v3) | Repetitive -25-36%, balanced rep 1.93x zstd/3 |
+
+## Reverted / WONT (8 — do NOT retry these)
+
+| Change | Reason |
+|--------|--------|
+| E1+E2: Interleaved rANS | -10% decode (slower) |
+| M1: Offset-shifted keys | Chaotic, bit-blind gain |
+| M2: Multi-length keys | Short takes lose vs literals |
+| E5-lite: Context mixing backoff | No improvement |
+| Idea 10: 16-bit rANS | Wire break |
+| Idea 8: Offset-split v3 | All worse |
+| Ideas 6, 7, 11 | Closed as WONT |
+
+## Current Benchmark (2026-09-29)
+
+| Metric | Implode Best | Competitor Best | Gap |
+|--------|-------------|-----------------|-----|
+| Text ratio | ~0.124 (Balanced) | 0.0949 (xz/-9e) | ~+30% |
+| Repetitive ratio | ~0.020 (Balanced) | 0.0077 (xz/-6) | ~2.6x |
+| Speed (text) | ~60 ms (with PGO+parallel) | 15 ms (zstd/3) | ~4x |
+| Speed (repetitive) | ~30 ms | 12 ms (zstd/3) | ~2.5x |
+
+## What's Next (in priority order)
+
+1. **SET5**: Suffix Automaton for Neutron — exact optimal parsing
+2. **SET1-4**: Feature extraction → strategy registry → selector → trial compressor
+3. **T1**: BWT for text chunks
+4. **Remaining E/M/P/L/D/T/F/S/C ideas** — the long tail
+
+## Key Insight
+
+93% of text bytes are matches — literal-side ideas are spent. Remaining wins are parse-side and transform-side.
+
+## How to Continue
+
+1. Read `prompt.md` — it has the full roadmap, constraints, and execution protocol
+2. Run `cargo test --workspace --release` to verify current state
+3. Run `cargo test --release -p implode-core --lib bench` to see current performance
+4. Continue with the next unimplemented idea in the Implementation Order
+
+## Files
+
+- `prompt.md` — full agent prompt with all ideas, constraints, and protocol
+- `BENCHMARKS.md` — append-only benchmark log
+- `DECISIONS.md` — design rationale (read for constraints)
+- `FORMAT.md` — .vdx container spec

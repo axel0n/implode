@@ -427,6 +427,8 @@ fn merge_stats(dst: &mut Stats, src: &Stats) {
     dst.ldm_matches += src.ldm_matches;
     dst.literal_bytes += src.literal_bytes;
     dst.matched_bytes += src.matched_bytes;
+    dst.match_len_sum += src.match_len_sum;
+    dst.match_len_over64 += src.match_len_over64;
     dst.ldm_bytes += src.ldm_bytes;
     dst.offset_bits += src.offset_bits;
     dst.coded_bytes += src.coded_bytes;

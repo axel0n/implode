@@ -440,3 +440,47 @@ repetitive ratio is offset-shifted keys (hash at `pos` *and* `pos+k`), not more 
 | Proptest fuzz suite | Medium |
 | `FORMAT.md` / `DECISIONS.md` / `README.md` | Low |
 | Man page / shell completions | Low |
+
+---
+
+## 2026-09-29: Competitive analysis — text ratio BEATS zstd/3
+
+**Command**: `cargo run --release -p implode-cli -- bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`
+
+**Results** (engine rows only):
+
+| Corpus | Tool | Bytes | Ratio | Compress (ms) |
+|--------|------|-------|-------|---------------|
+| incompressible | implode/fast | 200,121 | 1.0006 | 40.72 |
+| incompressible | implode/balanced | 200,123 | 1.0006 | 41.97 |
+| incompressible | implode/neutron | 200,125 | 1.0006 | 75.79 |
+| repetitive | implode/fast | 50,109 | 0.0177 | 47.05 |
+| repetitive | implode/balanced | 72,346 | 0.0255 | 64.24 |
+| repetitive | implode/neutron | 51,340 | 0.0181 | 4160 |
+| text | implode/fast | 257,183 | 0.1428 | 56.65 |
+| text | implode/balanced | 222,642 | **0.1237** | 84.27 |
+| text | implode/neutron | 206,848 | 0.1149 | 2670 |
+
+**Competitors** (unchanged from baseline):
+
+| Corpus | Tool | Bytes | Ratio | Compress (ms) |
+|--------|------|-------|-------|---------------|
+| text | zstd/3 | 223,817 | 0.1243 | 13.82 |
+| text | zstd/9 | 193,530 | 0.1075 | 28.38 |
+| text | zstd/19 | 176,855 | 0.0982 | 401 |
+| text | xz/-6 | 171,632 | 0.0953 | 335 |
+| text | xz/-9e | 170,940 | 0.0949 | 473 |
+| repetitive | zstd/3 | 37,397 | 0.0132 | 12.69 |
+| repetitive | zstd/19 | 26,700 | 0.0094 | 2000 |
+| repetitive | xz/-6 | 21,988 | 0.0077 | 817 |
+
+**Milestones**:
+- **Text ratio BEAT zstd/3**: 0.1237 vs 0.1243 (-0.5%). First outright ratio win.
+- Repetitive ratio still 34% worse than zstd/3 (0.0177 vs 0.0132).
+- Speed still 6.1x slower than zstd/3 on text (84.27 vs 13.82 ms).
+
+**Gap analysis**:
+- Repetitive: need binary tree match finder (zstd btopt) + better offset coding
+- Speed: need SIMD rANS decode + Huffman literals + parallel encoding
+
+See `results.md` for full competitive analysis and top-5 recommendations.

@@ -97,14 +97,25 @@ pub const OFF_CTX: usize = 6;
 /// >= 1) and serialises as an all-prior model, which costs two bytes on the wire.
 pub const OFF_CTX_ROWS: usize = OFF_CTX + 1;
 
-/// Smallest length that uses the slot-based length code.
-const LEN_DIRECT_MAX: u32 = 18;
+/// Smallest length that uses the slot-based length code (chunk v3).
+///
+/// v1/v2 coded only `3..=18` directly and put everything else through 8 slots;
+/// a length-50 match — the repetitive corpus's bread and butter — paid 5 raw
+/// extra bits on every occurrence. v3 codes `3..=66` directly (the text mean is
+/// ~35, the repetitive mean ~50), leaving 7 slots for the `67..=273` tail.
+/// See the v1 mapping preserved below for decoding old chunks.
+const LEN_DIRECT_MAX: u32 = 66;
 
-/// Chunk payload version this encoder writes: 2, for the split length streams
-/// (explicit-distance lengths and repeat lengths ride separate streams, the
-/// latter under a static model — idea E8). Version 1 (five streams, one length
-/// model) still decodes via the version gate in `decode_chunk`.
-const CHUNK_VERSION: u8 = 2;
+/// Number of v3 direct length codes (`3..=LEN_DIRECT_MAX`).
+const LEN_DIRECT: usize = 64;
+
+/// Chunk payload version this encoder writes: 3, for the extended direct length
+/// codes (idea: stop paying slot extra bits on 19..66-byte matches) on top of
+/// the v2 split length streams (idea E8: explicit-distance and repeat lengths
+/// ride separate adaptive models). Versions 1 (five streams, one length model,
+/// v1 length ladder) and 2 (six streams, two length models, v1 ladder) still
+/// decode via the version gate in `decode_chunk`.
+const CHUNK_VERSION: u8 = 3;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -129,34 +140,116 @@ pub const MAX_CHAIN_ENTRIES: usize = 1 << 23;
 // length coding
 // =======================================================================================
 
-/// Base length of each slot-based length code.
+/// Base length of each slot-based length code (chunk v3).
 ///
-/// Lengths `0..=LEN_DIRECT_MAX` are coded literally (code == length - 3). Everything
-/// above that uses a ladder of `LEN_SLOTS` buckets, bucket `j` holding
-/// `LEN_BASE[j] ..= LEN_BASE[j] + 2^j - 1` with `j` extra bits. The buckets tile
-/// `19..=273` exactly:
+/// Lengths `3..=LEN_DIRECT_MAX` are coded literally (code == length - 3).
+/// Everything above that uses a ladder of `LEN_SLOTS` buckets that tile
+/// `67..=273` (the last bucket overshoots to 290; `len_decode` clamps with the
+/// `MAX_MATCH_LEN` check, and the encoder never emits above 273):
 ///
 /// ```text
-///  code 16: 19      (0 extra bits)
-///  code 17: 20..21  (1)
-///  code 18: 22..25  (2)
-///  code 19: 26..33  (3)
-///  code 20: 34..49  (4)
-///  code 21: 50..81  (5)
-///  code 22: 82..145 (6)
-///  code 23: 146..273(7)
+///  codes 0..=63: 3..=66    (0 extra bits)
+///  code 64: 67..82         (4)
+///  code 65: 83..98         (4)
+///  code 66: 99..130        (5)
+///  code 67: 131..162       (5)
+///  code 68: 163..194       (5)
+///  code 69: 195..226       (5)
+///  code 70: 227..273       (6)
 /// ```
-const LEN_BASE: [u32; 8] = [19, 20, 22, 26, 34, 50, 82, 146];
+const LEN_BASE: [u32; 7] = [67, 83, 99, 131, 163, 195, 227];
+
+/// Extra bits per v3 slot, parallel to [`LEN_BASE`].
+const LEN_SLOT_BITS: [u32; 7] = [4, 4, 5, 5, 5, 5, 6];
 
 /// Number of slot-based length codes.
 const LEN_SLOTS: usize = LEN_BASE.len();
 
-/// Match-length alphabet size: 16 direct codes plus [`LEN_SLOTS`] slot codes.
-pub const LEN_ALPHABET: usize = 16 + LEN_SLOTS;
+/// Match-length alphabet size: [`LEN_DIRECT`] direct codes plus [`LEN_SLOTS`] slots.
+pub const LEN_ALPHABET: usize = LEN_DIRECT + LEN_SLOTS;
 
-/// Extra-bit count for a length code.
+/// Extra-bit count for a v3 length code.
 #[inline]
 pub fn len_extra_bits(code: usize) -> u32 {
+    if code < LEN_DIRECT {
+        0
+    } else {
+        LEN_SLOT_BITS[(code - LEN_DIRECT).min(LEN_SLOTS - 1)]
+    }
+}
+
+/// Base (lowest representable) length of a v3 length code.
+#[inline]
+pub fn len_base(code: usize) -> u32 {
+    if code < LEN_DIRECT {
+        3 + code as u32
+    } else {
+        LEN_BASE[(code - LEN_DIRECT).min(LEN_SLOTS - 1)]
+    }
+}
+
+/// Map a match length in `3..=MAX_MATCH_LEN` to its v3 length code.
+#[inline]
+pub fn len_code(len: u32) -> usize {
+    debug_assert!((3..=MAX_MATCH_LEN).contains(&len), "length {len} out of range");
+    if len <= LEN_DIRECT_MAX {
+        return (len - 3) as usize;
+    }
+    // Seven slots: linear scan is the clearest correct choice, and this runs
+    // once per emitted match/candidate — noise next to the chain walk.
+    let mut j = 0;
+    while j + 1 < LEN_SLOTS && len >= LEN_BASE[j + 1] {
+        j += 1;
+    }
+    LEN_DIRECT + j
+}
+
+/// Reconstruct a match length from a length code and its extra bits.
+///
+/// `v3` selects the ladder: v3 chunks use the mapping above, v1/v2 the legacy
+/// one (16 direct codes + 8 slots). The encoder always writes v3; the flag
+/// exists so one decoder reads all three chunk versions.
+#[inline]
+pub fn len_decode(code: usize, extra: u32) -> Result<u32> {
+    len_decode_v(code, extra, true)
+}
+
+/// Version-gated form of [`len_decode`]; see it for the mapping.
+#[inline]
+pub fn len_decode_v(code: usize, extra: u32, v3: bool) -> Result<u32> {
+    if v3 {
+        if code >= LEN_ALPHABET {
+            return Err(Error::CorruptStream("match length code out of range".into()));
+        }
+    } else if code >= LEN_ALPHABET_V1 {
+        return Err(Error::CorruptStream("match length code out of range".into()));
+    }
+    let eb = if v3 { len_extra_bits(code) } else { len_extra_bits_v1(code) };
+    if eb > 0 && extra >= (1u32 << eb) {
+        return Err(Error::CorruptStream("match length extra bits out of range".into()));
+    }
+    let base = if v3 { len_base(code) } else { len_base_v1(code) };
+    let len = base.wrapping_add(extra);
+    if !(3..=MAX_MATCH_LEN).contains(&len) {
+        return Err(Error::CorruptStream("match length out of range".into()));
+    }
+    Ok(len)
+}
+
+// ---------------------------------------------------------------------------------------
+// legacy (v1/v2) length ladder, decode-only
+// ---------------------------------------------------------------------------------------
+
+/// v1/v2 length alphabet: 16 direct codes (`3..=18`) + 8 slots tiling `19..=273`.
+/// Preserved so chunks written before v3 still decode; nothing encodes with it.
+const LEN_ALPHABET_V1: usize = 24;
+
+/// Slot bases of the v1/v2 ladder.
+const LEN_BASE_V1: [u32; 8] = [19, 20, 22, 26, 34, 50, 82, 146];
+
+/// Extra-bit count for a v1/v2 length code: 0 below 16, else `code - 16`.
+#[inline]
+fn len_extra_bits_v1(code: usize) -> u32 {
     if code < 16 {
         0
     } else {
@@ -164,44 +257,14 @@ pub fn len_extra_bits(code: usize) -> u32 {
     }
 }
 
-/// Base (lowest representable) length of a length code.
+/// Base length of a v1/v2 length code.
 #[inline]
-pub fn len_base(code: usize) -> u32 {
+fn len_base_v1(code: usize) -> u32 {
     if code < 16 {
         3 + code as u32
     } else {
-        LEN_BASE[(code - 16).min(LEN_SLOTS - 1)]
+        LEN_BASE_V1[(code - 16).min(LEN_BASE_V1.len() - 1)]
     }
-}
-
-/// Map a match length in `3..=MAX_MATCH_LEN` to its length code.
-#[inline]
-pub fn len_code(len: u32) -> usize {
-    debug_assert!((3..=MAX_MATCH_LEN).contains(&len), "length {len} out of range");
-    if len <= LEN_DIRECT_MAX {
-        return (len - 3) as usize;
-    }
-    // Bucket `j` ends at `2^(j+1) + 2`, so `len` lands in the bucket whose end is the
-    // first power of two strictly above `len - 2`; equivalently `j = log2(len - 18)`.
-    let j = 31 - (len - 18).leading_zeros();
-    16 + j as usize
-}
-
-/// Reconstruct a match length from a length code and its extra bits.
-#[inline]
-pub fn len_decode(code: usize, extra: u32) -> Result<u32> {
-    if code >= LEN_ALPHABET {
-        return Err(Error::CorruptStream("match length code out of range".into()));
-    }
-    let eb = len_extra_bits(code);
-    if eb > 0 && extra >= (1u32 << eb) {
-        return Err(Error::CorruptStream("match length extra bits out of range".into()));
-    }
-    let len = len_base(code).wrapping_add(extra);
-    if !(3..=MAX_MATCH_LEN).contains(&len) {
-        return Err(Error::CorruptStream("match length out of range".into()));
-    }
-    Ok(len)
 }
 
 // =======================================================================================
@@ -404,6 +467,14 @@ pub struct Stats {
     pub literal_bytes: u64,
     /// Bytes covered by ordinary matches.
     pub matched_bytes: u64,
+    /// Sum of all match lengths (ordinary, repeat and LDM alike): `matched_bytes +
+    /// ldm_bytes` counts bytes, this counts per-token lengths for the mean.
+    /// Surfaced by `-v` as the average match length — the single number that says
+    /// whether the parser is slicing (low tens) or spanning (hundreds).
+    pub match_len_sum: u64,
+    /// Matches longer than 64 bytes. Together with `matches` this says whether a
+    /// low mean comes from uniformly short matches or a short-match tail.
+    pub match_len_over64: u64,
     /// Bytes covered by LDM matches.
     pub ldm_bytes: u64,
     /// Bits spent coding distances.
@@ -425,8 +496,8 @@ struct Hist {
     len_new: [u32; LEN_ALPHABET],
     /// Lengths of repeat-offset matches (all Rep kinds). Split from `len_new`
     /// because the distributions barely overlap (idea E8): reps skew 3-8,
-    /// new matches spread wide. The rep side rides a static model (see
-    /// `REP_LEN_PRIOR`), so only this histogram feeds the DP's rep pricing.
+    /// new matches spread wide. Each side feeds its own adaptive model and
+    /// stream (chunk v2), so the DP prices each kind against its own table.
     len_rep: [u32; LEN_ALPHABET],
     off: Vec<[u32; OFF_ALPHABET]>,
     n_ctx: usize,
@@ -882,17 +953,23 @@ fn collect_stats(seqs: &[Seq], stats: &mut Stats) {
             Seq::New(len, off) => {
                 stats.matches += 1;
                 stats.matched_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
                 stats.offset_bits += offset_cost_bits(off);
             }
             Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => {
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
             }
             Seq::Ldm(len, off) => {
                 stats.matches += 1;
                 stats.ldm_matches += 1;
                 stats.ldm_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
                 stats.offset_bits += offset_cost_bits(off);
             }
         }
@@ -2200,6 +2277,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // Version 1: one merged length table. Version 2: the explicit-distance table
     // followed by the repeat-length table (see Models::write); both adaptive.
     let is_v2 = version >= 2;
+    let is_v3 = version >= 3;
     let (len_new_model, rest) = Model::read_split(p)?;
     p = rest;
     let len_rep_model: Model = if is_v2 {
@@ -2338,7 +2416,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.literal_bytes += 1;
             }
             f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
-                let len = get_len(&mut len_dec, &mut bit_dec, &len_new_model)?;
+                let len = get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3)?;
                 let ctx = off_ctx(prev_off);
                 let ocode = off_dec
                     .as_mut()
@@ -2363,6 +2441,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 prev_was_lit = false;
                 copy_match(&mut out, off as usize, len);
                 stats.matches += 1;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
                 if f == flags::MATCH_LDM {
                     // An LDM match does not touch the repeat offsets: the distance is
                     // fully described by the offset stream, so there is nothing to move.
@@ -2380,10 +2460,10 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 // table); v1 funnels everything through the merged length stream.
                 let len = if is_v2 {
                     rep_i += 1;
-                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model)?
+                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model, is_v3)?
                 } else {
                     len_i += 1;
-                    get_len(&mut len_dec, &mut bit_dec, &len_new_model)?
+                    get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3)?
                 };
                 let off = reps.v[0];
                 copy_match(&mut out, off as usize, len);
@@ -2391,16 +2471,18 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
             }
             flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
                 let k = (f - flags::MATCH_REP1 + 1) as usize;
                 debug_assert!((1..REP_COUNT).contains(&k));
                 let len = if is_v2 {
                     rep_i += 1;
-                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model)?
+                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model, is_v3)?
                 } else {
                     len_i += 1;
-                    get_len(&mut len_dec, &mut bit_dec, &len_new_model)?
+                    get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3)?
                 };
                 reps.move_to_front(k);
                 let off = reps.v[0];
@@ -2413,6 +2495,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
             }
             _ => {
                 return Err(Error::CorruptStream("unknown sequence flag in stream".into()));
@@ -2451,14 +2535,18 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     Ok((out, stats))
 }
 
-fn get_len(dec: &mut Option<RansDecoder<'_>>, bits: &mut BitReader<'_>, model: &Model) -> Result<u32> {
+/// Decode one match length: the rANS symbol picks the code, the raw extra bits
+/// the offset inside the slot. `v3` selects the length ladder (v3 chunks use the
+/// extended direct codes, older chunks the legacy ladder — same flag as
+/// [`len_decode_v`]).
+fn get_len(dec: &mut Option<RansDecoder<'_>>, bits: &mut BitReader<'_>, model: &Model, v3: bool) -> Result<u32> {
     let c = dec
         .as_mut()
         .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?
         .decode(model)? as usize;
-    let eb = len_extra_bits(c);
+    let eb = if v3 { len_extra_bits(c) } else { len_extra_bits_v1(c) };
     let extra = if eb > 0 { bits.get(eb)? } else { 0 };
-    len_decode(c, extra)
+    len_decode_v(c, extra, v3)
 }
 
 fn take_stream<'a>(p: &mut &'a [u8]) -> Result<&'a [u8]> {
@@ -2694,6 +2782,39 @@ mod tests {
     }
 
     #[test]
+    fn v3_direct_codes_cover_the_common_hump() {
+        // The point of the v3 ladder: the lengths both corpora centre on (text
+        // mean ~35, repetitive mean ~50) cost zero extra bits.
+        for len in 3..=66u32 {
+            let c = len_code(len);
+            assert_eq!(len_extra_bits(c), 0, "len {len} should be direct in v3");
+            assert_eq!(len_decode(c, 0).unwrap(), len);
+        }
+        // The tail still tiles 67..=273 exactly.
+        let mut covered = 67u32;
+        for c in LEN_DIRECT..LEN_ALPHABET {
+            let eb = len_extra_bits(c);
+            assert!(eb > 0, "slot code {c} must carry extra bits");
+            assert_eq!(len_base(c), covered, "gap before slot code {c}");
+            covered += 1u32 << eb;
+        }
+        assert!(covered >= 274, "slots must reach past 273, stopped at {covered}");
+    }
+
+    #[test]
+    fn v1_ladder_still_decodes_its_documented_shape() {
+        // Spot-check the frozen v1/v2 mapping that old chunks decode with.
+        assert_eq!(len_decode_v(0, 0, false).unwrap(), 3);
+        assert_eq!(len_decode_v(15, 0, false).unwrap(), 18);
+        assert_eq!(len_decode_v(16, 0, false).unwrap(), 19);
+        assert_eq!(len_decode_v(17, 1, false).unwrap(), 21);
+        assert_eq!(len_decode_v(21, 0, false).unwrap(), 50);
+        assert_eq!(len_decode_v(23, 127, false).unwrap(), 273);
+        assert!(len_decode_v(24, 0, false).is_err(), "code 24 is outside the v1 alphabet");
+        assert!(len_decode_v(23, 128, false).is_err(), "extra bits must fit the slot");
+    }
+
+    #[test]
     fn offset_code_round_trips() {
         for off in 1..=5000u32 {
             let (c, low, extra) = off_encode(off);
@@ -2862,7 +2983,7 @@ mod tests {
         let p = GenericTextBinaryPipeline::new(0);
         let r = p.compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len()).unwrap();
         let mut bad = r.payload.clone();
-        bad[1] = 3;
+        bad[1] = CHUNK_VERSION + 1;
         assert!(p.decompress_chunk(&bad, &Dictionary::default()).is_err());
     }
 
