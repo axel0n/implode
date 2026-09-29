@@ -23,9 +23,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 5. **Order-2 literal contexts for Neutron** `[R +2-4%]` — 6–8 context bits
     (prev 2 bytes + flag). Table cost amortized at Neutron effort. Status: `MACHINERY KEPT, DEFAULT REVERTED` (2026-09-29: 6-bit default +5.6% text; exact plumbing kept).
 6. **Context mixing (PAQ-lite) for literals** `[R +3-7% on text]` — mix 2–3 weak
-   contexts with learned weights instead of picking one. Status: `TODO`.
+   contexts with learned weights instead of picking one. Status: `WONT` (2026-09-29: E5-lite backoff trial net-negative, see log; full per-symbol mixing needs per-position tables on both hot paths for the same family of gain).
 7. **RLE-aware literal precode** `[R +1-3% on runs]` — detect runs, code (byte, count)
-   instead of N literal symbols. Status: `TODO`.
+   instead of N literal symbols. Status: `WONT` (2026-09-29: measured runs 16.5% text / 0.14% rep, but runs >= min_match=4 already parse as matches and idea 33 prices exactly those shorts vs literals — RLE token would duplicate that path for a strict subset).
 8. **Offset context by match length** `[R +1-2%]` — long matches skew far; short
    matches skew near. Second-order row split. Status: `TODO` (2026-09-29: tried v3 14-row split, REVERTED all-worse — see log).
 9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
@@ -34,7 +34,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     where table cost amortizes. Status: `WONT` (2026-09-29: precision is wire state, not a knob — 13-bit trial broke the v1 golden file; dual-decoders cost more than +0.5% is worth).
 11. **Compress the model tables** `[R +0.2-0.5% on small files]` — default-table
     fallback: if a table is within epsilon of uniform/fixed, send 1 flag bit instead
-    of the table. Status: `TODO`.
+    of the table. Status: `WONT` (2026-09-29: wire is already sparse pair-lists; an empty table costs 3 bytes, so the flag-bit scheme saves single bytes per table against a version bump).
 12. **Adaptive (single-pass) entropy coding** `[S 1.5x compress]` — forward-adaptive
     rANS with periodic resync instead of two-pass estimate. Trades ~1% ratio for no
     estimate parse. Status: `TODO`.

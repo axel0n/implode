@@ -4,6 +4,24 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: E5-lite literal backoff prior — REVERTED (net-negative)
+
+**Built**: `from_histogram_with_prior` (+2 unit tests), `global_lit_prior` shared
+by encoder/decoder (identical derivation from transmitted counts + dict), every
+literal context blends `BACKOFF_WEIGHT=32` global counts, empty-ctx special case
+deleted (prior-only blend subsumes it), chunk v3 with gate, future-version test
+made `CHUNK_VERSION`-relative. 128 green.
+
+**Measured** (level 0, same run): balanced rep −482, balanced text −16, neutron
+text −900 — but neutron repetitive **+4,908 (+6.1%)**. Mechanism: backoff lowers
+literal prices, the optimal DP takes more literals / fewer matches, and on sharp
+rep-heavy distributions the dilution is a real cost, not just a pricing mirage
+(final models confirm it). Net +3.5 KB → revert. Baseline reproduces exactly.
+Full per-symbol mixing (idea 6) would chase the same family of gain with
+per-position tables on both hot paths: WONT.
+
+---
+
 ## 2026-09-29: idea 10 rANS precision 12 -> 13 bit — REVERTED (wire break)
 
 **Built**: `SCALE_BITS=13`, `STATE_LO=1<<24`, u64 encoder intermediates (exact
