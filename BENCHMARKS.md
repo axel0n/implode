@@ -4,6 +4,53 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: Benchmark run — text ratio BEAT holds, no code change
+
+**Command**: `cargo run --release -p implode-cli -- bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`
+
+**Change**: No code change since last run (v3 length codes, commit 9f868ee). Baseline reproduction.
+
+**Results** (engine rows only):
+
+| Corpus | Tool | Bytes | Ratio | Compress (ms) |
+|--------|------|-------|-------|---------------|
+| incompressible | implode/fast | 200,121 | 1.0006 | 43.41 |
+| incompressible | implode/balanced | 200,123 | 1.0006 | 48.21 |
+| incompressible | implode/neutron | 200,125 | 1.0006 | 104.30 |
+| repetitive | implode/fast | 50,110 | 0.0177 | 46.61 |
+| repetitive | implode/balanced | 72,347 | 0.0255 | 66.29 |
+| repetitive | implode/neutron | 51,077 | 0.0180 | 4,780 |
+| text | implode/fast | 257,186 | 0.1428 | 64.98 |
+| text | implode/balanced | 222,645 | **0.1237** | 88.86 |
+| text | implode/neutron | 206,856 | 0.1149 | 3,160 |
+
+**Competitors** (unchanged from baseline):
+
+| Corpus | Tool | Bytes | Ratio | Compress (ms) |
+|--------|------|-------|-------|---------------|
+| text | zstd/3 | 223,817 | 0.1243 | 14.67 |
+| text | zstd/9 | 193,530 | 0.1075 | 30.54 |
+| text | zstd/19 | 176,855 | 0.0982 | 962.31 |
+| text | xz/-6 | 171,632 | 0.0953 | 564.60 |
+| text | xz/-9e | 170,940 | 0.0949 | 706.51 |
+| repetitive | zstd/3 | 37,397 | 0.0132 | 15.88 |
+| repetitive | zstd/19 | 26,700 | 0.0094 | 2,110 |
+| repetitive | xz/-6 | 21,988 | 0.0077 | 930.98 |
+
+**Milestones**:
+- **Text ratio BEAT zstd/3**: 0.1237 vs 0.1243 (-0.5%). Target ≤ 0.124 met.
+- Repetitive ratio still 34% worse than zstd/3 (0.0177 vs 0.0132). Target ≤ 0.013 not met.
+- Speed still 6.1x slower than zstd/3 on text (88.86 vs 14.67 ms). Target within 2x not met.
+
+**Gap analysis**:
+- Repetitive: need offset-shifted keys (M1) + content-keyed BST match finder
+- Speed: need allocation reduction in parse loop + Huffman literals + larger rANS tables
+- The parse stage is 74% of compress time; rANS is only 5% — SIMD rANS won't help much
+
+See `results.md` for full competitive analysis and top-5 recommendations.
+
+---
+
 ## 2026-09-29: Benchmark run — v3 length codes, text ratio BEAT holds
 
 **Command**: `cargo run --release -p implode-cli -- bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`

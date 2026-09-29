@@ -9,28 +9,28 @@
 
 | Corpus | Tool | Bytes | Ratio | Compress (ms) | vs zstd/3 |
 |--------|------|-------|-------|---------------|-----------|
-| **incompressible** | implode/fast | 200,121 | 1.0006 | 43.26 | 4.0x slower |
-| | implode/balanced | 200,123 | 1.0006 | 46.96 | 4.3x slower |
-| | implode/neutron | 200,125 | 1.0006 | 102.71 | 9.5x slower |
-| | zstd/1 | 200,016 | 1.0001 | 10.33 | — |
-| | zstd/3 | 200,016 | 1.0001 | 10.83 | — |
-| | xz/-6 | 200,080 | 1.0004 | 64.90 | — |
-| **repetitive** | implode/fast | 50,110 | 0.0177 | 52.33 | 5.1x slower |
-| | implode/balanced | 72,347 | 0.0255 | 59.98 | 5.8x slower |
-| | implode/neutron | 51,077 | 0.0180 | 4,400 | 427x slower |
-| | zstd/1 | 41,007 | 0.0144 | 10.69 | — |
-| | zstd/3 | 37,397 | 0.0132 | 10.30 | — |
-| | zstd/19 | 26,700 | 0.0094 | 1,920 | — |
-| | xz/-6 | 21,988 | 0.0077 | 805.60 | — |
-| **text** | implode/fast | 257,186 | 0.1428 | 79.32 | 6.5x slower |
-| | implode/balanced | 222,645 | **0.1237** | 100.31 | 8.2x slower |
-| | implode/neutron | 206,856 | 0.1149 | 2,670 | 217x slower |
-| | zstd/1 | 266,623 | 0.1481 | 12.03 | — |
-| | zstd/3 | 223,817 | 0.1243 | 12.29 | — |
-| | zstd/9 | 193,530 | 0.1075 | 26.21 | — |
-| | zstd/19 | 176,855 | 0.0982 | 378.43 | — |
-| | xz/-6 | 171,632 | 0.0953 | 349.91 | — |
-| | xz/-9e | 170,940 | 0.0949 | 453.85 | — |
+| **incompressible** | implode/fast | 200,121 | 1.0006 | 43.41 | 4.0x slower |
+| | implode/balanced | 200,123 | 1.0006 | 48.21 | 4.4x slower |
+| | implode/neutron | 200,125 | 1.0006 | 104.30 | 9.7x slower |
+| | zstd/1 | 200,016 | 1.0001 | 10.79 | — |
+| | zstd/3 | 200,016 | 1.0001 | 14.14 | — |
+| | xz/-6 | 200,080 | 1.0004 | 67.77 | — |
+| **repetitive** | implode/fast | 50,110 | 0.0177 | 46.61 | 3.3x slower |
+| | implode/balanced | 72,347 | 0.0255 | 66.29 | 4.7x slower |
+| | implode/neutron | 51,077 | 0.0180 | 4,780 | 361x slower |
+| | zstd/1 | 41,007 | 0.0144 | 14.25 | — |
+| | zstd/3 | 37,397 | 0.0132 | 15.88 | — |
+| | zstd/19 | 26,700 | 0.0094 | 2,110 | — |
+| | xz/-6 | 21,988 | 0.0077 | 930.98 | — |
+| **text** | implode/fast | 257,186 | 0.1428 | 64.98 | 4.6x slower |
+| | implode/balanced | 222,645 | **0.1237** | 88.86 | 6.1x slower |
+| | implode/neutron | 206,856 | 0.1149 | 3,160 | 216x slower |
+| | zstd/1 | 266,623 | 0.1481 | 14.14 | — |
+| | zstd/3 | 223,817 | 0.1243 | 14.67 | — |
+| | zstd/9 | 193,530 | 0.1075 | 30.54 | — |
+| | zstd/19 | 176,855 | 0.0982 | 962.31 | — |
+| | xz/-6 | 171,632 | 0.0953 | 564.60 | — |
+| | xz/-9e | 170,940 | 0.0949 | 706.51 | — |
 
 ---
 
@@ -56,11 +56,11 @@
 
 **Key insight**: The variable prefix "line N: " is 8 bytes. If we hash at `pos+8` instead of `pos`, we skip the prefix and find the common suffix directly. This is the offset-shifted keys idea (M1), which was reverted because the gain rule was bit-blind — but the mechanism is sound.
 
-### Speed: 8.2x SLOWER than zstd/3 (text)
+### Speed: 6.1x SLOWER than zstd/3 (text)
 
 | Metric | implode/balanced | zstd/3 | Delta |
 |--------|-----------------|--------|-------|
-| Text compress | 100.31 ms | 12.29 ms | **8.2x slower** |
+| Text compress | 88.86 ms | 14.67 ms | **6.1x slower** |
 
 **Status**: Far from the 2x target. The parse stage is the bottleneck, not the entropy coder.
 
@@ -270,7 +270,7 @@ This is called 4 times per position (once per repeat offset). For repetitive dat
 |--------|---------|-----|--------|
 | Text ratio ≤ 0.124 | 0.1237 | **BEAT** | Done |
 | Repetitive ratio ≤ 0.013 | 0.0177 | +34% | Open |
-| Speed within 2x of zstd/3 | 8.2x slower | 6.2x | Open |
+| Speed within 2x of zstd/3 | 6.1x slower | 4.1x | Open |
 
 **Biggest wins available**:
 1. Offset-shifted keys (M1) — 20-40% ratio on repetitive
