@@ -4,6 +4,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: S5 true PGO (+15–25% text, ratios identical)
+
+**Recipe** (RUSTFLAGS-driven; `Cargo.toml` untouched so default builds stay reproducible):
+
+```powershell
+$env:CARGO_INCREMENTAL = "0"
+$env:RUSTFLAGS = "-Cprofile-generate=C:/tmp/pgo/raw"
+cargo build --release --workspace
+# train: every corpus × every mode + decode (the real workload)
+# merge (skip corrupt runs individually — one bad file kills a bulk merge):
+llvm-profdata merge -o merged.profdata <good-files>
+$env:RUSTFLAGS = "-Cprofile-use=C:/path/merged.profdata -Cllvm-args=-pgo-warn-missing-function"
+cargo build --release --workspace
+```
+
+**Measured** (normalized vs zstd/3 in the same run to cancel machine load): fast/text
+4.6→3.4x, balanced/text 6.2→4.8x; repetitive roughly flat. Ratios byte-identical
+(PGO never changes semantics). 289 missing-function warnings = partial coverage
+(error paths untrained), harmless. Training needed `llvm-tools-preview` component;
+1 of 10 training profiles was corrupt (excluded per-file).
+
+---
+
 ## 2026-09-28: E1+E2 interleaved rANS — measured, then reverted
 
 **Built**: 4-way round-robin lane striping per rANS stream (`encode_interleaved`,

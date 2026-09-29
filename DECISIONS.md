@@ -65,6 +65,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Nice-length chain exit, `best_match` path only (P8) | Cutoff invisible to optimal DP (which requests N>1 candidates); 32/64/128 by mode |
 | IMPLODE_PROFILE env diagnostic | Per-chunk hist/parse/encode timing on stderr; zero overhead when unset |
 | E1+E2 REVERTED (2026-09-28) | Lane-blob striping −10% decode A/B/A/B; flag-batch experiment ≈ 0. Estimator kept exact+serial (P8-cut/windowed estimates skewed models). Shared-stream interleave untried |
+| S5 true PGO (2026-09-29) | RUSTFLAGS-only (no Cargo.toml change); +15–25% text, ratios identical; recipe in BENCHMARKS.md; needs llvm-tools component |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
 | M1 offset-shifted keys REVERTED (2026-09-28) | Bit-blind gain (byte cover vs bit cost) diverted cheap reps to far NEW matches; rep-feedback amplified noise ±2%. May return as DP edges (#23) with exact pricing |
 
