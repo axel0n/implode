@@ -4,6 +4,20 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: idea 8 offset ctx by length — REVERTED (all-worse)
+
+**Built**: v3 14-row offset tables (`off_ctx2` = order-1 band x length class,
+boundary at `LEN_DIRECT_MAX`), hist/encode/decode/version-gate/`off_ctx2` unit
+test, future-version test made `CHUNK_VERSION`-relative. 127 green.
+
+**Measured** (level 0, same run): neutron repetitive 80,390 -> 87,863 (**+9.3%**),
+text +0.15-0.26% in all modes (fast +439, balanced +340, neutron +547 B).
+Seven extra 224-symbol tables cost far more than the split saves — same disease
+as E4's 6-bit default (table cost >> context gain). Reverted to v2; baseline
+reproduces byte-exactly (96,699 / 80,390 / 222,687 / 206,875).
+
+---
+
 ## 2026-09-29: E8 length split by match kind (rep vs new) — DONE
 
 **Built**: `Hist` carries `len_new` + `len_rep`; `Models` two adaptive tables, two

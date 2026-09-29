@@ -1,4 +1,4 @@
-# 70 Ideas to Make Implode's Models Way Better
+﻿# 70 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -27,7 +27,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 7. **RLE-aware literal precode** `[R +1-3% on runs]` — detect runs, code (byte, count)
    instead of N literal symbols. Status: `TODO`.
 8. **Offset context by match length** `[R +1-2%]` — long matches skew far; short
-   matches skew near. Second-order row split. Status: `TODO`.
+   matches skew near. Second-order row split. Status: `TODO` (2026-09-29: tried v3 14-row split, REVERTED all-worse — see log).
 9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
    lengths have different distributions; split the model. Status: `DONE` (2026-09-29: adaptive split, chunk v2, v1 golden; neutron rep -5.7%, text -0.5% all modes).
 10. **16-bit rANS precision option** `[R +0.5-1%]` — `SCALE_BITS=16` for large chunks
@@ -226,4 +226,6 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-28 | #25 optimal parsing for Balanced (level ≥ 4) | DONE. Text 224,262→207,176 B (+7.6%, beats Neutron-0, approaches zstd/9) for 107 ms→2.5 s. Periodic REGRESSES 95,427→102,744 (−7.6%): DP rep-approximation + probe set lose to lazy there; use level ≤3 for periodic. Same turn also REMOVED `BtMatchFinder` (see BENCHMARKS post-mortem). |
 | 2026-09-29 | M2 multi-length keys (4B head-only table) | REVERTED via stash-drop (zero diff). Mechanism proven by unit test, but end-to-end +16B text / +59–149B repetitive: short takes (len 4–7) lose vs well-modeled literals, and longest-wins can't see that. Lesson → new idea 33 (price shorts vs literals in greedy choice). |
 | 2026-09-29 | P7 2-ahead lazy (lazier) | DONE. Stepped lookahead honoring lazy_ahead (moved 2-ahead to level ≥ 3; ≥4 is optimal anyway). Level-0 byte-identical (strong check). Level 3: text −1.3% beating zstd/3, repetitive +0.5%. |
+| 2026-09-29 | Idea 8 offset ctx by length (v3 14-row split) | REVERTED. Fully built (hist/encode/decode/gate/tests, 127 green incl. new off_ctx2 test) but all-worse: neutron rep +9.3% (80390->87863), text +0.15-0.26% all modes. 7 extra 224-symbol tables cost more than the split saves. Reverted to v2; baseline reproduces exactly. |
 | 2026-09-29 | E4 order-2 contexts | MACHINERY KEPT, DEFAULT REVERTED. 6-bit default +5.6% text (48 extra tables ≈ 244 B each). Exact buf-derived b1/b2 plumbing kept: fixed clamp divergence (−690/−67/−416 B). Re-enable behind E10. |
+
