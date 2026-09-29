@@ -949,7 +949,8 @@ mod tests {
     }
 
     #[test]
-    fn candidates_are_sorted_and_deduped() {        // Repeated 8-byte blocks give a long hash chain of *distinct* offsets, which is
+    fn candidates_are_sorted_and_deduped() {
+        // Repeated 8-byte blocks give a long hash chain of *distinct* offsets, which is
         // what makes the ordering observable. Two things had to be got right here:
         //
         // * `cfg_fast` at level 0 has `depth == 1` and `chain3 == false`, so it would

@@ -23,6 +23,21 @@ blobs/dispatch) — cheaper framing, same uncertain ILP question; profile decode
 
 ---
 
+## 2026-09-28: M1 offset-shifted keys — built, measured, reverted
+
+**Built**: `ShiftedMatch` API on both finders + trait, greedy integration (fires below
+nice_len, diverts from NEW matches only, net-cover gain rule), 2 unit tests. 126 green.
+
+**Measured**: fast/rep −0.2%, balanced/rep +1.5%, fast/text +0.0%, balanced/text +2.2%,
+then gate variants flipping signs across modes (±2% chaos). Diagnosis: the gain rule
+is bit-blind (byte cover, not bit cost — diverted cheap reps to far NEW matches) and
+every take perturbs downstream rep state, amplifying through feedback. No systematic
+gain; prompt rule → revert. Attribution correction: fast/rep −5.8% persists without M1
+(verified post-revert: 75,734) — it belongs to S1 windows+history discovery, not M1.
+M1 may return as DP edges under #23, where pricing is exact instead of heuristic.
+
+---
+
 ## 2026-09-28: S1 windowed parallel greedy parse (2x on text)
 
 **Change**: `parse_greedy` splits single-chunk inputs ≥ 512 KiB into ≤ 8 windows

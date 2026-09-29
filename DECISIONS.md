@@ -66,6 +66,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | IMPLODE_PROFILE env diagnostic | Per-chunk hist/parse/encode timing on stderr; zero overhead when unset |
 | E1+E2 REVERTED (2026-09-28) | Lane-blob striping −10% decode A/B/A/B; flag-batch experiment ≈ 0. Estimator kept exact+serial (P8-cut/windowed estimates skewed models). Shared-stream interleave untried |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
+| M1 offset-shifted keys REVERTED (2026-09-28) | Bit-blind gain (byte cover vs bit cost) diverted cheap reps to far NEW matches; rep-feedback amplified noise ±2%. May return as DP edges (#23) with exact pricing |
 
 ---
 
