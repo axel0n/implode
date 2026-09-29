@@ -17,6 +17,17 @@ right everywhere, zero risk (124 green). The M2 lesson is now enforced in-code.
 
 ---
 
+## 2026-09-29: P7 2-ahead lazy (level 3 text −1.3%, beats zstd/3)
+
+**Change**: the lazy block now loops `1..=lazy_ahead` (was hardcoded 1-ahead), and
+`lazy_ahead` goes to 2 at level ≥ 3 (was ≥ 6, where optimal DP made it dead code).
+Level-0 output byte-identical (strong check: 96,689 / 224,738 reproduce exactly).
+
+**Measured**: balanced L3 text 224,738→**221,870 (−1.3%)**, beating zstd/3 (223,817)
+outright at 84 ms; repetitive +0.5% (known lazy-on-periodic softness, mild here).
+
+---
+
 ## 2026-09-29: M2 multi-length keys — proven mechanism, negative end-to-end, reverted
 
 **Built**: head-only 4B short table in `MatchFinder` (no second chain: +128 KiB not

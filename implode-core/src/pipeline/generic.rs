@@ -1168,43 +1168,60 @@ fn parse_greedy_range(
             }
         }
 
-        // Lazy: if a one byte lookahead finds a clearly better match, emit a literal and
+        // Lazy: if a lookahead finds a clearly better match, emit a literal and
         // let the next iteration take it. This is the classic deflate/zstd lazy step and
-        // is worth a few percent of ratio for almost no time.
+        // is worth a few percent of ratio for almost no time. P7 (lazier): look ahead
+        // up to `lazy_ahead` positions (2 at level >= 3); the first step is the classic
+        // check, deeper steps catch monsters the 1-ahead horizon cannot see.
         //
         // No extra `advance` is needed: `pos` was inserted at the top of this iteration,
-        // which is all `best_match(pos + 1)` requires.
+        // which is all `best_match(pos + 1)` requires. Deeper steps additionally miss
+        // candidates starting exactly at the skipped positions — but those positions
+        // are covered by whatever we emit here, so it only ever costs a divert
+        // decision, never a missed byte. Rep state is deliberately not advanced
+        // (same approximation as the 1-ahead check always used).
         if lazy {
             if let Some((len, _)) = choice {
                 if len < 4 * min_match as u32 && pos + 1 + min_match <= end {
-                    let ahead = pos + 1;
-                    let rl = rep_lengths(buf, ahead, end, &reps, min_match);
-                    let mut ahead_best = rl
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, l)| **l > 0)
-                        .map(|(i, l)| (*l, Kind::Rep(i)))
-                        .max_by_key(|(l, _)| *l);
-                    if let Some(m) = ldm.as_ref().and_then(|l| l.find(ahead)) {
-                        if ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl) {
-                            ahead_best = Some((m.len, Kind::Ldm(m.offset)));
+                    let gain = params.mz.lazy_min_gain.max(1);
+                    let mut divert = false;
+                    for step in 1..=params.mz.lazy_ahead.max(1) {
+                        let ahead = pos + step as usize;
+                        if ahead + min_match > end {
+                            break;
+                        }
+                        let rl = rep_lengths(buf, ahead, end, &reps, min_match);
+                        let mut ahead_best = rl
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, l)| **l > 0)
+                            .map(|(i, l)| (*l, Kind::Rep(i)))
+                            .max_by_key(|(l, _)| *l);
+                        if let Some(m) = ldm.as_ref().and_then(|l| l.find(ahead)) {
+                            if ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl) {
+                                ahead_best = Some((m.len, Kind::Ldm(m.offset)));
+                            }
+                        }
+                        if let Some(m) = mf.best_match(ahead) {
+                            if m.len as usize >= min_match
+                                && ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl)
+                            {
+                                ahead_best = Some((m.len, Kind::New(m.offset)));
+                            }
+                        }
+                        if let Some((alen, _)) = ahead_best {
+                            if alen >= len + gain {
+                                divert = true;
+                                break;
+                            }
                         }
                     }
-                    if let Some(m) = mf.best_match(ahead) {
-                        if m.len as usize >= min_match
-                            && ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl)
-                        {
-                            ahead_best = Some((m.len, Kind::New(m.offset)));
-                        }
-                    }
-                    if let Some((alen, _)) = ahead_best {
-                        if alen >= len + params.mz.lazy_min_gain.max(1) {
-                            seqs.push(Seq::Lit(buf[pos]));
-                            prev_was_lit = true;
-                            prev_byte = buf[pos];
-                            pos += 1;
-                            continue;
-                        }
+                    if divert {
+                        seqs.push(Seq::Lit(buf[pos]));
+                        prev_was_lit = true;
+                        prev_byte = buf[pos];
+                        pos += 1;
+                        continue;
                     }
                 }
             }

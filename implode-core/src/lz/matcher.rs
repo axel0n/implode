@@ -136,7 +136,7 @@ impl Config {
                 window: 8 << 20,      // 8 MiB
                 hash_bits: 17,
                 hash_count: 2,
-                lazy_ahead: 1 + (level >= 6) as u32,
+                lazy_ahead: 1 + (level >= 3) as u32,
                 lazy_min_gain: 1 + (level >= 3) as u32,
                 opt_candidates: 4,
                 chain3: level >= 3,

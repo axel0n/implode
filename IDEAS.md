@@ -86,7 +86,8 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 28. **Adaptive probe set** `[R +0.5%, S]` — scale `probe_lengths` with remaining length
     and level instead of fixed set. Status: `TODO`.
 29. **2-ahead lazy (lazier)** `[R +1-2% on text]` — look two positions ahead; classic
-    zstd lazier. Status: `TODO`.
+    zstd lazier. Status: `DONE` (2026-09-29: level 3 text −1.3%, beats zstd/3 outright;
+    level-0 output byte-identical by construction).
 30. **Nice-length early exit per level** `[S]` — skip DP/chain walk once a match exceeds
     the level's nice length. Status: `TODO`.
 31. **Block splitting by segment (Brotli-style)** `[R +3-8%]` — choose mode/params per
@@ -224,3 +225,4 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-28 | E1+E2 interleaved rANS | REVERTED per prompt rule (no help → revert). Lane-blob striping measured −10% decode A/B/A/B (dispatch overhead > ILP gain; flag-batch experiment ≈ 0). Estimator kept exact+serial (nice MAX, threads 1): windowed/P8-cut estimates skewed models (+5% neutron). Untried alternative: shared-renorm-stream interleave (zstd-style). |
 | 2026-09-28 | #25 optimal parsing for Balanced (level ≥ 4) | DONE. Text 224,262→207,176 B (+7.6%, beats Neutron-0, approaches zstd/9) for 107 ms→2.5 s. Periodic REGRESSES 95,427→102,744 (−7.6%): DP rep-approximation + probe set lose to lazy there; use level ≤3 for periodic. Same turn also REMOVED `BtMatchFinder` (see BENCHMARKS post-mortem). |
 | 2026-09-29 | M2 multi-length keys (4B head-only table) | REVERTED via stash-drop (zero diff). Mechanism proven by unit test, but end-to-end +16B text / +59–149B repetitive: short takes (len 4–7) lose vs well-modeled literals, and longest-wins can't see that. Lesson → new idea 33 (price shorts vs literals in greedy choice). |
+| 2026-09-29 | P7 2-ahead lazy (lazier) | DONE. Stepped lookahead honoring lazy_ahead (moved 2-ahead to level ≥ 3; ≥4 is optimal anyway). Level-0 byte-identical (strong check). Level 3: text −1.3% beating zstd/3, repetitive +0.5%. |
