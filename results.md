@@ -131,6 +131,37 @@ This is called 4 times per position (once per repeat offset). For repetitive dat
 
 **Expected gain**: 1-2% parse speedup on data with many short-distance matches.
 
+### 6. `copy_match()` is byte-at-a-time (generic.rs:2640-2663)
+
+**The problem**: The `copy_match` function copies match bytes one at a time:
+```rust
+for i in 0..len as usize {
+    let b = out[s + i];
+    out.push(b);
+}
+```
+
+For long matches (100+ bytes), this is a significant bottleneck. zstd uses SIMD for match copying.
+
+**The fix**: For non-overlapping matches (`len < off`), use `ptr::copy_nonoverlapping` to copy the whole match at once. For overlapping matches, use `ptr::copy` (which handles overlap correctly). This is a pure optimization with no semantic change.
+
+**Expected gain**: 2-5x match copying speedup, 10-20% decode speedup.
+
+**Risk**: Low. Pure optimization, no semantic change. The overlapping case is already handled correctly by the stride loop.
+
+### 7. Decode loop is inherently serial (generic.rs:2470-2580)
+
+**The problem**: The decode loop processes one flag at a time, with each flag depending on the previous one (context bytes, rep state). This is inherent to the format and can't be parallelized.
+
+**The fix**: The only way to speed up decode is to make each symbol decode faster:
+- SIMD rANS decode (not possible on stable Rust)
+- Huffman literals (faster than rANS for literals)
+- Larger rANS tables (fewer renorm steps)
+
+**Expected gain**: 1.5-2x decode speedup with Huffman literals + larger tables.
+
+**Risk**: Medium. Requires a new entropy coder and a chunk-version gate.
+
 ---
 
 ## Competitive Analysis: What zstd/xz Use That We Don't
