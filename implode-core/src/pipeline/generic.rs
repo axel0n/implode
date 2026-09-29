@@ -880,6 +880,12 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         mz: MatchConfig {
             depth: params.mz.depth.min(if params.two_pass { 6 } else { 2 }),
             chain3: false,
+            // No nice-length cutoff in the estimator: it must see the longest
+            // matches to build faithful length/offset models. The cutoff lives
+            // on the best_match path (real greedy parses), where a truncated
+            // walk is a speed/ratio trade. In the estimator it measurably
+            // worsens optimal parses (+KBs on neutron).
+            nice_len: u32::MAX,
             ..params.mz
         },
         ldm: LdmConfig::OFF,
@@ -887,7 +893,11 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         lit_ctx_bits: params.lit_ctx_bits,
         two_pass: params.two_pass,
         level: params.level,
-        threads: params.threads,
+        // Serial estimate, always: window boundaries truncate long matches, which
+        // skews the length model short and measurably worsens optimal parses
+        // (+5% neutron/repetitive). The estimate is one linear pass; parallelizing
+        // it trades model quality for time on the wrong side of that trade.
+        threads: 1,
     };
     let seqs = parse_greedy(buf, start, &cheap, false);
     let mut h = Hist::new(1usize << params.lit_ctx_bits);
@@ -2561,6 +2571,17 @@ mod tests {
             r_dict.payload.len(),
             r_plain.payload.len()
         );
+    }
+
+    #[test]
+    fn future_chunk_version_fails_loudly() {
+        // A version from the future must fail loudly, never silently decode.
+        let data = sample_text();
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p.compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len()).unwrap();
+        let mut bad = r.payload.clone();
+        bad[1] = 3;
+        assert!(p.decompress_chunk(&bad, &Dictionary::default()).is_err());
     }
 
     #[test]

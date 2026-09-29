@@ -4,6 +4,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-28: E1+E2 interleaved rANS — measured, then reverted
+
+**Built**: 4-way round-robin lane striping per rANS stream (`encode_interleaved`,
+`LaneDecoder`), single-lane fallback under 16 symbols, chunk version 1→2 with dual-path
+decode, v1 unit compat + corruption tests, back-compat chunk test. 127 green mid-way.
+
+**Measured** (A/B/A/B decompress, 1.8 MB text): single-lane 199–203 MB/s vs lanes
+179–182 MB/s — **lanes lose ~10% consistently**. Per-symbol dispatch (mask + remaining
+check + Vec indexing) costs more than overlapped div/mod saves; a batched flag-loop
+experiment (`decode4`) moved nothing, so the bottleneck isn't inter-decode ILP.
+
+**Reverted** per the prompt's own rule. Also fixed while here: estimator stays exact
+and serial (no nice cutoff — it skewed models +KBs on neutron; no windows — +5%
+neutron/repetitive). Round-trip suite is back to 124 green with decode at baseline.
+Untried alternative on record: shared-renorm-stream interleave (zstd-style, no lane
+blobs/dispatch) — cheaper framing, same uncertain ILP question; profile decode first.
+
+---
+
 ## 2026-09-28: S1 windowed parallel greedy parse (2x on text)
 
 **Change**: `parse_greedy` splits single-chunk inputs ≥ 512 KiB into ≤ 8 windows

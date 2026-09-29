@@ -64,6 +64,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | 32B compare stride (M6) | 4 ORed u64 loads per branch; exact via 8B fallthrough; ratio-neutral by construction |
 | Nice-length chain exit, `best_match` path only (P8) | Cutoff invisible to optimal DP (which requests N>1 candidates); 32/64/128 by mode |
 | IMPLODE_PROFILE env diagnostic | Per-chunk hist/parse/encode timing on stderr; zero overhead when unset |
+| E1+E2 REVERTED (2026-09-28) | Lane-blob striping −10% decode A/B/A/B; flag-batch experiment ≈ 0. Estimator kept exact+serial (P8-cut/windowed estimates skewed models). Shared-stream interleave untried |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
 
 ---
