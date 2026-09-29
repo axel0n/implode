@@ -899,7 +899,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         // it trades model quality for time on the wrong side of that trade.
         threads: 1,
     };
-    let seqs = parse_greedy(buf, start, &cheap, false);
+    let seqs = parse_greedy(buf, start, &cheap, false, None);
     let mut h = Hist::new(1usize << params.lit_ctx_bits);
     let mut prev_was_lit = false;
     let mut prev_byte = 0u8;
@@ -944,6 +944,47 @@ fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> 
 /// as with chunk boundaries.
 const PARALLEL_HISTORY: usize = 64 << 10;
 
+/// Lengths below this are priced against literals before accepting (idea 33).
+/// Longer matches always win outright; pricing every candidate would slow the
+/// fast path for no reason — only the short end is ever close.
+const SHORT_PRICE_LEN: u32 = 8;
+
+/// Would a `New(len, off)` match beat emitting `len` literals, in bits?
+///
+/// Uses the real price tables the encoder will code with (same models, same
+/// order-1 contexts, mirrored from the encode pass). The caller must mirror the
+/// encode context updates exactly; see the price-state tracking in
+/// `parse_greedy_range`.
+fn new_match_beats_literals(
+    models: &Models,
+    bits: u32,
+    buf: &[u8],
+    pos: usize,
+    len: u32,
+    off: u32,
+    prev_was_lit: bool,
+    prev_byte: u8,
+    prev_off: u32,
+) -> bool {
+    // Literal-run cost with evolving context, exactly as pass 1 would code it.
+    let mut lcost = 0.0;
+    let mut pb = prev_byte;
+    let mut pwl = prev_was_lit;
+    for k in 0..len as usize {
+        let b = buf[pos + k];
+        lcost += models.price_lit(lit_ctx(bits, pwl, pb), b);
+        pb = b;
+        pwl = true;
+    }
+    // Match cost: flag + length + order-1 offset symbol + raw offset bits.
+    let (ocode, _, _) = off_encode(off);
+    let mcost = models.price_flag[flags::MATCH_NEW as usize]
+        + models.price_len(len)
+        + models.off[off_ctx(prev_off)].price_bits(ocode)
+        + (OFF_LOW_BITS + off_extra_bits(ocode)) as f64;
+    mcost < lcost
+}
+
 /// Greedy or lazy parsing, with repeat-offset resolution.
 ///
 /// `start` is where the real input begins inside `buf`; everything before it is the
@@ -953,14 +994,20 @@ const PARALLEL_HISTORY: usize = 64 << 10;
 /// independently parsed windows (see [`parse_greedy_range`]); smaller inputs and
 /// `threads <= 1` take the serial path, which is byte-identical to the windowed
 /// path with one window.
-fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> Vec<Seq> {
+fn parse_greedy(
+    buf: &[u8],
+    start: usize,
+    params: &ParseParams,
+    lazy: bool,
+    prices: Option<&Models>,
+) -> Vec<Seq> {
     let end = buf.len();
     if end <= start {
         return Vec::new();
     }
     let wins = greedy_windows(end - start, params.threads);
     if wins <= 1 {
-        return parse_greedy_range(buf, start, end, start, params, lazy, true);
+        return parse_greedy_range(buf, start, end, start, params, lazy, true, prices);
     }
     // 64 KiB-aligned windows, tiled exactly like chunks: a boundary costs what a
     // chunk boundary costs (fresh tables and rep state, no cross-boundary matches),
@@ -988,7 +1035,7 @@ fn parse_greedy(buf: &[u8], start: usize, params: &ParseParams, lazy: bool) -> V
             // the boundary, but emission stays inside [ws, we), so stitching is
             // still exact. Rep state still resets per window (the decoder does).
             let hist = if i == 0 { ws } else { ws.saturating_sub(PARALLEL_HISTORY).max(start) };
-            parse_greedy_range(buf, ws, we, hist, &wp, lazy, false)
+            parse_greedy_range(buf, ws, we, hist, &wp, lazy, false, prices)
         })
         .collect::<Vec<_>>()
         .concat()
@@ -1030,6 +1077,7 @@ fn parse_greedy_range(
     params: &ParseParams,
     lazy: bool,
     use_ldm: bool,
+    prices: Option<&Models>,
 ) -> Vec<Seq> {
     let mut seqs = Vec::new();
     if end <= start {
@@ -1064,6 +1112,12 @@ fn parse_greedy_range(
     let min_match = params.mz.min_match as usize;
     let mut reps = Reps::new();
     let mut pos = start;
+    // Price-state for idea 33, mirrored exactly from the encode pass (which starts
+    // the same way): literals evolve prev_byte/prev_was_lit, New/Ldm advance prev_off,
+    // reps advance nothing. Only consulted when real price tables are present.
+    let mut prev_was_lit = false;
+    let mut prev_byte = 0u8;
+    let mut prev_off = 1u32;
 
     while pos < end {
         mf.advance(pos);
@@ -1087,7 +1141,29 @@ fn parse_greedy_range(
             }
         }
         if let Some(m) = mf_hit {
-            if choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_)))) {
+            // Idea 33: price short NEW matches against the literals they replace.
+            // Longest-wins takes len-4..7 matches that can cost MORE bits than
+            // well-modeled literals (M2 post-mortem). With real price tables in
+            // hand, skip takes that lose; long matches bypass the comparison.
+            // Rep/LDM kinds are unaffected (no distance to amortize / long by
+            // design), and without tables (estimate pass) everything passes.
+            let priced_out = prices.is_some_and(|models| {
+                m.len < SHORT_PRICE_LEN
+                    && !new_match_beats_literals(
+                        models,
+                        params.lit_ctx_bits,
+                        buf,
+                        pos,
+                        m.len,
+                        m.offset,
+                        prev_was_lit,
+                        prev_byte,
+                        prev_off,
+                    )
+            });
+            if !priced_out
+                && choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_))))
+            {
                 choice = Some((m.len, Kind::New(m.offset)));
             }
         }
@@ -1124,6 +1200,8 @@ fn parse_greedy_range(
                     if let Some((alen, _)) = ahead_best {
                         if alen >= len + params.mz.lazy_min_gain.max(1) {
                             seqs.push(Seq::Lit(buf[pos]));
+                            prev_was_lit = true;
+                            prev_byte = buf[pos];
                             pos += 1;
                             continue;
                         }
@@ -1134,18 +1212,28 @@ fn parse_greedy_range(
 
         let Some((len, kind)) = choice else {
             seqs.push(Seq::Lit(buf[pos]));
+            prev_was_lit = true;
+            prev_byte = buf[pos];
             pos += 1;
             continue;
         };
         let len = (len as usize).min(end - pos) as u32;
         if len < min_match as u32 {
             seqs.push(Seq::Lit(buf[pos]));
+            prev_was_lit = true;
+            prev_byte = buf[pos];
             pos += 1;
             continue;
         }
         match kind {
             Kind::New(off) => {
                 let used = push_new(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
+                // Price-state mirrors the encode pass. Approximation: if push_new
+                // clamped the match away entirely it emitted a literal instead, which
+                // this does not detect — rare (finder-measured lengths almost always
+                // survive), and a slightly stale price only nudges future choices.
+                prev_was_lit = false;
+                prev_off = off;
                 // Everything the token covers is not in the tables yet; `pos` itself was
                 // inserted at the top of the loop.
                 mf.catch_up(pos + 1, pos + used as usize);
@@ -1174,6 +1262,7 @@ fn parse_greedy_range(
                     // once a chunk is big enough to use rep1/2/3 at all.
                     reps.move_to_front(k);
                 }
+                prev_was_lit = false;
             }
             Kind::Ldm(off) => {
                 // Clamp for the same reason as `push_new`: never emit a length the distance
@@ -1181,8 +1270,12 @@ fn parse_greedy_range(
                 let n = real_match_len(buf, pos, end, off as usize, len);
                 if n >= min_match as u32 {
                     seqs.push(Seq::Ldm(n, off));
+                    prev_was_lit = false;
+                    prev_off = off;
                 } else {
                     seqs.push(Seq::Lit(buf[pos]));
+                    prev_was_lit = true;
+                    prev_byte = buf[pos];
                 }
             }
         }
@@ -1715,12 +1808,12 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: &Mo
     match mode {
         // Fast mode is single pass, so the estimator is a *sample*: the parse itself
         // always uses the real configuration.
-        Mode::Fast => parse_greedy(buf, start, params, false),
+        Mode::Fast => parse_greedy(buf, start, params, false, Some(models)),
         // Balanced upgrades from lazy to optimal DP at higher levels: the DP's price
         // tables are already built (two_pass), so levels 4+ spend parse time to
         // approach Neutron ratio at a fraction of Neutron's search budget.
         Mode::Balanced if params.level >= 4 => parse_optimal(buf, start, params, models),
-        Mode::Balanced => parse_greedy(buf, start, params, true),
+        Mode::Balanced => parse_greedy(buf, start, params, true, Some(models)),
         Mode::Neutron => parse_optimal(buf, start, params, models),
     }
 }

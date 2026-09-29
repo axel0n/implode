@@ -96,7 +96,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 33. **Price short matches vs literals in greedy choice** `[R +0.5-1%]` — longest-wins
     takes len-4..7 matches that cost more bits than the literals they replace
     (M2 post-mortem: +16B text from extra short takes). Skip a short match when
-    its estimated cost exceeds the literal run. Status: `TODO`.
+    its estimated cost exceeds the literal run. Status: `DONE` (2026-09-29:
+    −130 B total across corpora, directionally right everywhere; narrow scope —
+    only short NEW takes).
 
 ---
 

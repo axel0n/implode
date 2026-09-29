@@ -4,6 +4,19 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: idea 33 — price short matches vs literals (+130 B, narrow but real)
+
+**Change**: greedy choice now prices `New` matches under 8 bytes against the literal
+run using the real tables (new `SHORT_PRICE_LEN`, `new_match_beats_literals`, mirrored
+price-state tracking in the greedy loop). Rep/LDM/long matches bypass the comparison;
+estimate pass runs unpriced (`None`).
+
+**Measured** (level 0): fast/rep −77, balanced/rep 0, fast/text −33, balanced/text −22.
+Small because the scope is narrow by design (only short NEW takes); directionally
+right everywhere, zero risk (124 green). The M2 lesson is now enforced in-code.
+
+---
+
 ## 2026-09-29: M2 multi-length keys — proven mechanism, negative end-to-end, reverted
 
 **Built**: head-only 4B short table in `MatchFinder` (no second chain: +128 KiB not

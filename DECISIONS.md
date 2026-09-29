@@ -67,6 +67,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | E1+E2 REVERTED (2026-09-28) | Lane-blob striping −10% decode A/B/A/B; flag-batch experiment ≈ 0. Estimator kept exact+serial (P8-cut/windowed estimates skewed models). Shared-stream interleave untried |
 | S5 true PGO (2026-09-29) | RUSTFLAGS-only (no Cargo.toml change); +15–25% text, ratios identical; recipe in BENCHMARKS.md; needs llvm-tools component |
 | M2 REVERTED (2026-09-29) | 4B head-only table: mechanism proven, end-to-end +16–149B (short takes lose vs literals). Lesson → idea 33 (price shorts vs literals in greedy choice) |
+| Price short NEW matches vs literals (idea 33) | `SHORT_PRICE_LEN=8` gate with real tables + mirrored price state; rep/LDM/long bypass; estimate unpriced |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
 | M1 offset-shifted keys REVERTED (2026-09-28) | Bit-blind gain (byte cover vs bit cost) diverted cheap reps to far NEW matches; rep-feedback amplified noise ±2%. May return as DP edges (#23) with exact pricing |
 
