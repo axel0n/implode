@@ -29,7 +29,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 8. **Offset context by match length** `[R +1-2%]` — long matches skew far; short
    matches skew near. Second-order row split. Status: `TODO`.
 9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
-   lengths have different distributions; split the model. Status: `TODO`.
+   lengths have different distributions; split the model. Status: `DONE` (2026-09-29: adaptive split, chunk v2, v1 golden; neutron rep -5.7%, text -0.5% all modes).
 10. **16-bit rANS precision option** `[R +0.5-1%]` — `SCALE_BITS=16` for large chunks
     where table cost amortizes. Status: `TODO`.
 11. **Compress the model tables** `[R +0.2-0.5% on small files]` — default-table

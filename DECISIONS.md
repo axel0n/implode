@@ -69,6 +69,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | M2 REVERTED (2026-09-29) | 4B head-only table: mechanism proven, end-to-end +16–149B (short takes lose vs literals). Lesson → idea 33 (price shorts vs literals in greedy choice) |
 | Price short NEW matches vs literals (idea 33) | `SHORT_PRICE_LEN=8` gate with real tables + mirrored price state; rep/LDM/long bypass; estimate unpriced |
 | E4 order-2 contexts: machinery kept, default reverted | Exact buf-derived b1/b2 everywhere (fixed clamp divergence, −690/−67/−416 B); 6-bit default lost to table cost (+5.6%); re-enable behind E10 |
+| Split length model rep vs new (E8, chunk v2) | Two adaptive tables plus streams with per-kind DP pricers; v1 golden-anchored; static prior rejected (lengths bimodal) |
 | 2-ahead lazy at level ≥ 3 (P7) | Stepped lookahead honoring lazy_ahead; level-0 byte-identical; L3 text −1.3% |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
 | M1 offset-shifted keys REVERTED (2026-09-28) | Bit-blind gain (byte cover vs bit cost) diverted cheap reps to far NEW matches; rep-feedback amplified noise ±2%. May return as DP edges (#23) with exact pricing |

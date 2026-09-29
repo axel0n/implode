@@ -100,8 +100,14 @@ pub const OFF_CTX_ROWS: usize = OFF_CTX + 1;
 /// Smallest length that uses the slot-based length code.
 const LEN_DIRECT_MAX: u32 = 18;
 
-/// Chunk payload version. Bumped when the layout changes incompatibly.
-const CHUNK_VERSION: u8 = 1;
+/// Chunk payload version this encoder writes: 2, for the split length streams
+/// (explicit-distance lengths and repeat lengths ride separate streams, the
+/// latter under a static model — idea E8). Version 1 (five streams, one length
+/// model) still decodes via the version gate in `decode_chunk`.
+const CHUNK_VERSION: u8 = 2;
+
+/// Earliest chunk version this decoder reads.
+const CHUNK_VERSION_MIN: u8 = 1;
 
 /// How often the optimal parser restarts its dynamic program, in bytes.
 ///
@@ -415,7 +421,13 @@ pub struct Stats {
 struct Hist {
     flag: [u32; flags::N],
     lit: Vec<[u32; 256]>,
-    len: [u32; LEN_ALPHABET],
+    /// Lengths of matches with explicit distances (New/Ldm).
+    len_new: [u32; LEN_ALPHABET],
+    /// Lengths of repeat-offset matches (all Rep kinds). Split from `len_new`
+    /// because the distributions barely overlap (idea E8): reps skew 3-8,
+    /// new matches spread wide. The rep side rides a static model (see
+    /// `REP_LEN_PRIOR`), so only this histogram feeds the DP's rep pricing.
+    len_rep: [u32; LEN_ALPHABET],
     off: Vec<[u32; OFF_ALPHABET]>,
     n_ctx: usize,
 }
@@ -425,7 +437,8 @@ impl Hist {
         Hist {
             flag: [0; flags::N],
             lit: vec![[0u32; 256]; n_ctx],
-            len: [0; LEN_ALPHABET],
+            len_new: [0; LEN_ALPHABET],
+            len_rep: [0; LEN_ALPHABET],
             off: vec![[0u32; OFF_ALPHABET]; OFF_CTX_ROWS],
             n_ctx,
         }
@@ -450,7 +463,7 @@ impl Hist {
             }
             Seq::New(len, off) => {
                 self.flag[flags::MATCH_NEW as usize] += 1;
-                self.add_len(len);
+                self.add_len(len, false);
                 let (code, _, _) = off_encode(off);
                 self.off[off_ctx(*prev_off)][code] += 1;
                 *prev_off = off;
@@ -458,12 +471,12 @@ impl Hist {
             }
             Seq::Rep0(len) => {
                 self.flag[flags::MATCH_REP0 as usize] += 1;
-                self.add_len(len);
+                self.add_len(len, true);
                 *prev_was_lit = false;
             }
             Seq::Rep0Short(len) => {
                 self.flag[flags::MATCH_REP0_SHORT as usize] += 1;
-                self.add_len(len);
+                self.add_len(len, true);
                 *prev_was_lit = false;
             }
             Seq::Rep(k, len) => {
@@ -474,12 +487,12 @@ impl Hist {
                     _ => flags::MATCH_REP3,
                 };
                 self.flag[f as usize] += 1;
-                self.add_len(len);
+                self.add_len(len, true);
                 *prev_was_lit = false;
             }
             Seq::Ldm(len, off) => {
                 self.flag[flags::MATCH_LDM as usize] += 1;
-                self.add_len(len);
+                self.add_len(len, false);
                 let (code, _, _) = off_encode(off);
                 self.off[off_ctx(*prev_off)][code] += 1;
                 *prev_off = off;
@@ -488,8 +501,12 @@ impl Hist {
     }
 
     #[inline]
-    fn add_len(&mut self, len: u32) {
-        self.len[len_code(len) as usize] += 1;
+    fn add_len(&mut self, len: u32, is_rep: bool) {
+        if is_rep {
+            self.len_rep[len_code(len) as usize] += 1;
+        } else {
+            self.len_new[len_code(len) as usize] += 1;
+        }
     }
 }
 
@@ -521,12 +538,19 @@ pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> u
 struct Models {
     lit: Vec<Model>,
     flag: Model,
-    len: Model,
+    /// Length model for explicit-distance matches (New/Ldm).
+    len_new: Model,
+    /// Length model for repeat-offset matches. Adaptive per chunk like the rest
+    /// (idea E8): rep lengths are bimodal across workloads (short on text, long on
+    /// periodic), and a static prior misprices whichever mode it wasn't tuned for
+    /// (measured +38-62% on repetitive). Transmitted once per chunk; see `write`.
+    len_rep: Model,
     off: Vec<Model>,
     /// Prices for the optimal parser.
     price_flag: Vec<f64>,
     price_lit: Vec<f64>,
-    price_len: Vec<f64>,
+    price_len_new: Vec<f64>,
+    price_len_rep: Vec<f64>,
     /// Order-1 offset prices, collapsed across contexts.
     ///
     /// The optimal parser does not track the previous offset, so it cannot know which
@@ -602,18 +626,22 @@ impl Models {
         }
 
         let flag = Model::from_histogram(flags::N, &h.flag);
-        let len = Model::from_histogram(LEN_ALPHABET, &h.len);
+        let len_new = Model::from_histogram(LEN_ALPHABET, &h.len_new);
+        let len_rep = Model::from_histogram(LEN_ALPHABET, &h.len_rep);
         let price_flag: Vec<f64> = (0..flags::N).map(|s| flag.price_bits(s)).collect();
-        let price_len: Vec<f64> = (0..LEN_ALPHABET).map(|s| len.price_bits(s)).collect();
+        let price_len_new: Vec<f64> = (0..LEN_ALPHABET).map(|s| len_new.price_bits(s)).collect();
+        let price_len_rep: Vec<f64> = (0..LEN_ALPHABET).map(|s| len_rep.price_bits(s)).collect();
 
         Models {
             lit,
             flag,
-            len,
+            len_new,
+            len_rep,
             off: off_models,
             price_flag,
             price_lit,
-            price_len,
+            price_len_new,
+            price_len_rep,
             price_off_avg,
             n_ctx,
         }
@@ -625,7 +653,10 @@ impl Models {
             m.write(out);
         }
         self.flag.write(out);
-        self.len.write(out);
+        // Both length models ride the wire (v2): the rep table costs ~200 bytes
+        // per chunk but pays for itself wherever reps cluster (see E8 log).
+        self.len_new.write(out);
+        self.len_rep.write(out);
         for m in &self.off {
             m.write(out);
         }
@@ -639,9 +670,15 @@ impl Models {
     }
 
     #[inline]
-    fn price_len(&self, len: u32) -> f64 {
+    fn price_len_new(&self, len: u32) -> f64 {
         let c = len_code(len) as usize;
-        self.price_len[c] + len_extra_bits(c) as f64
+        self.price_len_new[c] + len_extra_bits(c) as f64
+    }
+
+    #[inline]
+    fn price_len_rep(&self, len: u32) -> f64 {
+        let c = len_code(len) as usize;
+        self.price_len_rep[c] + len_extra_bits(c) as f64
     }
 
     #[inline]
@@ -652,12 +689,12 @@ impl Models {
 
     #[inline]
     fn price_new(&self, len: u32, off: u32) -> f64 {
-        self.price_flag[flags::MATCH_NEW as usize] + self.price_len(len) + self.price_off(off)
+        self.price_flag[flags::MATCH_NEW as usize] + self.price_len_new(len) + self.price_off(off)
     }
 
     #[inline]
     fn price_ldm(&self, len: u32, off: u32) -> f64 {
-        self.price_flag[flags::MATCH_LDM as usize] + self.price_len(len) + self.price_off(off)
+        self.price_flag[flags::MATCH_LDM as usize] + self.price_len_new(len) + self.price_off(off)
     }
 
     #[inline]
@@ -673,8 +710,7 @@ impl Models {
         } else {
             self.price_flag[flags::MATCH_REP1 as usize + (k - 1)]
         };
-        let c = len_code(len) as usize;
-        f + self.price_len[c] + len_extra_bits(c) as f64
+        f + self.price_len_rep(len)
     }
 }
 
@@ -1015,7 +1051,7 @@ fn new_match_beats_literals(
     // Match cost: flag + length + order-1 offset symbol + raw offset bits.
     let (ocode, _, _) = off_encode(off);
     let mcost = models.price_flag[flags::MATCH_NEW as usize]
-        + models.price_len(len)
+        + models.price_len_new(len)
         + models.off[off_ctx(prev_off)].price_bits(ocode)
         + (OFF_LOW_BITS + off_extra_bits(ocode)) as f64;
     mcost < lcost
@@ -1900,7 +1936,10 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
+    // Lengths split by kind (idea E8): explicit-distance matches here, repeat
+    // lengths in `rep_lens` (static model, own stream — see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut bit_enc = BitWriter::new();
 
@@ -1931,13 +1970,13 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
             }
             Seq::Rep0(len) => {
                 flags.push(flags::MATCH_REP0 as u8);
-                collect_len(&mut lens, &mut bit_enc, len);
+                collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_was_lit = false;
                 pos += len as usize;
             }
             Seq::Rep0Short(len) => {
                 flags.push(flags::MATCH_REP0_SHORT as u8);
-                collect_len(&mut lens, &mut bit_enc, len);
+                collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_was_lit = false;
                 pos += len as usize;
             }
@@ -1946,7 +1985,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
                 // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
                 // reachable — the two must not overlap.
                 flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
-                collect_len(&mut lens, &mut bit_enc, len);
+                collect_len(&mut rep_lens, &mut bit_enc, len);
                 // No distance, so `prev_off` is deliberately *not* advanced: the order-1
                 // offset context only tracks distances that actually went into the offset
                 // stream. The decoder must not advance it either.
@@ -1996,7 +2035,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
     let len_syms: Vec<usize> = lens.iter().map(|&c| c as usize).collect();
     if !len_syms.is_empty() {
         let mut enc = RansEncoder::default();
-        enc.put_run(&len_syms, |_| &models.len);
+        enc.put_run(&len_syms, |_| &models.len_new);
         put_stream(&mut out, &enc.finish()?);
     } else {
         put_stream(&mut out, &[]);
@@ -2006,6 +2045,18 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
         let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
         let mut enc = RansEncoder::default();
         enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
+        put_stream(&mut out, &enc.finish()?);
+    } else {
+        put_stream(&mut out, &[]);
+    }
+
+    // Repeat lengths: own stream, static model (never transmitted — see build).
+    // Sixth stream, so this is chunk version 2 on the wire; v1 files carry five
+    // streams and decode through the version gate in `decode_chunk`.
+    let rep_syms: Vec<usize> = rep_lens.iter().map(|&c| c as usize).collect();
+    if !rep_syms.is_empty() {
+        let mut enc = RansEncoder::default();
+        enc.put_run(&rep_syms, |_| &models.len_rep);
         put_stream(&mut out, &enc.finish()?);
     } else {
         put_stream(&mut out, &[]);
@@ -2095,8 +2146,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     }
     let backend = Backend::from_u8(payload[0])?;
     let version = payload[1];
-    if version != CHUNK_VERSION {
-        return Err(Error::CorruptStream("chunk payload version mismatch".into()));
+    if version < CHUNK_VERSION_MIN || version > CHUNK_VERSION {
+        return Err(Error::CorruptStream(format!("chunk payload version {version} mismatch").into()));
     }
     if backend == Backend::Store {
         return Ok((payload[2..].to_vec(), Stats { stored_raw: true, coded_bytes: payload.len() as u64 - 2, ..Default::default() }));
@@ -2146,8 +2197,20 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     }
     let (flag_model, rest) = Model::read_split(p)?;
     p = rest;
-    let (len_model, rest) = Model::read_split(p)?;
+    // Version 1: one merged length table. Version 2: the explicit-distance table
+    // followed by the repeat-length table (see Models::write); both adaptive.
+    let is_v2 = version >= 2;
+    let (len_new_model, rest) = Model::read_split(p)?;
     p = rest;
+    let len_rep_model: Model = if is_v2 {
+        let (m, rest2) = Model::read_split(p)?;
+        p = rest2;
+        m
+    } else {
+        // Never consulted when !is_v2 (n_rep_stream == 0 gates every use);
+        // built only to keep one decode path shape.
+        Model::from_histogram(LEN_ALPHABET, &[1u32; LEN_ALPHABET])
+    };
     let mut off_models = Vec::with_capacity(OFF_CTX_ROWS);
     for _ in 0..OFF_CTX_ROWS {
         let (m, rest) = Model::read_split(p)?;
@@ -2155,12 +2218,24 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         p = rest;
     }
 
-    // Streams
+    // Streams: version 1 carries five (flag/lit/len/off/bits) with one merged
+    // length model; version 2 carries six, splitting repeat lengths into their
+    // own stream under the second adaptive table. Anything else is trailing garbage.
     let flag_bytes = take_stream(&mut p)?;
     let lit_bytes = take_stream(&mut p)?;
     let len_bytes = take_stream(&mut p)?;
     let off_bytes = take_stream(&mut p)?;
-    let bit_bytes = take_stream(&mut p)?;
+    // `take_stream` borrows from `p`; both arms must yield slices of the same
+    // lifetime. The v1 arm takes from an empty literal (no bytes consumed) and
+    // then reads the bit stream from `p` — same shape as the v2 arm.
+    let empty: &[u8] = &[];
+    let (rep_bytes, bit_bytes): (&[u8], &[u8]) = if is_v2 {
+        let r = take_stream(&mut p)?;
+        let b = take_stream(&mut p)?;
+        (r, b)
+    } else {
+        (empty, take_stream(&mut p)?)
+    };
     if !p.is_empty() {
         return Err(Error::CorruptStream("trailing bytes after chunk streams".into()));
     }
@@ -2174,18 +2249,22 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     flag_dec.expect_end()?;
 
     let mut n_lit = 0usize;
-    let mut n_len = 0usize;
+    let mut n_len_new = 0usize;
+    let mut n_rep = 0usize;
     let mut n_off = 0usize;
     for &f in &flag_syms {
         match f {
             flags::LIT => n_lit += 1,
             flags::MATCH_NEW | flags::MATCH_LDM => {
-                n_len += 1;
+                n_len_new += 1;
                 n_off += 1;
             }
-            _ => n_len += 1,
+            _ => n_rep += 1,
         }
     }
+    // v1 funnels every length through one stream+model; v2 splits rep lengths out.
+    let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
+    let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
     let mut lit_dec = if n_lit > 0 {
         Some(RansDecoder::new(lit_bytes)?)
@@ -2214,6 +2293,14 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         }
         None
     };
+    let mut rep_dec = if n_rep_stream > 0 {
+        Some(RansDecoder::new(rep_bytes)?)
+    } else {
+        if !rep_bytes.is_empty() {
+            return Err(Error::CorruptStream("unexpected repeat-length stream bytes".into()));
+        }
+        None
+    };
     let mut bit_dec = BitReader::new(bit_bytes);
 
     // Pass 2: expand.
@@ -2225,6 +2312,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let mut stats = Stats::default();
     let mut lit_i = 0usize;
     let mut len_i = 0usize;
+    let mut rep_i = 0usize;
     let mut off_i = 0usize;
 
     // The output cursor, and the offset floor (matches may not point before the chunk's
@@ -2250,7 +2338,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.literal_bytes += 1;
             }
             f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
-                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                let len = get_len(&mut len_dec, &mut bit_dec, &len_new_model)?;
                 let ctx = off_ctx(prev_off);
                 let ocode = off_dec
                     .as_mut()
@@ -2288,19 +2376,32 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 off_i += 1;
             }
             flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
-                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                // v2 codes repeat lengths in their own stream (second adaptive
+                // table); v1 funnels everything through the merged length stream.
+                let len = if is_v2 {
+                    rep_i += 1;
+                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model)?
+                } else {
+                    len_i += 1;
+                    get_len(&mut len_dec, &mut bit_dec, &len_new_model)?
+                };
                 let off = reps.v[0];
                 copy_match(&mut out, off as usize, len);
                 prev_was_lit = false;
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
-                len_i += 1;
             }
             flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
                 let k = (f - flags::MATCH_REP1 + 1) as usize;
                 debug_assert!((1..REP_COUNT).contains(&k));
-                let len = get_len(&mut len_dec, &mut bit_dec, &len_model)?;
+                let len = if is_v2 {
+                    rep_i += 1;
+                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model)?
+                } else {
+                    len_i += 1;
+                    get_len(&mut len_dec, &mut bit_dec, &len_new_model)?
+                };
                 reps.move_to_front(k);
                 let off = reps.v[0];
                 // `prev_off` is the order-1 offset context and tracks *only* distances
@@ -2312,7 +2413,6 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
-                len_i += 1;
             }
             _ => {
                 return Err(Error::CorruptStream("unknown sequence flag in stream".into()));
@@ -2332,8 +2432,12 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     if let Some(d) = off_dec {
         d.expect_end()?;
     }
+    if let Some(d) = rep_dec {
+        d.expect_end()?;
+    }
     debug_assert_eq!(lit_i, n_lit);
     debug_assert_eq!(len_i, n_len);
+    debug_assert_eq!(rep_i, n_rep_stream);
     debug_assert_eq!(off_i, n_off);
 
     if out.len() - floor != orig_len {

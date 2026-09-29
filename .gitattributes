@@ -1,0 +1,4 @@
+# Test-data golden files must round-trip byte-exact on every platform:
+# never apply CRLF conversion to them.
+implode-core/tests/data/* binary
+*.vdx binary

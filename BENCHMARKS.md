@@ -4,6 +4,23 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: E8 length split by match kind (rep vs new) — DONE
+
+**Built**: `Hist` carries `len_new` + `len_rep`; `Models` two adaptive tables, two
+streams, two DP pricers (`price_len_new`/`price_len_rep`); chunk version 1 -> 2
+with a version gate (`CHUNK_VERSION_MIN=1`); `golden.rs` + `tests/data/v1*` anchor
+v1 wire-compat (v1 file still decodes exactly).
+
+**Detour**: static rep prior first (+38-62% on repetitive — rep lengths are
+bimodal: short on text, long on periodic; a fixed table misprices a whole mode).
+Adaptive second table costs ~200 B/chunk and pays for itself everywhere.
+
+**Measured** (level 0, same run): neutron repetitive 85,287 -> **80,390 (-5.7%)**;
+neutron text 207,811 -> 206,875 (-0.5%); balanced text 224,048 -> 222,687 (-0.6%);
+fast text ~258,805 -> 257,246 (-0.6%); balanced rep +10 B noise. 126 green.
+
+---
+
 ## 2026-09-29: E4 order-2 contexts — machinery kept, default reverted
 
 **Built**: 4-arg `lit_ctx` (order-2 branch for bits ≥ 5, byte-identical ≤ 4),
