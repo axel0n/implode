@@ -313,7 +313,11 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         Mode::Fast => (1u32, false),
         // Balanced: 3 context bits (2 from the previous byte + the flag).
         Mode::Balanced => (3, true),
-        // Neutron: 4 context bits (3 from the previous byte + the flag).
+        // Neutron: order-1 with 4 context bits for now (3 from the previous byte
+        // + the flag). Order-2 (6 bits, idea E4) is implemented and proven correct
+        // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text —
+        // far more than the contexts save. Re-enable behind E10 (model-table
+        // compression) or for very large chunks where tables amortize.
         Mode::Neutron => (4, true),
     };
     ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
@@ -429,15 +433,20 @@ impl Hist {
 
     /// Accumulate statistics for a sequence, maintaining the literal context and the
     /// order-1 offset context.
+    ///
+    /// `b1`/`b2` are the two coded-stream bytes before this sequence (buffer tails at
+    /// the caller's position, zero at the very start) — passed by value so every
+    /// caller (estimate, encode, decode) derives them identically from its own
+    /// buffer. Threading them as updated state instead would let the three sites
+    /// drift, which is a silent stream corruption.
     #[inline]
-    fn add(&mut self, s: &Seq, bits: u32, prev_was_lit: &mut bool, prev_byte: &mut u8, prev_off: &mut u32) {
+    fn add(&mut self, s: &Seq, bits: u32, b1: u8, b2: u8, prev_was_lit: &mut bool, prev_off: &mut u32) {
         match *s {
             Seq::Lit(b) => {
-                let ctx = lit_ctx(bits, *prev_was_lit, *prev_byte);
+                let ctx = lit_ctx(bits, *prev_was_lit, b1, b2);
                 self.lit[ctx][b as usize] += 1;
                 self.flag[flags::LIT as usize] += 1;
                 *prev_was_lit = true;
-                *prev_byte = b;
             }
             Seq::New(len, off) => {
                 self.flag[flags::MATCH_NEW as usize] += 1;
@@ -484,15 +493,28 @@ impl Hist {
     }
 }
 
-/// Literal context from the previous byte and the previous token kind.
+/// Literal context from the previous bytes and the previous token kind.
+///
+/// `bits <= 4` is the order-1 legacy shape (identical to before: `bits-1` bits of
+/// previous byte plus the flag bit) — existing modes are byte-identical. `bits >= 5`
+/// is order-2: flag bit, 2 bits of second-previous byte, `bits-3` bits of previous
+/// byte. Callers must supply the *coded-stream* previous bytes (buffer tails at the
+/// current position), never stale tracked copies — encode and decode agree by
+/// construction, and any divergence is a silent stream corruption.
 #[inline]
-pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8) -> usize {
+pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> usize {
     if bits == 0 {
         return 0;
     }
-    let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
-    let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
-    from_byte | from_flag
+    if bits <= 4 {
+        let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
+        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        return from_byte | from_flag;
+    }
+    let flag = if prev_was_lit { 1usize } else { 0 };
+    let pp = (prev_prev as usize) >> 6;
+    let pb = (prev_byte as usize) >> (8 - (bits - 3));
+    flag | (pp << 1) | (pb << 3)
 }
 
 /// Built frequency models plus the derived price table.
@@ -745,7 +767,7 @@ impl GenericTextBinaryPipeline {
         collect_stats(&seqs, &mut stats);
 
         let t_enc = std::time::Instant::now();
-        let streams = encode(&seqs, &models, params.lit_ctx_bits)?;
+        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start)?;
         let payload = assemble(&streams, &models, params, seqs.len(), data.len(), dict.payload.len());
         let dt_enc = t_enc.elapsed();
         if std::env::var("IMPLODE_PROFILE").is_ok() {
@@ -902,10 +924,22 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
     let seqs = parse_greedy(buf, start, &cheap, false, None);
     let mut h = Hist::new(1usize << params.lit_ctx_bits);
     let mut prev_was_lit = false;
-    let mut prev_byte = 0u8;
     let mut prev_off = 1u32;
+    // Positions, not tracked bytes: b1/b2 come straight from the buffer so the
+    // estimate sees exactly the contexts the encoder will code with.
+    let mut pos = start;
     for s in &seqs {
-        h.add(s, params.lit_ctx_bits, &mut prev_was_lit, &mut prev_byte, &mut prev_off);
+        let b1 = if pos > 0 { buf[pos - 1] } else { 0 };
+        let b2 = if pos > 1 { buf[pos - 2] } else { 0 };
+        h.add(s, params.lit_ctx_bits, b1, b2, &mut prev_was_lit, &mut prev_off);
+        pos += match *s {
+            Seq::Lit(_) => 1,
+            Seq::New(len, _)
+            | Seq::Rep0(len)
+            | Seq::Rep0Short(len)
+            | Seq::Rep(_, len)
+            | Seq::Ldm(len, _) => len as usize,
+        };
     }
     h
 }
@@ -963,16 +997,18 @@ fn new_match_beats_literals(
     len: u32,
     off: u32,
     prev_was_lit: bool,
-    prev_byte: u8,
     prev_off: u32,
 ) -> bool {
-    // Literal-run cost with evolving context, exactly as pass 1 would code it.
+    // Literal-run cost with evolving context, exactly as pass 1 would code it:
+    // context bytes straight from the buffer, same derivation as the encoder.
     let mut lcost = 0.0;
-    let mut pb = prev_byte;
+    let mut pb = if pos > 0 { buf[pos - 1] } else { 0 };
+    let mut ppb = if pos > 1 { buf[pos - 2] } else { 0 };
     let mut pwl = prev_was_lit;
     for k in 0..len as usize {
         let b = buf[pos + k];
-        lcost += models.price_lit(lit_ctx(bits, pwl, pb), b);
+        lcost += models.price_lit(lit_ctx(bits, pwl, pb, ppb), b);
+        ppb = pb;
         pb = b;
         pwl = true;
     }
@@ -1113,10 +1149,11 @@ fn parse_greedy_range(
     let mut reps = Reps::new();
     let mut pos = start;
     // Price-state for idea 33, mirrored exactly from the encode pass (which starts
-    // the same way): literals evolve prev_byte/prev_was_lit, New/Ldm advance prev_off,
-    // reps advance nothing. Only consulted when real price tables are present.
+    // the same way): New/Ldm advance prev_off, reps and literals advance nothing
+    // here — literal bytes always come straight from the buffer (see below), so
+    // only the token-kind and distance histories need tracking. Only consulted
+    // when real price tables are present.
     let mut prev_was_lit = false;
-    let mut prev_byte = 0u8;
     let mut prev_off = 1u32;
 
     while pos < end {
@@ -1157,7 +1194,6 @@ fn parse_greedy_range(
                         m.len,
                         m.offset,
                         prev_was_lit,
-                        prev_byte,
                         prev_off,
                     )
             });
@@ -1219,7 +1255,6 @@ fn parse_greedy_range(
                     if divert {
                         seqs.push(Seq::Lit(buf[pos]));
                         prev_was_lit = true;
-                        prev_byte = buf[pos];
                         pos += 1;
                         continue;
                     }
@@ -1230,7 +1265,6 @@ fn parse_greedy_range(
         let Some((len, kind)) = choice else {
             seqs.push(Seq::Lit(buf[pos]));
             prev_was_lit = true;
-            prev_byte = buf[pos];
             pos += 1;
             continue;
         };
@@ -1238,7 +1272,6 @@ fn parse_greedy_range(
         if len < min_match as u32 {
             seqs.push(Seq::Lit(buf[pos]));
             prev_was_lit = true;
-            prev_byte = buf[pos];
             pos += 1;
             continue;
         }
@@ -1292,7 +1325,6 @@ fn parse_greedy_range(
                 } else {
                     seqs.push(Seq::Lit(buf[pos]));
                     prev_was_lit = true;
-                    prev_byte = buf[pos];
                 }
             }
         }
@@ -1533,10 +1565,11 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
             // --- literal ---
             {
                 // The literal context is determined by the token that ended at `pos`, i.e.
-                // by `back[i]`, and the previous byte is always `buf[pos - 1]`.
+                // by `back[i]`; the previous bytes come straight from the buffer.
                 let was_lit = matches!(back[i], Some(Step::Lit));
                 let pbyte = if pos > start { buf[pos - 1] } else { 0 };
-                let ctx = lit_ctx(params.lit_ctx_bits, was_lit, pbyte);
+                let ppbyte = if pos > start + 1 { buf[pos - 2] } else { 0 };
+                let ctx = lit_ctx(params.lit_ctx_bits, was_lit, pbyte, ppbyte);
                 let c = cost[i] + models.price_lit(ctx, buf[pos]) + models.price_flag[flags::LIT as usize];
                 if c < cost[i + 1] {
                     cost[i + 1] = c;
@@ -1589,12 +1622,6 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
             }
 
             // --- main matcher ---
-            
-            if false {
-                let _lit_cost = models.price_lit(lit_ctx(params.lit_ctx_bits, matches!(back[i], Some(Step::Lit)), if pos > start { buf[pos - 1] } else { 0 }), buf[pos])
-                    + models.price_flag[flags::LIT as usize];
-                
-            }
             for cand in mf.candidates(pos, params.mz.opt_candidates as usize) {
                 if (cand.len as usize) < min_match {
                     continue;
@@ -1864,7 +1891,12 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: &Mo
 ///
 /// The raw extra bits go to [`BitWriter`] in pass 1, unchanged: that stream is genuinely
 /// forward-only, because bit fields are not a reversed coder.
-fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
+/// Encode a sequence list into the five streams.
+///
+/// `buf`/`start` locate the sequences in the input: literal contexts come from the
+/// two coded-stream bytes before each token (buffer tails), exactly as the decoder
+/// will see them — see [`lit_ctx`].
+fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) -> Result<Vec<u8>> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
@@ -1873,17 +1905,21 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
     let mut bit_enc = BitWriter::new();
 
     let mut prev_was_lit = false;
-    let mut prev_byte = 0u8;
     let mut prev_off = 1u32;
+    // Output position in `buf` (absolute, dict prefix included): literal contexts
+    // read the two bytes before each token straight from the buffer.
+    let mut pos = start;
 
     for s in seqs {
         match *s {
             Seq::Lit(b) => {
-                let ctx = lit_ctx(bits, prev_was_lit, prev_byte);
+                let b1 = if pos > 0 { buf[pos - 1] } else { 0 };
+                let b2 = if pos > 1 { buf[pos - 2] } else { 0 };
+                let ctx = lit_ctx(bits, prev_was_lit, b1, b2);
                 flags.push(flags::LIT as u8);
                 lits.push(pack_ctx(ctx, b as u16));
                 prev_was_lit = true;
-                prev_byte = b;
+                pos += 1;
             }
             Seq::New(len, off) => {
                 flags.push(flags::MATCH_NEW as u8);
@@ -1891,16 +1927,19 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
                 collect_off(&mut offs, &mut bit_enc, prev_off, off);
                 prev_off = off;
                 prev_was_lit = false;
+                pos += len as usize;
             }
             Seq::Rep0(len) => {
                 flags.push(flags::MATCH_REP0 as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
                 prev_was_lit = false;
+                pos += len as usize;
             }
             Seq::Rep0Short(len) => {
                 flags.push(flags::MATCH_REP0_SHORT as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
                 prev_was_lit = false;
+                pos += len as usize;
             }
             Seq::Rep(k, len) => {
                 // `k` is 1..=3 here: slot 0 goes through `Rep0`/`Rep0Short`. The flag index
@@ -1912,6 +1951,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
                 // offset context only tracks distances that actually went into the offset
                 // stream. The decoder must not advance it either.
                 prev_was_lit = false;
+                pos += len as usize;
             }
             Seq::Ldm(len, off) => {
                 flags.push(flags::MATCH_LDM as u8);
@@ -1919,6 +1959,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32) -> Result<Vec<u8>> {
                 collect_off(&mut offs, &mut bit_enc, prev_off, off);
                 prev_off = off;
                 prev_was_lit = false;
+                pos += len as usize;
             }
         }
     }
@@ -2179,7 +2220,6 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let mut out: Vec<u8> = Vec::with_capacity(orig_len);
     out.extend_from_slice(&dict.payload);
     let mut reps = Reps::new();
-    let mut prev_byte = 0u8;
     let mut prev_was_lit = false;
     let mut prev_off = 1u32;
     let mut stats = Stats::default();
@@ -2194,14 +2234,17 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     for f in flag_syms {
         match f {
             flags::LIT => {
-                let ctx = lit_ctx(bits, prev_was_lit, prev_byte);
+                // Context bytes come from the output itself (dict prefix included),
+                // exactly as the encoder read them from its buffer.
+                let b1 = out.last().copied().unwrap_or(0);
+                let b2 = if out.len() >= 2 { out[out.len() - 2] } else { 0 };
+                let ctx = lit_ctx(bits, prev_was_lit, b1, b2);
                 let b = lit_dec
                     .as_mut()
                     .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
                     .decode(&lit_models[ctx])?;
                 out.push(b);
                 prev_was_lit = true;
-                prev_byte = b;
                 lit_i += 1;
                 stats.literals += 1;
                 stats.literal_bytes += 1;
@@ -2575,14 +2618,39 @@ mod tests {
 
     #[test]
     fn lit_ctx_uses_previous_byte_and_previous_token() {
-        assert_eq!(lit_ctx(0, false, 0xFF), 0);
-        assert_eq!(lit_ctx(0, true, 0x00), 0);
-        assert_eq!(lit_ctx(1, false, 0xFF), 0);
-        assert_eq!(lit_ctx(1, true, 0x00), 1);
+        assert_eq!(lit_ctx(0, false, 0xFF, 0xFF), 0);
+        assert_eq!(lit_ctx(0, true, 0x00, 0x00), 0);
+        assert_eq!(lit_ctx(1, false, 0xFF, 0xFF), 0);
+        assert_eq!(lit_ctx(1, true, 0x00, 0x00), 1);
         for bits in 2..=4u32 {
             for b in [0u8, 0x40, 0xFF] {
                 for was in [false, true] {
-                    let c = lit_ctx(bits, was, b);
+                    // Order-1 shape is unchanged by the 4th argument.
+                    for pp in [0u8, 0xFF] {
+                        let c = lit_ctx(bits, was, b, pp);
+                        assert!(c < (1usize << bits), "ctx {c} out of range for bits {bits}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lit_ctx_order2_uses_two_bytes_and_stays_in_range() {
+        // bit0 = flag, bits[1..3] = prevprev top 2, bits[3..] = prev top (bits-3).
+        assert_eq!(lit_ctx(6, false, 0x00, 0x00), 0);
+        assert_eq!(lit_ctx(6, true, 0x00, 0x00), 1);
+        // prev = 0b111_00000: top 3 bits set -> bits[3..6] all set (0b111000 = 56).
+        assert_eq!(lit_ctx(6, false, 0xE0, 0x00), 56);
+        // prevprev = 0b11_000000: top 2 set -> bits[1..3] (0b110 = 6).
+        assert_eq!(lit_ctx(6, false, 0x00, 0xC0), 6);
+        // All set -> every bit set.
+        assert_eq!(lit_ctx(6, true, 0xFF, 0xFF), 63);
+        assert_eq!(lit_ctx(8, true, 0xFF, 0xFF), 255);
+        for bits in 5..=8u32 {
+            for (b1, b2) in [(0u8, 0u8), (0xFF, 0x00), (0x00, 0xFF), (0xA5, 0x5A)] {
+                for was in [false, true] {
+                    let c = lit_ctx(bits, was, b1, b2);
                     assert!(c < (1usize << bits), "ctx {c} out of range for bits {bits}");
                 }
             }

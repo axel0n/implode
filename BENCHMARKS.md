@@ -4,6 +4,20 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-29: E4 order-2 contexts — machinery kept, default reverted
+
+**Built**: 4-arg `lit_ctx` (order-2 branch for bits ≥ 5, byte-identical ≤ 4),
+exact buf-derived b1/b2 in estimate/encode/decode/DP-pricing/helper (replacing
+tracked `prev_byte`, which diverged on `push_new` clamp-fallbacks), order-2 unit
+test. 125 green — round-trips prove encode/decode agreement.
+
+**Measured**: 6-bit Neutron default +5.6% on text (48 extra dense tables ≈ 244 B
+each ≈ +11.7 KiB vs context gains). Reverted to 4 bits. Kept machinery nets
+−690/−67/−416 B from the exactness fix alone. Re-enable behind E10 (model-table
+compression) or very large chunks.
+
+---
+
 ## 2026-09-29: idea 33 — price short matches vs literals (+130 B, narrow but real)
 
 **Change**: greedy choice now prices `New` matches under 8 bytes against the literal
