@@ -9,28 +9,28 @@
 
 | Corpus | Tool | Bytes | Ratio | Compress (ms) | vs zstd/3 |
 |--------|------|-------|-------|---------------|-----------|
-| **incompressible** | implode/fast | 200,121 | 1.0006 | 51.19 | 3.7x slower |
-| | implode/balanced | 200,123 | 1.0006 | 58.74 | 4.3x slower |
-| | implode/neutron | 200,125 | 1.0006 | 142.35 | 10.3x slower |
-| | zstd/1 | 200,016 | 1.0001 | 12.79 | — |
-| | zstd/3 | 200,016 | 1.0001 | 13.78 | — |
-| | xz/-6 | 200,080 | 1.0004 | 81.07 | — |
-| **repetitive** | implode/fast | 50,109 | 0.0177 | 74.19 | 5.9x slower |
-| | implode/balanced | 72,346 | 0.0255 | 109.05 | 8.6x slower |
-| | implode/neutron | 51,340 | 0.0181 | 5,220 | 412x slower |
-| | zstd/1 | 41,007 | 0.0144 | 12.71 | — |
-| | zstd/3 | 37,397 | 0.0132 | 12.66 | — |
-| | zstd/19 | 26,700 | 0.0094 | 2,340 | — |
-| | xz/-6 | 21,988 | 0.0077 | 1,140 | — |
-| **text** | implode/fast | 257,183 | 0.1428 | 66.73 | 4.5x slower |
-| | implode/balanced | 222,642 | **0.1237** | 100.19 | 6.8x slower |
-| | implode/neutron | 206,848 | 0.1149 | 3,200 | 217x slower |
-| | zstd/1 | 266,623 | 0.1481 | 14.53 | — |
-| | zstd/3 | 223,817 | 0.1243 | 14.76 | — |
-| | zstd/9 | 193,530 | 0.1075 | 29.81 | — |
-| | zstd/19 | 176,855 | 0.0982 | 458.72 | — |
-| | xz/-6 | 171,632 | 0.0953 | 426.29 | — |
-| | xz/-9e | 170,940 | 0.0949 | 481.70 | — |
+| **incompressible** | implode/fast | 200,121 | 1.0006 | 43.26 | 4.0x slower |
+| | implode/balanced | 200,123 | 1.0006 | 46.96 | 4.3x slower |
+| | implode/neutron | 200,125 | 1.0006 | 102.71 | 9.5x slower |
+| | zstd/1 | 200,016 | 1.0001 | 10.33 | — |
+| | zstd/3 | 200,016 | 1.0001 | 10.83 | — |
+| | xz/-6 | 200,080 | 1.0004 | 64.90 | — |
+| **repetitive** | implode/fast | 50,110 | 0.0177 | 52.33 | 5.1x slower |
+| | implode/balanced | 72,347 | 0.0255 | 59.98 | 5.8x slower |
+| | implode/neutron | 51,077 | 0.0180 | 4,400 | 427x slower |
+| | zstd/1 | 41,007 | 0.0144 | 10.69 | — |
+| | zstd/3 | 37,397 | 0.0132 | 10.30 | — |
+| | zstd/19 | 26,700 | 0.0094 | 1,920 | — |
+| | xz/-6 | 21,988 | 0.0077 | 805.60 | — |
+| **text** | implode/fast | 257,186 | 0.1428 | 79.32 | 6.5x slower |
+| | implode/balanced | 222,645 | **0.1237** | 100.31 | 8.2x slower |
+| | implode/neutron | 206,856 | 0.1149 | 2,670 | 217x slower |
+| | zstd/1 | 266,623 | 0.1481 | 12.03 | — |
+| | zstd/3 | 223,817 | 0.1243 | 12.29 | — |
+| | zstd/9 | 193,530 | 0.1075 | 26.21 | — |
+| | zstd/19 | 176,855 | 0.0982 | 378.43 | — |
+| | xz/-6 | 171,632 | 0.0953 | 349.91 | — |
+| | xz/-9e | 170,940 | 0.0949 | 453.85 | — |
 
 ---
 
@@ -42,7 +42,7 @@
 |--------|-----------------|--------|-------|
 | Ratio | **0.1237** | 0.1243 | **-0.5%** |
 
-**Status**: BEAT zstd/3 by 0.0006 ratio points. The E8 length split + P7 2-ahead lazy + idea 33 short-match pricing combo pushed us ahead. Target ≤ 0.124 met.
+**Status**: BEAT zstd/3 by 0.0006 ratio points. The v3 length codes + E8 length split + P7 2-ahead lazy + idea 33 short-match pricing combo pushed us ahead. Target ≤ 0.124 met.
 
 ### Repetitive Ratio: 34% WORSE than zstd/3
 
@@ -56,11 +56,11 @@
 
 **Key insight**: The variable prefix "line N: " is 8 bytes. If we hash at `pos+8` instead of `pos`, we skip the prefix and find the common suffix directly. This is the offset-shifted keys idea (M1), which was reverted because the gain rule was bit-blind — but the mechanism is sound.
 
-### Speed: 6.8x SLOWER than zstd/3 (text)
+### Speed: 8.2x SLOWER than zstd/3 (text)
 
 | Metric | implode/balanced | zstd/3 | Delta |
 |--------|-----------------|--------|-------|
-| Text compress | 100.19 ms | 14.76 ms | **6.8x slower** |
+| Text compress | 100.31 ms | 12.29 ms | **8.2x slower** |
 
 **Status**: Far from the 2x target. The parse stage is the bottleneck, not the entropy coder.
 
@@ -70,6 +70,66 @@
 - encode: 6 ms (7.5%)
 
 The rANS coder is only 5% of compress time. SIMD rANS won't help much — the parse is what needs to be faster.
+
+**Key insight**: The `estimate_hist` function is 55% of compress time. It calls `parse_greedy` with a cheap config (depth=2 or 6). Optimizing the shared parse loop (recommendations 1 and 2) would speed up both the estimate and the real parse.
+
+---
+
+## Code Analysis: Optimization Opportunities
+
+### 1. Allocation Hotspot in `candidates()` (matcher.rs:374-443)
+
+**The problem**: Every call to `candidates()` allocates:
+- `Vec<Match>` for the output
+- `Vec<u32>` for `seen` (deduplication)
+
+For a 1.8 MB text with ~100K positions, that's ~200K allocations. The `best_match()` function calls `candidates(pos, 1)` which allocates even for a single candidate.
+
+**The fix**: Use stack buffers `[Match; 16]` and `[u32; 16]` for the common case. Only allocate if the stack buffer overflows. This is a pure optimization with no semantic change.
+
+**Expected gain**: 10-20% parse speedup, 5-10% overall speedup.
+
+### 2. Byte-at-a-time `rep_lengths()` (generic.rs:1635-1652)
+
+**The problem**: The `rep_lengths()` function compares bytes one at a time:
+```rust
+while l < n && buf[a + l] == buf[pos + l] {
+    l += 1;
+}
+```
+
+This is called 4 times per position (once per repeat offset). For repetitive data where rep matches are common, this is a significant cost.
+
+**The fix**: Use the same 32-byte fast path as `real_match_len()` and `compare()`. Read 8 bytes at a time, XOR, and check for mismatch.
+
+**Expected gain**: 5-10% parse speedup on repetitive data.
+
+### 3. `estimate_hist()` is 55% of compress time (generic.rs:1071-1117)
+
+**The problem**: The estimator runs a full greedy parse with depth=2 (Fast) or depth=6 (Balanced/Neutron). For Balanced, this means walking 6 chain links per position — not much cheaper than the real parse at depth=8.
+
+**The fix**: 
+- For Fast mode (depth=2), the estimate is already cheap.
+- For Balanced/Neutron, consider using depth=1 for the estimate (just 1 chain link). The models will be slightly less accurate, but the estimate is 55% of the time.
+- Alternatively, use a sampled estimate (first 256 KiB) behind a homogeneity gate (SET1).
+
+**Expected gain**: 20-30% overall speedup if estimate depth is reduced.
+
+### 4. `parse_greedy_range()` calls `mf.advance(pos)` then `mf.best_match(pos)` (generic.rs:1331-1338)
+
+**The problem**: `advance(pos)` inserts `pos` into the hash table, then `best_match(pos)` searches for matches at `pos`. But `best_match` calls `candidates` which calls `hash(pos)` again — the same hash that was just computed in `advance`.
+
+**The fix**: Cache the hash from `advance` and pass it to `best_match`. This saves one hash computation per position.
+
+**Expected gain**: 2-3% parse speedup.
+
+### 5. `compare()` function has a branch on `off >= 8` (matcher.rs:298-360)
+
+**The problem**: The `compare()` function has two paths: one for `off >= 8` (fast, 32-byte chunks) and one for `off < 8` (byte-at-a-time). The branch is predictable (most matches have `off >= 8`), but the byte-at-a-time path is slow for overlapping matches.
+
+**The fix**: For `off < 8`, use a specialized overlapping compare that reads 8 bytes at a time from the source and handles the overlap correctly. This is what zstd does.
+
+**Expected gain**: 1-2% parse speedup on data with many short-distance matches.
 
 ---
 
@@ -210,7 +270,7 @@ The rANS coder is only 5% of compress time. SIMD rANS won't help much — the pa
 |--------|---------|-----|--------|
 | Text ratio ≤ 0.124 | 0.1237 | **BEAT** | Done |
 | Repetitive ratio ≤ 0.013 | 0.0177 | +34% | Open |
-| Speed within 2x of zstd/3 | 6.8x slower | 4.8x | Open |
+| Speed within 2x of zstd/3 | 8.2x slower | 6.2x | Open |
 
 **Biggest wins available**:
 1. Offset-shifted keys (M1) — 20-40% ratio on repetitive
