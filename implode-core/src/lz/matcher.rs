@@ -119,7 +119,10 @@ impl Config {
             crate::Mode::Fast => Config {
                 parse: Parse::Greedy,
                 min_match: 4,
-                depth: 1 + level, // 1..10
+                // EXPERIMENT (uncommitted): depth 1 -> 2 for fast. Depth-1 takes
+                // the nearest match, often short; shorter matches mean MORE loop
+                // iterations (literals advance 1B). Longer matches skip bytes.
+                depth: 2 + level, // 2..11
                 window: 1 << 20,   // 1 MiB
                 hash_bits: 15,
                 hash_count: 1,

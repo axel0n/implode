@@ -1,4 +1,4 @@
-﻿# 78 Ideas to Make Implode's Models Way Better
+﻿# 79 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -240,8 +240,15 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     the inline max (longest; ties to smaller offset) instead of
     `candidates(pos,1)`+sort+Vec; equivalence test sweeps periodic/random inputs
     × two configs at every position. `IMPLODE_PARSE_PROFILE` prints per-phase
-    loop breakdown (adv/rep/walk/lazy/emit). Status: `DONE` (2026-09-30: walk
+    loop breakdown (adv/rep/walk/choice/lazy/consume). Status: `DONE` (2026-09-30: walk
     37→19.5ms profiled, ratios byte-identical).
+79. **Fast-mode package: gate off, prefix off, depth 2, greedy push** `[S +25%, R mixed]` —
+    idea-33 gate off in fast (saves pricing loops, +60-74B); prefix estimate
+    skipped (fast ignores prices — pure waste); depth 1→2 (longer matches skip
+    more bytes: text −5% AND faster); `push_new_greedy` skips the redundant
+    re-verify (debug tripwire). Status: `DONE` (2026-09-30: fast text
+    257171→244398 at median 1.93x zstd/3 (range 1.86–2.32, 4 runs) — speed
+    criterion MET; fast rep +14% to 1.52x, still within ≤2x).
 
 ---
 
@@ -283,6 +290,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Even-sampled histogram estimation | REVERTED uncommitted (stash-dropped). Third variant of twice-reverted class; b1/b2-after-advance bug; no measured win. Estimate stays exact+serial. |
 | 2026-09-30 | Idea 77 1.5-pass greedy encode | DONE. Prefix-provisional prices + single full parse with inline exact hist. Text balanced 62→33ms (−246B), rep −119B, fast −13B, neutron byte-identical (DP path untouched). Deterministic across runs. 128 green. |
 | 2026-09-30 | Idea 78 allocation-free best_match | DONE. Inline max, equivalence test, parse-profile timers kept. Walk 37→19.5ms profiled; all bytes identical. 129 green. |
+| 2026-09-30 | Idea 79 fast-mode package | DONE. Gate off, prefix skip, depth 2, greedy push. Fast text −5% at 1.93x median (criterion MET); rep +14% to 1.52x (within budget). 129 green. |
 
 
 

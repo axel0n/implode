@@ -83,6 +83,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Estimate stays exact+serial (reaffirmed 2026-09-30) | Even-sampling variant dropped uncommitted (wrong-token contexts, no win); homogeneity-gated depth still open as idea 75 |
 | 1.5-pass greedy encode (idea 77) | Prefix-provisional prices (gate only) + single full parse with inline exact hist; DP keeps two-pass; ~1.8x + small ratio gains |
 | Allocation-free best_match (idea 78) | Inline max replaces candidates+sort+Vec per position; equivalence-tested; walk −47%, identical bytes |
+| Fast-mode package (idea 79) | Gate off + prefix skip + depth 2 + greedy push; fast text 1.93x median (criterion MET), rep 1.52x |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---

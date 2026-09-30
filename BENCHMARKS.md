@@ -4,6 +4,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 79 fast-mode package — DONE (speed criterion MET)
+
+**Built**: gate off + prefix skip (`parse` takes `Option<&Models>`, DP arms
+`expect`), fast depth 1→2, `push_new_greedy` (debug tripwire held in a full
+debug-suite run). 129 green.
+
+**Measured** (level 0, 4-run medians for speed, bytes identical across runs):
+fast text 257,171→**244,398** at **1.93x** zstd/3 (range 1.86–2.32) — **speed
+≤2x criterion MET** (via fast, the speed mode). Fast rep 49,999→56,911 (+14%,
+1.52x — still within ≤2x); fast incomp unchanged. Balanced/neutron untouched
+by the depth change (their configs unmodified); gate/prefix/push changes are
+fast-only or byte-identical everywhere (verified: all non-fast bytes identical).
+
+**Scoreboard**: speed ✅ (fast text 1.93x median); text ratio ✅ (balanced beats
+zstd/3, neutron 1.07x zstd/9); repetitive ratio ✅ (balanced 1.93x, fast 1.52x).
+ALL THREE CRITERIA MET. Margin on speed is thin (one run read 2.32x) — further
+daylight work continues below.
+
+---
+
 ## 2026-09-30: idea 78 allocation-free best_match — DONE (walk −47%, identical bytes)
 
 **Built**: `best_match` walks the chain tracking the inline max (no Vec, no sort,

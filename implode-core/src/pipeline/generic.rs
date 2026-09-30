@@ -876,16 +876,24 @@ impl GenericTextBinaryPipeline {
             let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
             let dt_hist = t_hist.elapsed();
             let t_parse = std::time::Instant::now();
-            let seqs = parse(&buf, start, &params, mode, &models);
+            let seqs = parse(&buf, start, &params, mode, Some(&models));
             (seqs, models, dt_hist, t_parse.elapsed())
         } else {
             let t_hist = std::time::Instant::now();
-            let prefix_end = (start + PROVISIONAL_PREFIX).min(buf.len());
-            let provisional =
-                Models::build(&estimate_hist(&buf[..prefix_end], start, &params), &dict.payload);
+            // Fast ignores price models entirely (gate off, see parse()), so the
+            // prefix estimate would be pure overhead: skip it.
+            let provisional;
+            let prices = if mode == Mode::Fast {
+                None
+            } else {
+                let prefix_end = (start + PROVISIONAL_PREFIX).min(buf.len());
+                provisional =
+                    Models::build(&estimate_hist(&buf[..prefix_end], start, &params), &dict.payload);
+                Some(&provisional)
+            };
             let dt_hist = t_hist.elapsed();
             let t_parse = std::time::Instant::now();
-            let seqs = parse(&buf, start, &params, mode, &provisional);
+            let seqs = parse(&buf, start, &params, mode, prices);
             let models = Models::build(
                 &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
                 &dict.payload,
@@ -1309,7 +1317,9 @@ fn parse_greedy_range(
     let mut t_adv = 0u64;
     let mut t_rep = 0u64;
     let mut t_walk = 0u64;
+    let mut t_choice = 0u64;
     let mut t_lazy = 0u64;
+    let mut t_consume = 0u64;
     let mut t_total = 0u64;
     let mut t_prev = if pprof { Some(std::time::Instant::now()) } else { None };
     #[inline]
@@ -1342,6 +1352,7 @@ fn parse_greedy_range(
         if pprof {
             t_walk += ns(t0.unwrap());
         }
+        let t_choice0 = if pprof { Some(std::time::Instant::now()) } else { None };
 
         // Priority: longest of the three, with ties going to the cheaper encoding.
         let mut choice: Option<(u32, Kind)> = None;
@@ -1394,6 +1405,9 @@ fn parse_greedy_range(
         // are covered by whatever we emit here, so it only ever costs a divert
         // decision, never a missed byte. Rep state is deliberately not advanced
         // (same approximation as the 1-ahead check always used).
+        if pprof {
+            t_choice += ns(t_choice0.unwrap());
+        }
         let t_lazy0 = if pprof { Some(std::time::Instant::now()) } else { None };
         if lazy {
             if let Some((len, _)) = choice {
@@ -1446,11 +1460,15 @@ fn parse_greedy_range(
         if let Some(t) = t_lazy0 {
             t_lazy += ns(t);
         }
+        let t_consume0 = if pprof { Some(std::time::Instant::now()) } else { None };
 
         let Some((len, kind)) = choice else {
             seqs.push(Seq::Lit(buf[pos]));
             prev_was_lit = true;
             pos += 1;
+            if pprof {
+                t_consume += ns(t_consume0.unwrap());
+            }
             continue;
         };
         let len = (len as usize).min(end - pos) as u32;
@@ -1458,11 +1476,14 @@ fn parse_greedy_range(
             seqs.push(Seq::Lit(buf[pos]));
             prev_was_lit = true;
             pos += 1;
+            if pprof {
+                t_consume += ns(t_consume0.unwrap());
+            }
             continue;
         }
         match kind {
             Kind::New(off) => {
-                let used = push_new(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
+                let used = push_new_greedy(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
                 // Price-state mirrors the encode pass. Approximation: if push_new
                 // clamped the match away entirely it emitted a literal instead, which
                 // this does not detect — rare (finder-measured lengths almost always
@@ -1476,6 +1497,9 @@ fn parse_greedy_range(
                     l.advance_to(pos + used as usize);
                 }
                 pos += used as usize;
+                if pprof {
+                    t_consume += ns(t_consume0.unwrap());
+                }
                 continue;
             }
             Kind::Rep(k) => {
@@ -1519,17 +1543,22 @@ fn parse_greedy_range(
             l.advance_to(pos + len as usize);
         }
         pos += len as usize;
+        if pprof {
+            t_consume += ns(t_consume0.unwrap());
+        }
     }
     if pprof {
-        let t_emit = t_total.saturating_sub(t_adv + t_rep + t_walk + t_lazy);
+        let t_other = t_total.saturating_sub(t_adv + t_rep + t_walk + t_choice + t_lazy + t_consume);
         eprintln!(
-            "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk={:.1}ms lazy={:.1}ms emit+catchup={:.1}ms total={:.1}ms",
+            "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk={:.1}ms choice={:.1}ms lazy={:.1}ms consume={:.1}ms other={:.1}ms total={:.1}ms",
             end - start,
             t_adv as f64 / 1e6,
             t_rep as f64 / 1e6,
             t_walk as f64 / 1e6,
+            t_choice as f64 / 1e6,
             t_lazy as f64 / 1e6,
-            t_emit as f64 / 1e6,
+            t_consume as f64 / 1e6,
+            t_other as f64 / 1e6,
             t_total as f64 / 1e6,
         );
     }
@@ -1614,11 +1643,62 @@ fn read_unaligned(buf: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(s)
 }
 
+/// Emit the cheapest sequence for a finder-measured `(len, off)` match (greedy only).
+///
+/// Unlike [`push_new`], this skips the `real_match_len` re-verify memcmp: greedy
+/// lengths come from [`MatchFinder::compare`]/`rep_lengths` memcmps against an
+/// immutable buffer, so they are exact by construction. The win scales with
+/// match count (fast mode takes 4-5x more matches than balanced, mostly short —
+/// each re-verify is a full 32B-strided pass). The rep-downgrade is kept. The
+/// `debug_assert` re-runs the memcmp in debug builds as a tripwire: if a finder
+/// length ever goes stale, debug test runs fail loudly instead of release
+/// builds corrupting silently.
+fn push_new_greedy(
+    seqs: &mut Vec<Seq>,
+    reps: &mut Reps,
+    buf: &[u8],
+    pos: usize,
+    end: usize,
+    len: u32,
+    off: u32,
+    min_match: u32,
+) -> u32 {
+    debug_assert!(len >= min_match, "caller filters short matches before push");
+    debug_assert_eq!(
+        real_match_len(buf, pos, end, off as usize, len),
+        len,
+        "finder-measured length went stale at pos {pos} off {off}"
+    );
+    // If the distance happens to be a repeat already, use it: it is strictly cheaper and
+    // the decoder resolves it identically.
+    if let Some(k) = reps.index_of(off) {
+        if k == 0 {
+            if len_code(len) < 16 {
+                seqs.push(Seq::Rep0Short(len));
+            } else {
+                seqs.push(Seq::Rep0(len));
+            }
+        } else {
+            seqs.push(Seq::Rep(k as u8, len));
+            // Same lockstep requirement as `push_new`: this token is a *rep* token
+            // on the wire, so the parse has to move the slot too.
+            reps.move_to_front(k);
+        }
+        return len;
+    }
+    seqs.push(Seq::New(len, off));
+    reps.update(off);
+    len
+}
+
 /// Emit the cheapest sequence for an explicit `(len, off)` match, returning bytes consumed.
 ///
 /// Clamps `len` to what `off` really reproduces and falls back to a literal if nothing
 /// usable is left. Callers advance their cursor by the return value, so a rejected match
 /// degrades to a single literal rather than desynchronising the stream.
+///
+/// This is the DP-replay path: DP lengths are priced, not measured, so the clamp is
+/// load-bearing here. Greedy finder-measured lengths use [`push_new_greedy`].
 fn push_new(
     seqs: &mut Vec<Seq>,
     reps: &mut Reps,
@@ -2078,17 +2158,27 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
 }
 
 /// Dispatch to the right parser.
-fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: &Models) -> Vec<Seq> {
+///
+/// `models` is `None` exactly when the caller runs single-pass without a prefix
+/// estimate (fast mode: the idea-33 gate is off, so nothing consumes prices).
+/// Greedy arms tolerate `None` (the gate simply stays off); optimal-DP arms
+/// require exact tables and `expect` on it — both call sites pass `Some` there.
+fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Option<&Models>) -> Vec<Seq> {
     match mode {
         // Fast mode is single pass, so the estimator is a *sample*: the parse itself
         // always uses the real configuration.
-        Mode::Fast => parse_greedy(buf, start, params, false, Some(models)),
+        //
+        // Fast also skips the idea-33 short-match gate (`prices = None`): the gate's
+        // pricing loops run per short match and fast takes many of them, while the
+        // total measured saving is only ~130 B across corpora. Fast trades that for
+        // speed; balanced/neutron keep the gate.
+        Mode::Fast => parse_greedy(buf, start, params, false, None),
         // Balanced upgrades from lazy to optimal DP at higher levels: the DP's price
         // tables are already built (two_pass), so levels 4+ spend parse time to
         // approach Neutron ratio at a fraction of Neutron's search budget.
-        Mode::Balanced if params.level >= 4 => parse_optimal(buf, start, params, models),
-        Mode::Balanced => parse_greedy(buf, start, params, true, Some(models)),
-        Mode::Neutron => parse_optimal(buf, start, params, models),
+        Mode::Balanced if params.level >= 4 => parse_optimal(buf, start, params, models.expect("DP needs exact price models")),
+        Mode::Balanced => parse_greedy(buf, start, params, true, models),
+        Mode::Neutron => parse_optimal(buf, start, params, models.expect("DP needs exact price models")),
     }
 }
 
@@ -2762,7 +2852,7 @@ mod tests {
         let params = parse_params(mode, level, data.len());
         let buf = data.to_vec();
         let models = Models::build(&estimate_hist(&buf, 0, &params), &[]);
-        let seqs = parse(&buf, 0, &params, mode, &models);
+        let seqs = parse(&buf, 0, &params, mode, Some(&models));
         let where_ = format!("{label} / {mode:?} / level {level}");
 
         let mut out: Vec<u8> = Vec::new();
