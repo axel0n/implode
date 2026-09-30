@@ -1,4 +1,4 @@
-﻿# 80 Ideas to Make Implode's Models Way Better
+﻿# 81 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -255,6 +255,12 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     skipped), and rep outright cheaper in bits. The disciplined version of the
     reverted idea-18 flip. Status: `DONE` (2026-09-30: balanced rep
     72225→62799 (−13.05%), text −130B, all other cells identical; deterministic).
+81. **Class-partitioned literal contexts (chunk v4)** `[R −2.6KB net]` — top bits
+    of an 8-class character LUT (space/nl/lower/upper/digit/punct/print/other)
+    replace raw byte top bits at the same table counts; no wire cost except the
+    version bump (ctx index selects tables — legacy frozen for ≤v3 decode,
+    golden-anchored). Status: `DONE` (2026-09-30: neutron text −1.3%, balanced
+    text −0.5%, balanced rep −0.4%, neutron rep +2.7% logged tradeoff; 131 green).
 
 ---
 
@@ -298,6 +304,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Idea 78 allocation-free best_match | DONE. Inline max, equivalence test, parse-profile timers kept. Walk 37→19.5ms profiled; all bytes identical. 129 green. |
 | 2026-09-30 | Idea 79 fast-mode package | DONE. Gate off, prefix skip, depth 2, greedy push. Fast text −5% at 1.93x median (criterion MET); rep +14% to 1.52x (within budget). 129 green. |
 | 2026-09-30 | Idea 80 coverage-aware rep priority | DONE. rep_best + density/price gates. Balanced rep −13.05%, text −130B, rest identical. 129 green. |
+| 2026-09-30 | Idea 81 class literal contexts (v4) | DONE. 8-class LUT, legacy gate, golden green. Net −2.6KB (neutron text −1.3%). 131 green. |
 
 
 

@@ -109,13 +109,12 @@ const LEN_DIRECT_MAX: u32 = 66;
 /// Number of v3 direct length codes (`3..=LEN_DIRECT_MAX`).
 const LEN_DIRECT: usize = 64;
 
-/// Chunk payload version this encoder writes: 3, for the extended direct length
-/// codes (idea: stop paying slot extra bits on 19..66-byte matches) on top of
-/// the v2 split length streams (idea E8: explicit-distance and repeat lengths
-/// ride separate adaptive models). Versions 1 (five streams, one length model,
-/// v1 length ladder) and 2 (six streams, two length models, v1 ladder) still
-/// decode via the version gate in `decode_chunk`.
-const CHUNK_VERSION: u8 = 3;
+/// Chunk payload version this encoder writes: 4, for class-partitioned literal
+/// contexts (idea 81: character class instead of raw byte top bits, same table
+/// counts) on top of the v3 extended length codes and v2 split length streams.
+/// Versions 1-3 (legacy byte-top-bit partition, v1 length ladder for v1) still
+/// decode via the version gates in `decode_chunk`.
+const CHUNK_VERSION: u8 = 4;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -591,12 +590,64 @@ impl Hist {
     }
 }
 
+/// Character class of a byte for literal contexts (idea 81).
+const fn lit_class(b: u8) -> u8 {
+    match b {
+        0x20 => 0,                                       // space
+        0x0A | 0x0D => 1,                               // newline
+        b'a'..=b'z' => 2,                               // lowercase
+        b'A'..=b'Z' => 3,                               // uppercase
+        b'0'..=b'9' => 4,                               // digit
+        b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'-' | b'(' | b')'
+        | b'[' | b']' | b'/' => 5,                      // punctuation
+        0x21..=0x7E => 6,                               // other printable
+        _ => 7,                                         // control / high byte
+    }
+}
+
+/// Class lookup table: `LIT_CLASS_TABLE[b] == lit_class(b)`.
+const LIT_CLASS_TABLE: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = lit_class(i as u8);
+        i += 1;
+    }
+    t
+};
+
+/// Legacy order-1 literal context (chunk versions ≤ 3, decode-only).
+///
+/// Bit-exact replica of the pre-idea-81 `lit_ctx`: `bits-1` bits of previous
+/// byte plus the flag bit (order-2 branch for `bits >= 5` included verbatim).
+/// Preserved so chunks written before the class partition (idea 81, chunk v4)
+/// still decode: the context index selects the table, so old files need old
+/// indexes. Nothing encodes with this.
+#[inline]
+pub fn lit_ctx_legacy(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> usize {
+    if bits == 0 {
+        return 0;
+    }
+    if bits <= 4 {
+        let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
+        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        return from_byte | from_flag;
+    }
+    let flag = if prev_was_lit { 1usize } else { 0 };
+    let pp = (prev_prev as usize) >> 6;
+    let pb = (prev_byte as usize) >> (8 - (bits - 3));
+    flag | (pp << 1) | (pb << 3)
+}
+
 /// Literal context from the previous bytes and the previous token kind.
 ///
-/// `bits <= 4` is the order-1 legacy shape (identical to before: `bits-1` bits of
-/// previous byte plus the flag bit) — existing modes are byte-identical. `bits >= 5`
-/// is order-2: flag bit, 2 bits of second-previous byte, `bits-3` bits of previous
-/// byte. Callers must supply the *coded-stream* previous bytes (buffer tails at the
+/// `bits <= 4` is class-based order-1 (idea 81): the top `bits-1` bits of the
+/// previous byte's *character class* plus the flag bit. Byte values interleave
+/// classes (`'9'` vs `':'` are neighbours but predict differently); classes
+/// group what predicts alike (case-insensitive-ish letters, standalone digits)
+/// for the same table budget — Brotli's UTF-8 contexts are the same idea.
+/// `bits >= 5` is order-2 (E4 machinery, unused by default modes).
+/// Callers must supply the *coded-stream* previous bytes (buffer tails at the
 /// current position), never stale tracked copies — encode and decode agree by
 /// construction, and any divergence is a silent stream corruption.
 #[inline]
@@ -605,9 +656,10 @@ pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> u
         return 0;
     }
     if bits <= 4 {
-        let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
+        let cls = LIT_CLASS_TABLE[prev_byte as usize] as usize;
+        let from_class = if bits >= 2 { cls >> (4 - bits) } else { 0 };
         let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
-        return from_byte | from_flag;
+        return from_class | from_flag;
     }
     let flag = if prev_was_lit { 1usize } else { 0 };
     let pp = (prev_prev as usize) >> 6;
@@ -2688,10 +2740,15 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         match f {
             flags::LIT => {
                 // Context bytes come from the output itself (dict prefix included),
-                // exactly as the encoder read them from its buffer.
+                // exactly as the encoder read them from its buffer. The partition
+                // is version-gated (idea 81): v4+ class-based, older byte-top-bit.
                 let b1 = out.last().copied().unwrap_or(0);
                 let b2 = if out.len() >= 2 { out[out.len() - 2] } else { 0 };
-                let ctx = lit_ctx(bits, prev_was_lit, b1, b2);
+                let ctx = if version >= 4 {
+                    lit_ctx(bits, prev_was_lit, b1, b2)
+                } else {
+                    lit_ctx_legacy(bits, prev_was_lit, b1, b2)
+                };
                 let b = lit_dec
                     .as_mut()
                     .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
@@ -3145,6 +3202,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lit_ctx_groups_character_classes() {        // Same class, same context: case varies but the context must not.
+        assert_eq!(lit_ctx(4, false, b'a', 0), lit_ctx(4, false, b'z', 0));
+        assert_eq!(lit_ctx(4, false, b'0', 0), lit_ctx(4, false, b'9', 0));
+        // Classes that predict differently split: letter vs digit vs space.
+        assert_ne!(lit_ctx(4, false, b'e', 0), lit_ctx(4, false, b'5', 0));
+        assert_ne!(lit_ctx(4, false, b'e', 0), lit_ctx(4, false, b' ', 0));
+        // Adjacent byte values across a class boundary split ('9' vs ':').
+        assert_ne!(lit_ctx(4, false, b'9', 0), lit_ctx(4, false, b':', 0));
+        // Flag bit still the top bit.
+        assert_eq!(lit_ctx(4, true, b'e', 0) - lit_ctx(4, false, b'e', 0), 8);
+        // Lookup table agrees with the classifier everywhere.
+        for b in 0..=255u8 {
+            assert_eq!(LIT_CLASS_TABLE[b as usize], lit_class(b), "table diverges at {b}");
+        }
+    }
+
+    #[test]
+    fn lit_ctx_legacy_freezes_the_byte_top_bit_mapping() {
+        // Spot-checks of the frozen ≤v3 mapping (top bits + flag). If any of
+        // these fail, the legacy path drifted and old chunks decode wrong.
+        assert_eq!(lit_ctx_legacy(1, true, 0x00, 0x00), 1);
+        assert_eq!(lit_ctx_legacy(3, false, 0x40, 0x00), 1); // 0x40 >> 6
+        assert_eq!(lit_ctx_legacy(4, false, b'e', 0x00), 3); // 0x65 >> 5
+        assert_eq!(lit_ctx_legacy(4, true, b'e', 0x00), 3 | 8);
+        // Legacy and class partitions genuinely differ (else the gate is dead).
+        assert_ne!(
+            lit_ctx(4, false, b'9', 0),
+            lit_ctx_legacy(4, false, b'9', 0),
+            "v4 partition identical to legacy at a class boundary?"
+        );
     }
 
     #[test]

@@ -85,6 +85,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Allocation-free best_match (idea 78) | Inline max replaces candidates+sort+Vec per position; equivalence-tested; walk −47%, identical bytes |
 | Fast-mode package (idea 79) | Gate off + prefix skip + depth 2 + greedy push; fast text 1.93x median (criterion MET), rep 1.52x |
 | Coverage-aware rep priority (idea 80) | Rep-vs-New flip gated on prices + len + match-density + bit-price; rep −13%, all else identical |
+| Class literal contexts, chunk v4 (idea 81) | 8-class LUT replaces byte top bits, same tables; legacy frozen+golden-gated; net −2.6KB |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---

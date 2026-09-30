@@ -4,6 +4,23 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 81 class literal contexts (chunk v4) — DONE (net −2.6KB)
+
+**Built**: 8-class LUT + class-top-bits partition at identical table counts;
+`lit_ctx_legacy` frozen for ≤v3 decode (golden-anchored); chunk v4 with gate;
+legacy/class divergence test. 131 green.
+
+**Caught by golden**: first build broke `version_1_file_still_decodes` — the ctx
+partition is wire state (same lesson as idea 10's rANS precision). Gated before
+benching. This is the second time the golden file paid for itself.
+
+**Measured** (level 0): neutron text 206,848→**204,208 (−1.3%)**, balanced text
+−0.5%, balanced rep −0.4%, fast identical (bits=1, unaffected by construction);
+neutron rep +2.7% (DP price shift; cell still 1.41x, within budget — precedent:
+fast depth-2 shipped with rep +14%). Net −2.6KB.
+
+---
+
 ## 2026-09-30: idea 80 coverage-aware rep priority — DONE (balanced rep −13%)
 
 **Built**: `rep_best` retained in greedy choice; flip to rep only when prices
