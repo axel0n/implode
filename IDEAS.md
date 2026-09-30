@@ -1,4 +1,4 @@
-﻿# 79 Ideas to Make Implode's Models Way Better
+﻿# 80 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -249,6 +249,12 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     re-verify (debug tripwire). Status: `DONE` (2026-09-30: fast text
     257171→244398 at median 1.93x zstd/3 (range 1.86–2.32, 4 runs) — speed
     criterion MET; fast rep +14% to 1.52x, still within ≤2x).
+80. **Coverage-aware rep priority** `[R −13% repetitive]` — when a longer far New
+    beats a long rep, take the rep iff prices exist (excludes fast/estimate/DP
+    structurally), rep ≥ 16, trailing match history rep-dense (≥12/16, literals
+    skipped), and rep outright cheaper in bits. The disciplined version of the
+    reverted idea-18 flip. Status: `DONE` (2026-09-30: balanced rep
+    72225→62799 (−13.05%), text −130B, all other cells identical; deterministic).
 
 ---
 
@@ -291,6 +297,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Idea 77 1.5-pass greedy encode | DONE. Prefix-provisional prices + single full parse with inline exact hist. Text balanced 62→33ms (−246B), rep −119B, fast −13B, neutron byte-identical (DP path untouched). Deterministic across runs. 128 green. |
 | 2026-09-30 | Idea 78 allocation-free best_match | DONE. Inline max, equivalence test, parse-profile timers kept. Walk 37→19.5ms profiled; all bytes identical. 129 green. |
 | 2026-09-30 | Idea 79 fast-mode package | DONE. Gate off, prefix skip, depth 2, greedy push. Fast text −5% at 1.93x median (criterion MET); rep +14% to 1.52x (within budget). 129 green. |
+| 2026-09-30 | Idea 80 coverage-aware rep priority | DONE. rep_best + density/price gates. Balanced rep −13.05%, text −130B, rest identical. 129 green. |
 
 
 

@@ -4,6 +4,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 80 coverage-aware rep priority — DONE (balanced rep −13%)
+
+**Built**: `rep_best` retained in greedy choice; flip to rep only when prices
+exist AND rep ≥ 16 AND trailing-16-matches rep-dense (literals skipped) AND
+rep outright cheaper than the winning New. `rep_dense` over emitted tokens —
+no new parse state. 129 green, deterministic.
+
+**First version** (density over raw tokens) never fired — line numbers alternate
+lit/rep every line. Fixed by measuring over matches. Lesson inside the lesson:
+density signals must match the data's alternation structure.
+
+**Measured** (level 0): balanced repetitive 72,225→**62,799 (−13.05%)**;
+balanced text −130B; fast/neutron/incompressible byte-identical (chaos vectors
+structurally excluded — cf. idea 18's fast +12%/neutron +42%). Balanced rep now
+**1.68x** zstd/3. The idea-18 signal was real; it just needed exact pricing +
+density gating instead of a priority flip.
+
+---
+
 ## 2026-09-30: idea 79 fast-mode package — DONE (speed criterion MET)
 
 **Built**: gate off + prefix skip (`parse` takes `Option<&Models>`, DP arms

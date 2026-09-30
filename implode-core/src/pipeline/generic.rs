@@ -1138,6 +1138,43 @@ const PARALLEL_HISTORY: usize = 64 << 10;
 /// fast path for no reason — only the short end is ever close.
 const SHORT_PRICE_LEN: u32 = 8;
 
+/// Minimum rep length for coverage-aware rep priority (idea 80). Aligned with
+/// lazy's own no-divert cutoff (`4 * min_match` at the standard 4): a rep this
+/// long can never be diverted, so flipping the choice here cannot interact
+/// with the lookahead — the flip is purely rep-vs-New.
+const REP_PRIORITY_MIN: u32 = 16;
+
+/// Are the trailing MATCH tokens rep-dense (idea 80)?
+///
+/// True when ≥12 of the last 16 match tokens are repeat-offset matches.
+/// Literals are skipped, not counted: on line-structured data a 1-2 byte line
+/// number (literals) alternates with a ~50B rep every line, so counting tokens
+/// would never see density where match structure is 100% rep-driven. Any New or
+/// Ldm counts against. Short streams (<16 matches) default to longest-wins.
+/// No new parse state — the emitted tokens ARE the history, so encode, estimate
+/// and windows can never disagree.
+fn rep_dense(seqs: &[Seq]) -> bool {
+    let mut reps = 0u32;
+    let mut n = 0u32;
+    // Cap the walk: 16 matches hide behind at most a few dozen literals.
+    for s in seqs.iter().rev().take(64) {
+        match s {
+            Seq::Lit(_) => continue,
+            Seq::Rep0(_) | Seq::Rep0Short(_) | Seq::Rep(_, _) => {
+                reps += 1;
+                n += 1;
+            }
+            _ => {
+                n += 1;
+            }
+        }
+        if n == 16 {
+            break;
+        }
+    }
+    n == 16 && reps >= 12
+}
+
 /// Would a `New(len, off)` match beat emitting `len` literals, in bits?
 ///
 /// Uses the real price tables the encoder will code with (same models, same
@@ -1355,10 +1392,13 @@ fn parse_greedy_range(
         let t_choice0 = if pprof { Some(std::time::Instant::now()) } else { None };
 
         // Priority: longest of the three, with ties going to the cheaper encoding.
+        // `rep_best` is retained for the coverage-aware rep-priority gate below.
+        let mut rep_best: Option<(u32, usize)> = None;
         let mut choice: Option<(u32, Kind)> = None;
         for (i, &l) in rep_lens.iter().enumerate() {
             if l > 0 && choice.as_ref().map_or(true, |(bl, _)| l > *bl) {
                 choice = Some((l, Kind::Rep(i)));
+                rep_best = Some((l, i));
             }
         }
         if let Some(m) = ldm_hit {
@@ -1390,6 +1430,36 @@ fn parse_greedy_range(
                 && choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_))))
             {
                 choice = Some((m.len, Kind::New(m.offset)));
+            }
+        }
+
+        // Idea 80: coverage-aware rep priority. Longest-wins takes a longer far New
+        // over a shorter cheap rep even when the rep codes for far fewer bits
+        // (idea 18 measured −13% on repetitive from flipping this). But flipping
+        // unconditionally is chaotic (idea 18: fast +12%, neutron +42% — rep-slot
+        // histories and estimate models shift sign by mode). So flip only when
+        // ALL of these hold:
+        // - real price tables are present (estimate, provisional-prefix... fast
+        //   and the estimator pass None, and the DP never reaches this code —
+        //   every past chaos vector is structurally excluded);
+        // - the rep is long enough that lazy could never divert it anyway
+        //   (`REP_PRIORITY_MIN`, aligned with lazy's own cutoff);
+        // - the recent match history is rep-dense (≥12 of the last 16 matches,
+        //   literals skipped): on rep-dense data the "uncovered tail" gets
+        //   covered by more reps, which is what makes shorter-cheaper takes safe
+        //   there and unsafe elsewhere;
+        // - the rep is outright cheaper in bits than the winning New.
+        // The density scan walks at most 16 already-emitted tokens and only runs
+        // when a longer New beat a long rep, so the hot cost is ~zero.
+        if let (Some((rlen, rslot)), Some((nlen, Kind::New(noff)))) = (rep_best, choice) {
+            if rlen >= REP_PRIORITY_MIN
+                && nlen >= rlen
+                && prices.is_some_and(|models| {
+                    models.price_rep(rlen, rslot) < models.price_new(nlen, noff)
+                        && rep_dense(&seqs)
+                })
+            {
+                choice = Some((rlen, Kind::Rep(rslot)));
             }
         }
 
