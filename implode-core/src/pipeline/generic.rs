@@ -864,12 +864,34 @@ impl GenericTextBinaryPipeline {
         // must only cover the real input: the decoder re-attaches its own copy of the
         // dictionary and never emits the prefix as sequences.
         let start = dict.payload.len();
-        let t_hist = std::time::Instant::now();
-        let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
-        let dt_hist = t_hist.elapsed();
-        let t_parse = std::time::Instant::now();
-        let seqs = parse(&buf, start, &params, mode, &models);
-        let dt_parse = t_parse.elapsed();
+        // Greedy modes run 1.5-pass: provisional prices from a short prefix estimate
+        // guide the short-match gate, then ONE full parse collects the exact
+        // histogram the encoder builds its models from. The estimate parse it
+        // replaces was ~half of compress time; the encode models are, if
+        // anything, more faithful than estimate-built ones (they describe the
+        // sequences actually encoded). Optimal-DP modes keep two-pass: the DP is
+        // optimal only against exact prices.
+        let (seqs, models, dt_hist, dt_parse) = if uses_optimal(mode, params.level) {
+            let t_hist = std::time::Instant::now();
+            let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
+            let dt_hist = t_hist.elapsed();
+            let t_parse = std::time::Instant::now();
+            let seqs = parse(&buf, start, &params, mode, &models);
+            (seqs, models, dt_hist, t_parse.elapsed())
+        } else {
+            let t_hist = std::time::Instant::now();
+            let prefix_end = (start + PROVISIONAL_PREFIX).min(buf.len());
+            let provisional =
+                Models::build(&estimate_hist(&buf[..prefix_end], start, &params), &dict.payload);
+            let dt_hist = t_hist.elapsed();
+            let t_parse = std::time::Instant::now();
+            let seqs = parse(&buf, start, &params, mode, &provisional);
+            let models = Models::build(
+                &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
+                &dict.payload,
+            );
+            (seqs, models, dt_hist, t_parse.elapsed())
+        };
         let mut stats = Stats::default();
         collect_stats(&seqs, &mut stats);
 
@@ -1010,6 +1032,37 @@ fn stored_payload(data: &[u8]) -> Vec<u8> {
 /// The uniform prior in [`crate::entropy::rans::Model`] means a symbol that shows up only
 /// in the real pass is still encodable, so the reduced depth costs a little ratio and
 /// nothing else.
+/// Accumulate a histogram over an already-produced sequence list.
+///
+/// The exact walk the estimator uses (buffer-derived b1/b2, mirrored price
+/// state) factored out so the 1.5-pass path in `compress_chunk` can build its
+/// encode models from the real parse instead of the estimate parse. The models
+/// so built describe the sequences actually encoded — strictly more faithful
+/// than estimate-built ones — which is what offsets the provisional pricing of
+/// the single parse (see `PROVISIONAL_PREFIX`).
+fn hist_of_seqs(buf: &[u8], start: usize, seqs: &[Seq], lit_ctx_bits: u32) -> Hist {
+    let mut h = Hist::new(1usize << lit_ctx_bits);
+    let mut prev_was_lit = false;
+    let mut prev_off = 1u32;
+    // Positions, not tracked bytes: b1/b2 come straight from the buffer so the
+    // histogram sees exactly the contexts the encoder will code with.
+    let mut pos = start;
+    for s in seqs {
+        let b1 = if pos > 0 { buf[pos - 1] } else { 0 };
+        let b2 = if pos > 1 { buf[pos - 2] } else { 0 };
+        h.add(s, lit_ctx_bits, b1, b2, &mut prev_was_lit, &mut prev_off);
+        pos += match *s {
+            Seq::Lit(_) => 1,
+            Seq::New(len, _)
+            | Seq::Rep0(len)
+            | Seq::Rep0Short(len)
+            | Seq::Rep(_, len)
+            | Seq::Ldm(len, _) => len as usize,
+        };
+    }
+    h
+}
+
 fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
     let cheap = ParseParams {
         mz: MatchConfig {
@@ -1035,26 +1088,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         threads: 1,
     };
     let seqs = parse_greedy(buf, start, &cheap, false, None);
-    let mut h = Hist::new(1usize << params.lit_ctx_bits);
-    let mut prev_was_lit = false;
-    let mut prev_off = 1u32;
-    // Positions, not tracked bytes: b1/b2 come straight from the buffer so the
-    // estimate sees exactly the contexts the encoder will code with.
-    let mut pos = start;
-    for s in &seqs {
-        let b1 = if pos > 0 { buf[pos - 1] } else { 0 };
-        let b2 = if pos > 1 { buf[pos - 2] } else { 0 };
-        h.add(s, params.lit_ctx_bits, b1, b2, &mut prev_was_lit, &mut prev_off);
-        pos += match *s {
-            Seq::Lit(_) => 1,
-            Seq::New(len, _)
-            | Seq::Rep0(len)
-            | Seq::Rep0Short(len)
-            | Seq::Rep(_, len)
-            | Seq::Ldm(len, _) => len as usize,
-        };
-    }
-    h
+    hist_of_seqs(buf, start, &seqs, params.lit_ctx_bits)
 }
 
 // =======================================================================================
@@ -1969,6 +2003,26 @@ impl Probe {
     #[inline]
     fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         self.lens[..self.n].iter().copied()
+    }
+}
+
+/// Prefix length for provisional price models (1.5-pass greedy path).
+///
+/// The single full parse needs *some* prices for the short-match gate (idea 33);
+/// a 64 KiB prefix estimate builds them in ~1 ms. The gate is the only consumer —
+/// longest-wins, lazy and rep resolution are priceless — so prefix skew can only
+/// misfire the gate, never the parse structure. The encode models stay exact
+/// (built from the full parse's own histogram).
+const PROVISIONAL_PREFIX: usize = 64 << 10;
+
+/// Whether `parse()` will run the optimal DP for this mode/level (must match the
+/// dispatch in [`parse`]: these modes need exact price tables, so they keep
+/// two-pass while greedy modes run 1.5-pass).
+fn uses_optimal(mode: Mode, level: u8) -> bool {
+    match mode {
+        Mode::Fast => false,
+        Mode::Balanced => level >= 4,
+        Mode::Neutron => true,
     }
 }
 

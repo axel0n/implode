@@ -81,6 +81,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | v3 length ladder (idea 71) | 64 direct codes (3..66) + 7 slots; v1/v2 ladder frozen for decode; repetitive −25–36%, ≤2x criterion met |
 | Stack-buffer candidates + 8B rep compare | A/B-verified +21% text balanced, byte-identical; M1v2 smuggle excised from the pick |
 | Estimate stays exact+serial (reaffirmed 2026-09-30) | Even-sampling variant dropped uncommitted (wrong-token contexts, no win); homogeneity-gated depth still open as idea 75 |
+| 1.5-pass greedy encode (idea 77) | Prefix-provisional prices (gate only) + single full parse with inline exact hist; DP keeps two-pass; ~1.8x + small ratio gains |
 
 ---
 

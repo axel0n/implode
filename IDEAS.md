@@ -1,4 +1,4 @@
-﻿# 76 Ideas to Make Implode's Models Way Better
+﻿# 77 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -227,6 +227,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     chunks instead of full estimate parse. Status: `REVERTED uncommitted`
     (2026-09-30: third variant of a twice-reverted class; b1/b2 read after the
     position advance — contexts of the wrong token — and no measured win).
+77. **1.5-pass greedy encode** `[S 1.8x, R +0.1%]` — provisional prices from a 64KB
+    prefix estimate guide only the idea-33 gate; ONE full parse collects the exact
+    histogram the encoder builds models from. DP modes keep two-pass (optimality
+    needs exact prices). Status: `DONE` (2026-09-30: text balanced 62→33ms,
+    −246B; rep −119B; neutron untouched; deterministic).
 
 ---
 
@@ -266,5 +271,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | M1v2 offset-shifted keys + bit pricing | REVERTED (never committed as such; found bundled in speedup commit). Analysis stands: 3.7x worse repetitive — shifted-vs-primary *cost* compared without matching *coverage*. Greedy M1 closed; DP-edges variant (#23) still open. |
 | 2026-09-30 | v4 offset delta coding | REVERTED via rebase-drop. Neutral benches (±1B), DP pricers never wired (dead-code warnings), undocumented lazy_ahead change bundled. Chunk version stays 3. |
 | 2026-09-30 | Even-sampled histogram estimation | REVERTED uncommitted (stash-dropped). Third variant of twice-reverted class; b1/b2-after-advance bug; no measured win. Estimate stays exact+serial. |
+| 2026-09-30 | Idea 77 1.5-pass greedy encode | DONE. Prefix-provisional prices + single full parse with inline exact hist. Text balanced 62→33ms (−246B), rep −119B, fast −13B, neutron byte-identical (DP path untouched). Deterministic across runs. 128 green. |
+
 
 

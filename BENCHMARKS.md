@@ -4,6 +4,21 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 77 1.5-pass greedy encode — DONE (~1.8x, ratios improve)
+
+**Built**: `hist_of_seqs` factored from the estimator; `PROVISIONAL_PREFIX=64KiB`;
+`uses_optimal` gates DP modes to two-pass; greedy modes parse once with
+provisional prices and build encode models from the parse's own histogram.
+128 green, outputs deterministic across runs, neutron byte-identical.
+
+**Measured** (level 0, with verify): text balanced 222,643→**222,394 (−249B)**
+at 40ms (was ~62-97ms); repetitive balanced 72,347→**72,225**; fast rep
+50,110→49,999, fast text −13B; incompressible unchanged. Profile text balanced:
+hist 30.6→2.2ms, parse ~25ms, encode 5.3ms. Speed gap text balanced: ~5-8x →
+**~3.2x** zstd/3; fast text ~2.6x. The ≤2x criterion is now close on fast.
+
+---
+
 ## 2026-09-30: session reconciliation + speedup verification (this entry)
 
 **Context**: a parallel session landed local commits (v3 ladder 9f868ee, v4 delta
