@@ -4,6 +4,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: analysis block — closures and next-build evidence
+
+- **Idea 32 WONT** (see IDEAS): DP prices with exact encode tables at exact −log2;
+  residual is quantization noise. Real DP gap is ctx-collapse (idea 24, kept).
+- **Bench hygiene**: `compress_us` excludes verify (parallel.rs:378 vs 389) —
+  all speed claims are clean codec times. CLI/bench byte deltas (±3B–3KB) are
+  chunk-split config (threads), not nondeterminism (same-config runs hash-equal).
+- **Off-low nibbles ~uniform** (text top4 all ≈6.4%; rep 28%-in-4): coded-low-bits
+  idea dead with evidence (saves ~0 net of stream overhead). Doctor field kept.
+- **Block splitting (31) deferred with analysis**: 256KB pieces range 0.13–0.25
+  ratio (real heterogeneity!) but cold-history pieces total 373K vs 221K whole —
+  history loss dominates. Per-window models lose on E4 arithmetic (6–8× tables
+  ≈ +18KB vs hoped −10KB). Needs content-adaptive 2–3 segments, i.e. a real
+  segmenter — kept TODO, no longer "just build it".
+- **Dict side exhausted**: #1 done (neutral at scale), self-dict N/A (single-chunk
+  corpora), off/len priming (#43) E5-risky. Left TODO.
+- **Idea 75 WONT**: 1.5-pass cut estimate 30ms→2ms — the bottleneck it targeted
+  no longer exists.
+
+---
+
 ## 2026-09-30: flag-bit ablation — REVERTED (load-bearing, neutron +14%)
 
 **Theory**: with class-partitioned contexts, the token-kind flag bit might be

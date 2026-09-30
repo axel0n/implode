@@ -98,9 +98,16 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 30. **Nice-length early exit per level** `[S]` — skip DP/chain walk once a match exceeds
     the level's nice length. Status: `TODO`.
 31. **Block splitting by segment (Brotli-style)** `[R +3-8%]` — choose mode/params per
-    segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`.
+    segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`
+    (2026-09-30: pieces show 2x ratio spread = real heterogeneity, BUT cold pieces
+    total 373K vs 221K (history loss dominates) and per-window models lose on E4
+    table arithmetic (+18KB vs hoped −10KB). Needs content-adaptive 2–3 segments +
+    segmenter; no longer a quick build).
 32. **Fractional-bit DP with real rANS prices** `[R +0.5%]` — price with the exact
-    built tables (post-estimate) rather than `-log2` estimates. Status: `TODO`.
+    built tables (post-estimate) rather than `-log2` estimates. Status: `WONT`
+    (2026-09-30 audit: DP already prices with the exact encode tables at exact
+    −log2; residual is rANS quantization noise ~0.1-0.3%. The real DP pricing
+    gap is ctx-collapse (idea 24), not calibration).
 33. **Price short matches vs literals in greedy choice** `[R +0.5-1%]` — longest-wins
     takes len-4..7 matches that cost more bits than the literals they replace
     (M2 post-mortem: +16B text from extra short takes). Skip a short match when
@@ -229,8 +236,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     `price_off_same` warnings — plus an undocumented `lazy_ahead` change bundled
     in. Dropped via rebase; may return with exact pricing).
 75. **Homogeneity-guided estimate depth** `[S]` — classify 64KB prefix
-    (homogeneous/heterogeneous/mixed), estimate depth 1/2/3-4. estimate_hist is
-    ~55% of compress time. Status: `TODO`.
+    (homogeneous/heterogeneous/mixed), estimate depth 1/2/3-4. Status: `WONT`
+    (2026-09-30: 1.5-pass cut the estimate 30ms→2ms; the bottleneck this targeted
+    no longer exists).
 76. **Even-sampled histogram estimation** `[S]` — ~512KB even sample for >1MiB
     chunks instead of full estimate parse. Status: `REVERTED uncommitted`
     (2026-09-30: third variant of a twice-reverted class; b1/b2 read after the
