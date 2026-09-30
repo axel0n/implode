@@ -4,6 +4,18 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: flag-bit ablation — REVERTED (load-bearing, neutron +14%)
+
+**Theory**: with class-partitioned contexts, the token-kind flag bit might be
+redundant (halving tables). **Measured**: balanced text +1,663 (+0.75%),
+balanced rep +197, neutron rep **+14%**. The flag carries real signal —
+especially for DP literal pricing, which blew up nonlinearly (same family as
+every other literal-model perturbation: E5-lite, order-2, class-gate... the DP
+amplifies context changes through re-parsing). Reverted; unit tests (which
+assert flag behavior) caught it before bench did.
+
+---
+
 ## 2026-09-30: idea 81 class literal contexts (chunk v4) — DONE (net −2.6KB)
 
 **Built**: 8-class LUT + class-top-bits partition at identical table counts;

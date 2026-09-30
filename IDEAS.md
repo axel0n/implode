@@ -154,7 +154,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 ## F. Prefilters & transforms (47–54)
 
 47. **BWT for text chunks** `[R +5-10% on text]` — Burrows-Wheeler + MTF + move-to-front
-    RLE before LZ; classic text win. Status: `TODO`.
+    RLE before LZ; classic text win. Status: `WONT` (2026-09-30: measured literals
+    are only 5.8–6.9% of text bytes — 93%+ are matches. BWT clusters literals for
+    entropy coders but DESTROYS the matches LZ lives on; our literals are already
+    order-1/class-modeled. SA build would also cost the speed criterion. The +5-10%
+    estimate assumed an entropy-coder backend we don't have).
 48. **Generalized stride delta** `[R]` — audio has it; extend stride detection to any
     smooth data (sensors, telemetry). Status: `TODO`.
 49. **x86/ARM branch-call-jump (BCJ) filter** `[R +5-15% on executables]` — convert
