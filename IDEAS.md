@@ -1,4 +1,4 @@
-﻿# 70 Ideas to Make Implode's Models Way Better
+﻿# 76 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -46,7 +46,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 13. **Offset-shifted keys** `[R +5-15% on variable-prefix repetition]` — hash at `pos`
     *and* `pos+k` (k = 4..8); a hit at `pos+k` becomes literals + long match. The real
     fix for `line N:`-style data (salts alone can't match differing bytes).
-    Status: `TODO`.
+    Status: `TODO` (2026-09-30: greedy M1v2 tried with bit-cost pricing — REVERTED,
+    3.7x worse on repetitive: compared shifted vs primary *cost* without matching
+    *coverage*, diverting to fewer bytes. See log. May return as DP edges (#23)
+    where coverage is exact).
 14. **Multiple key lengths (4B + 8B tables)** `[R +2-5%]` — short table catches short
     matches the 8-byte key misses; standard zstd technique. Status: `TODO`.
 15. **Suffix array for Neutron** `[R +2-4% on repetitive]` — exact longest match,
@@ -197,6 +200,36 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 
 ---
 
+## I. New ideas (71+)
+
+71. **Extended direct length codes (v3 ladder)** `[R +0.2% text, +25-36% repetitive]` —
+    code `3..=66` directly (64 codes) + 7 slots tiling `67..=273` (chunk v3, v1/v2
+    ladder preserved for decode). A length-50 match paid 5 raw extra bits on every
+    occurrence (~51K such matches on repetitive ≈ 32KB). Status: `DONE`
+    (2026-09-29/30: fast rep −33.8%, balanced rep −25.2%, neutron rep −36.1%;
+    balanced repetitive now 1.93x zstd/3, meeting the ≤2x criterion; text −27–63B).
+72. **Match-length `-v` diagnostics** `[Q]` — `match_len_sum`/`match_len_over64` in
+    `Stats`, merged across chunks, printed as mean length + share over 64B. What
+    found the idea-71 mechanism (zero matches over 64B anywhere). Status: `DONE`.
+73. **Stack-buffer candidates + 8B rep compare** `[S +21%]` — `[Match; 32]`/`[u32; 32]`
+    stack buffers in `candidates()` (heap fallback on overflow), 8-byte
+    `read_unaligned`+XOR/`trailing_zeros` in `rep_lengths()`. Status: `DONE`
+    (2026-09-30: +21% text balanced A/B, byte-identical outputs, ratios unchanged).
+74. **Offset delta coding ("same as prev_off" symbol)** `[R]` — 225th offset symbol
+    for delta=0, per-chunk gate. Status: `REVERTED` (2026-09-30: neutral benches
+    ±1B, DP pricers never wired for the new symbol — dead `off_alphabet` /
+    `price_off_same` warnings — plus an undocumented `lazy_ahead` change bundled
+    in. Dropped via rebase; may return with exact pricing).
+75. **Homogeneity-guided estimate depth** `[S]` — classify 64KB prefix
+    (homogeneous/heterogeneous/mixed), estimate depth 1/2/3-4. estimate_hist is
+    ~55% of compress time. Status: `TODO`.
+76. **Even-sampled histogram estimation** `[S]` — ~512KB even sample for >1MiB
+    chunks instead of full estimate parse. Status: `REVERTED uncommitted`
+    (2026-09-30: third variant of a twice-reverted class; b1/b2 read after the
+    position advance — contexts of the wrong token — and no measured win).
+
+---
+
 ## I. Correctness, testing & UX (66–70)
 
 66. **Proptest fuzz suite (round-trip properties)** `[Q]` — property tests: random
@@ -228,4 +261,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-29 | P7 2-ahead lazy (lazier) | DONE. Stepped lookahead honoring lazy_ahead (moved 2-ahead to level ≥ 3; ≥4 is optimal anyway). Level-0 byte-identical (strong check). Level 3: text −1.3% beating zstd/3, repetitive +0.5%. |
 | 2026-09-29 | Idea 8 offset ctx by length (v3 14-row split) | REVERTED. Fully built (hist/encode/decode/gate/tests, 127 green incl. new off_ctx2 test) but all-worse: neutron rep +9.3% (80390->87863), text +0.15-0.26% all modes. 7 extra 224-symbol tables cost more than the split saves. Reverted to v2; baseline reproduces exactly. |
 | 2026-09-29 | E4 order-2 contexts | MACHINERY KEPT, DEFAULT REVERTED. 6-bit default +5.6% text (48 extra tables ≈ 244 B each). Exact buf-derived b1/b2 plumbing kept: fixed clamp divergence (−690/−67/−416 B). Re-enable behind E10. |
+| 2026-09-29/30 | Idea 71 v3 length ladder + match-length stats | DONE. 64 direct codes (3..66) + 7 slots; v1/v2 ladder frozen for decode; `-v` mean/over64 diagnostics. Rep −25–36% all modes (balanced 96,699→72,346, now 1.93x zstd/3 — ≤2x criterion MET); text −27–63B; 128 green incl. v1 golden + ladder tests. |
+| 2026-09-30 | Stack-buffer candidates + 8B rep compare | DONE. Other session's code, M1v2 smuggle removed. A/B worktree-verified: +21% text balanced (22.1→26.7 MB/s), byte-identical outputs, ratios unchanged. |
+| 2026-09-30 | M1v2 offset-shifted keys + bit pricing | REVERTED (never committed as such; found bundled in speedup commit). Analysis stands: 3.7x worse repetitive — shifted-vs-primary *cost* compared without matching *coverage*. Greedy M1 closed; DP-edges variant (#23) still open. |
+| 2026-09-30 | v4 offset delta coding | REVERTED via rebase-drop. Neutral benches (±1B), DP pricers never wired (dead-code warnings), undocumented lazy_ahead change bundled. Chunk version stays 3. |
+| 2026-09-30 | Even-sampled histogram estimation | REVERTED uncommitted (stash-dropped). Third variant of twice-reverted class; b1/b2-after-advance bug; no measured win. Estimate stays exact+serial. |
+
 

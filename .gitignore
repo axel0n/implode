@@ -3,6 +3,12 @@
 **/*.rs.bk
 Cargo.lock
 
+# Local benchmark scratch (untracked by policy; logs live in BENCHMARKS.md)
+bench_*.csv
+bench_*.md
+benchmark_output.txt
+results.md
+
 # IDE
 .vscode/
 .idea/

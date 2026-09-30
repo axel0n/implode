@@ -76,6 +76,11 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | 2-ahead lazy at level ≥ 3 (P7) | Stepped lookahead honoring lazy_ahead; level-0 byte-identical; L3 text −1.3% |
 | Windowed parallel greedy (S1) | ≤8 windows ≥256 KiB for single-chunk inputs ≥512 KiB; 64 KiB history tail; LDM off in workers; rep reset (decoder-scoped); threads=0 now auto in planner; same threads → same bytes |
 | M1 offset-shifted keys REVERTED (2026-09-28) | Bit-blind gain (byte cover vs bit cost) diverted cheap reps to far NEW matches; rep-feedback amplified noise ±2%. May return as DP edges (#23) with exact pricing |
+| M1v2 greedy REVERTED (2026-09-30) | Bit-cost pricing done right, still 3.7x worse: compared shifted vs primary cost without matching coverage (fewer bytes can cost fewer bits). Greedy M1 closed for good; DP edges only |
+| v4 offset delta coding REVERTED (2026-09-30) | 225th "same" symbol neutral end-to-end; DP never priced it; format bump unjustified. Chunk version stays 3 |
+| v3 length ladder (idea 71) | 64 direct codes (3..66) + 7 slots; v1/v2 ladder frozen for decode; repetitive −25–36%, ≤2x criterion met |
+| Stack-buffer candidates + 8B rep compare | A/B-verified +21% text balanced, byte-identical; M1v2 smuggle excised from the pick |
+| Estimate stays exact+serial (reaffirmed 2026-09-30) | Even-sampling variant dropped uncommitted (wrong-token contexts, no win); homogeneity-gated depth still open as idea 75 |
 
 ---
 

@@ -4,6 +4,24 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: session reconciliation + speedup verification (this entry)
+
+**Context**: a parallel session landed local commits (v3 ladder 9f868ee, v4 delta
+e7b21b6, speedup fe5e2b5, docs) plus uncommitted work (even-sampled estimate,
+IDEAS regen). Reconciled: v4 **dropped via rebase** (neutral benches, unwired DP
+pricers, bundled lazy change), sampling **stash-dropped** (buggy + unproven),
+IDEAS tracker **restored** from origin with history intact, M1v2 code excised
+from the speedup pick (analysis doc was right: coverage-blind pricing).
+
+**Speedup A/B** (git-worktree binaries, text balanced, 3 runs each):
+before 22.9/21.4/22.1 MB/s → after 26.2/24.6/29.3 MB/s (**+21%**), outputs
+byte-identical, ratios unchanged. Kept.
+
+**Scoreboard** (level 0): text ratio ✅ (balanced beats zstd/3; neutron 1.07x
+zstd/9); repetitive ✅ (balanced 1.93x zstd/3); speed ❌ (~4-5x zstd/3).
+
+---
+
 ## 2026-09-29: Benchmark run — text ratio BEAT holds, no code change
 
 **Command**: `cargo run --release -p implode-cli -- bench --corpus "C:\Users\porta\implode" --modes fast --modes balanced --modes neutron --level 0`
