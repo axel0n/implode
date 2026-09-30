@@ -4,6 +4,32 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 78 allocation-free best_match — DONE (walk −47%, identical bytes)
+
+**Built**: `best_match` walks the chain tracking the inline max (no Vec, no sort,
+no seen-set — chain positions are distinct so dedup removes nothing);
+`best_match_agrees_with_candidates_cap_1` sweeps periodic+random × fast/balanced
+configs at every position; `IMPLODE_PARSE_PROFILE` phase timers kept as
+diagnostic infra. 129 green.
+
+**Measured**: profiled walk 37.1→19.5ms (threads=1 text balanced); all corpus
+bytes byte-identical (expected — result provably equal, test locks it).
+Parse-phase split now: emit+catchup ~49%, walk ~22%, lazy ~12%, adv/rep ~8% each
+(of inflated profiled total). emit bucket holds idea33 pricing + pushes +
+catch_up inserts (stride-2 already proved inserts free).
+
+---
+
+## 2026-09-30: level-gated lazy (L0 off) — REVERTED (no speedup, −1.7% ratio)
+
+**Theory**: the 1-ahead lookahead doubles match-finder work per position; gating
+it to level ≥ 1 should speed L0. **Measured**: no speedup (40→48ms noise band),
+text +3,831B (+1.7%, loses the zstd/3 beat), repetitive +95B. The lookahead is
+gated by `len < 4*min_match` and rarely fires full walks — the theory was wrong
+about the cost center. Reverted uncommitted.
+
+---
+
 ## 2026-09-30: idea 18 rep-first early exit — REVERTED (chaotic cross-mode split)
 
 **Built**: reps tested before the chain walk; rep ≥ 4·min_match (lazy's own

@@ -1302,15 +1302,46 @@ fn parse_greedy_range(
     // when real price tables are present.
     let mut prev_was_lit = false;
     let mut prev_off = 1u32;
+    // Phase timers (diagnostic only): set IMPLODE_PARSE_PROFILE to print where the
+    // loop goes. Ratios between phases are what matter — the timers themselves
+    // roughly double iteration cost, so absolutes are inflated.
+    let pprof = std::env::var("IMPLODE_PARSE_PROFILE").is_ok();
+    let mut t_adv = 0u64;
+    let mut t_rep = 0u64;
+    let mut t_walk = 0u64;
+    let mut t_lazy = 0u64;
+    let mut t_total = 0u64;
+    let mut t_prev = if pprof { Some(std::time::Instant::now()) } else { None };
+    #[inline]
+    fn ns(t0: std::time::Instant) -> u64 {
+        t0.elapsed().as_nanos() as u64
+    }
 
     while pos < end {
+        if let Some(t) = t_prev {
+            let n = std::time::Instant::now();
+            t_total += n.duration_since(t).as_nanos() as u64;
+            t_prev = Some(n);
+        }
+        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
         mf.advance(pos);
         if let Some(l) = ldm.as_mut() {
             l.advance_to(pos);
         }
+        if pprof {
+            t_adv += ns(t0.unwrap());
+        }
+        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
         let rep_lens = rep_lengths(buf, pos, end, &reps, min_match);
+        if pprof {
+            t_rep += ns(t0.unwrap());
+        }
+        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
         let ldm_hit = ldm.as_ref().and_then(|l| l.find(pos)).filter(|m| m.len as usize >= min_match);
         let mf_hit = mf.best_match(pos).filter(|m| m.len as usize >= min_match);
+        if pprof {
+            t_walk += ns(t0.unwrap());
+        }
 
         // Priority: longest of the three, with ties going to the cheaper encoding.
         let mut choice: Option<(u32, Kind)> = None;
@@ -1363,6 +1394,7 @@ fn parse_greedy_range(
         // are covered by whatever we emit here, so it only ever costs a divert
         // decision, never a missed byte. Rep state is deliberately not advanced
         // (same approximation as the 1-ahead check always used).
+        let t_lazy0 = if pprof { Some(std::time::Instant::now()) } else { None };
         if lazy {
             if let Some((len, _)) = choice {
                 if len < 4 * min_match as u32 && pos + 1 + min_match <= end {
@@ -1403,10 +1435,16 @@ fn parse_greedy_range(
                         seqs.push(Seq::Lit(buf[pos]));
                         prev_was_lit = true;
                         pos += 1;
+                        if let Some(t) = t_lazy0 {
+                            t_lazy += ns(t);
+                        }
                         continue;
                     }
                 }
             }
+        }
+        if let Some(t) = t_lazy0 {
+            t_lazy += ns(t);
         }
 
         let Some((len, kind)) = choice else {
@@ -1481,6 +1519,19 @@ fn parse_greedy_range(
             l.advance_to(pos + len as usize);
         }
         pos += len as usize;
+    }
+    if pprof {
+        let t_emit = t_total.saturating_sub(t_adv + t_rep + t_walk + t_lazy);
+        eprintln!(
+            "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk={:.1}ms lazy={:.1}ms emit+catchup={:.1}ms total={:.1}ms",
+            end - start,
+            t_adv as f64 / 1e6,
+            t_rep as f64 / 1e6,
+            t_walk as f64 / 1e6,
+            t_lazy as f64 / 1e6,
+            t_emit as f64 / 1e6,
+            t_total as f64 / 1e6,
+        );
     }
     seqs
 }

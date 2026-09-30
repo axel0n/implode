@@ -502,8 +502,80 @@ impl<'a> MatchFinder<'a> {
     }
 
     /// Fast path used by greedy and lazy parsing: the best match at `pos`, or `None`.
+    ///
+    /// Identical results to `candidates(pos, 1).into_iter().next()` by construction —
+    /// longest wins, ties go to the smaller offset, the nice-length exit fires under
+    /// the same condition — but with no `Vec`, no sort and no seen-set: chain
+    /// positions are distinct, so offsets are distinct, so dedup can only remove
+    /// nothing. The greedy loop calls this once per position (plus once per lazy
+    /// lookahead), which is what makes the allocation and the `sort_by` worth
+    /// removing.
     pub fn best_match(&self, pos: usize) -> Option<Match> {
-        self.candidates(pos, 1).into_iter().next()
+        let min_match = self.cfg.min_match;
+        if pos + min_match as usize > self.data_end {
+            return None;
+        }
+        let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
+        let window = self.cfg.window as usize;
+        let depth = self.cfg.depth as usize;
+        let mut cur = self.head[self.hash(pos)];
+        let mut steps = 0usize;
+        let mut best: Option<Match> = None;
+        // Inline max with candidates()' tiebreak (longest; ties to smaller offset):
+        // order-independent, so the walk order doesn't matter, only the set.
+        let consider = |off: u32, len: u32, best: &mut Option<Match>| {
+            let replace = match *best {
+                None => true,
+                Some(b) => len > b.len || (len == b.len && off < b.offset),
+            };
+            if replace {
+                *best = Some(Match { offset: off, len });
+            }
+        };
+
+        'walk: while cur != 0 {
+            let cand = (cur - 1) as usize;
+            cur = self.chain[cand & self.chain_mask];
+            if cand >= pos {
+                continue; // defensive: never match forward
+            }
+            let off = pos - cand;
+            if off > window {
+                break;
+            }
+            // Optional 3-way chain walk: most matches already died on the first byte, so
+            // spending two chain hops to test three candidates is a net win when the
+            // chain is short relative to the budget.
+            let cand2 = if self.cfg.chain3 && steps + 2 <= depth && cur != 0 {
+                let c2 = (cur - 1) as usize;
+                cur = self.chain[c2 & self.chain_mask];
+                if c2 < pos && pos - c2 <= window {
+                    Some(c2)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            steps += if cand2.is_some() { 2 } else { 1 };
+
+            for c in [Some(cand), cand2].into_iter().flatten() {
+                let off = (pos - c) as u32;
+                let len = self.compare(pos, off as usize, max_len as u32);
+                if len >= min_match {
+                    consider(off, len, &mut best);
+                    // Nice-length early exit, best_match path only: a match this
+                    // long is worth taking without walking the rest of the chain.
+                    if len >= self.cfg.nice_len {
+                        break 'walk;
+                    }
+                }
+            }
+            if steps >= depth {
+                break;
+            }
+        }
+        best
     }
 
     /// Insert `pos` into the hash tables. The parse loops call this as they advance.
@@ -902,8 +974,37 @@ mod tests {
     }
 
     #[test]
-    fn finds_an_obvious_repeat() {
-        let data = b"ABCDEFGHABCDEFGHABCDEFGH".to_vec();
+    fn best_match_agrees_with_candidates_cap_1() {
+        // The allocation-free best_match must return exactly what the collecting
+        // path returns: longest wins, ties to the smaller offset. Sweep a mix of
+        // periodic, textual and random inputs at every position.
+        let mut periodic = Vec::new();
+        for i in 0..3000 {
+            periodic.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
+        }
+        let mut x: u32 = 7;
+        let random: Vec<u8> = (0..3000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for cfg in [Config::for_mode(crate::Mode::Fast, 0), Config::for_mode(crate::Mode::Balanced, 3)] {
+            for data in [&periodic, &random] {
+                let n = data.len();
+                let mut mf = MatchFinder::new(data, 0, n, cfg);
+                for pos in 0..n {
+                    mf.advance(pos);
+                    let fast = mf.best_match(pos);
+                    let slow = mf.candidates(pos, 1).into_iter().next();
+                    assert_eq!(fast, slow, "divergence at pos {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finds_an_obvious_repeat() {        let data = b"ABCDEFGHABCDEFGHABCDEFGH".to_vec();
         let mf = primed(&data, 0, 8, cfg_fast());
         let m = mf.best_match(8).expect("expected a match at pos 8");
         assert_eq!(m.offset, 8);

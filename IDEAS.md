@@ -1,4 +1,4 @@
-﻿# 77 Ideas to Make Implode's Models Way Better
+﻿# 78 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -236,6 +236,12 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     histogram the encoder builds models from. DP modes keep two-pass (optimality
     needs exact prices). Status: `DONE` (2026-09-30: text balanced 62→33ms,
     −246B; rep −119B; neutron untouched; deterministic).
+78. **Allocation-free best_match + parse-phase timers** `[S]` — `best_match` tracks
+    the inline max (longest; ties to smaller offset) instead of
+    `candidates(pos,1)`+sort+Vec; equivalence test sweeps periodic/random inputs
+    × two configs at every position. `IMPLODE_PARSE_PROFILE` prints per-phase
+    loop breakdown (adv/rep/walk/lazy/emit). Status: `DONE` (2026-09-30: walk
+    37→19.5ms profiled, ratios byte-identical).
 
 ---
 
@@ -276,6 +282,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | v4 offset delta coding | REVERTED via rebase-drop. Neutral benches (±1B), DP pricers never wired (dead-code warnings), undocumented lazy_ahead change bundled. Chunk version stays 3. |
 | 2026-09-30 | Even-sampled histogram estimation | REVERTED uncommitted (stash-dropped). Third variant of twice-reverted class; b1/b2-after-advance bug; no measured win. Estimate stays exact+serial. |
 | 2026-09-30 | Idea 77 1.5-pass greedy encode | DONE. Prefix-provisional prices + single full parse with inline exact hist. Text balanced 62→33ms (−246B), rep −119B, fast −13B, neutron byte-identical (DP path untouched). Deterministic across runs. 128 green. |
+| 2026-09-30 | Idea 78 allocation-free best_match | DONE. Inline max, equivalence test, parse-profile timers kept. Walk 37→19.5ms profiled; all bytes identical. 129 green. |
 
 
 
