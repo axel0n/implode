@@ -435,6 +435,9 @@ fn merge_stats(dst: &mut Stats, src: &Stats) {
     dst.stream_off += src.stream_off;
     dst.stream_rep += src.stream_rep;
     dst.stream_bits += src.stream_bits;
+    for (d, s) in dst.off_low_hist.iter_mut().zip(src.off_low_hist.iter()) {
+        *d += *s;
+    }
     dst.ldm_bytes += src.ldm_bytes;
     dst.offset_bits += src.offset_bits;
     dst.coded_bytes += src.coded_bytes;

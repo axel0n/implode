@@ -519,6 +519,16 @@ fn print_stats(s: &implode_core::pipeline::generic::Stats) {
         println!("  streams      : flag={} lit={} len={} off={} rep={} bits={} tables+hdr={}",
             s.stream_flag, s.stream_lit, s.stream_len, s.stream_off, s.stream_rep, s.stream_bits,
             s.coded_bytes.saturating_sub(streams));
+        let low_total: u64 = s.off_low_hist.iter().sum();
+        if low_total > 0 {
+            let mut top: Vec<(u64, usize)> =
+                s.off_low_hist.iter().enumerate().map(|(v, &c)| (c, v)).collect();
+            top.sort();
+            top.reverse();
+            let top4: Vec<String> =
+                top.iter().take(4).map(|(c, v)| format!("{v}:{c}")).collect();
+            println!("  off-low-nib  : [{}] ({} explicit offsets)", top4.join(" "), low_total);
+        }
     }
     if s.matches > 0 {
         println!("  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",

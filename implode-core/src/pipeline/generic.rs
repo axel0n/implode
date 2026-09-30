@@ -486,6 +486,11 @@ pub struct Stats {
     pub stream_off: u64,
     pub stream_rep: u64,
     pub stream_bits: u64,
+    /// Histogram of `offset & 15` over explicit-distance matches (idea 68).
+    /// The low nibble rides raw (4 bits per match, no model); if a few values
+    /// dominate — line-structured data repeats at a near-constant stride —
+    /// coding them pays for a 7th stream. Merged across chunks like the rest.
+    pub off_low_hist: [u64; 16],
     /// Bits spent coding distances.
     pub offset_bits: u64,
     /// Bytes in the finished chunk payload.
@@ -658,7 +663,11 @@ pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> u
     if bits <= 4 {
         let cls = LIT_CLASS_TABLE[prev_byte as usize] as usize;
         let from_class = if bits >= 2 { cls >> (4 - bits) } else { 0 };
-        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        // EXPERIMENT (uncommitted): flag ablation. If the token-kind bit carries
+        // no signal beyond the class, dropping it halves the tables for free.
+        let from_flag = 0;
+        // let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        let _ = prev_was_lit;
         return from_class | from_flag;
     }
     let flag = if prev_was_lit { 1usize } else { 0 };
@@ -1048,6 +1057,7 @@ fn collect_stats(seqs: &[Seq], stats: &mut Stats) {
                 stats.match_len_sum += len as u64;
                 stats.match_len_over64 += (len > 64) as u64;
                 stats.offset_bits += offset_cost_bits(off);
+                stats.off_low_hist[(off & 15) as usize] += 1;
             }
             Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => {
                 stats.matches += 1;
@@ -1063,6 +1073,7 @@ fn collect_stats(seqs: &[Seq], stats: &mut Stats) {
                 stats.match_len_sum += len as u64;
                 stats.match_len_over64 += (len > 64) as u64;
                 stats.offset_bits += offset_cost_bits(off);
+                stats.off_low_hist[(off & 15) as usize] += 1;
             }
         }
     }
