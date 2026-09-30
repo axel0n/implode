@@ -397,7 +397,7 @@ impl<'a> MatchFinder<'a> {
         let mut heap_seen: Option<Vec<u32>> = None;
 
         // Helper to check if an offset is already in the seen list
-        let mut seen_contains = |off: u32, seen: &[u32], n: usize| -> bool {
+        let seen_contains = |off: u32, seen: &[u32], n: usize| -> bool {
             for i in 0..n {
                 if seen[i] == off {
                     return true;
@@ -407,7 +407,7 @@ impl<'a> MatchFinder<'a> {
         };
 
         // Helper to push a candidate
-        let mut push_candidate = |off: u32, len: u32,
+        let push_candidate = |off: u32, len: u32,
                                    stack_out: &mut [Match; STACK_CAP], stack_n: &mut usize,
                                    stack_seen: &mut [u32; STACK_CAP], seen_n: &mut usize,
                                    heap_out: &mut Option<Vec<Match>>, heap_seen: &mut Option<Vec<u32>>| {

@@ -159,6 +159,17 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 
 ---
 
+## Documentation & Reproducibility
+
+| Decision | Rationale |
+|----------|-----------|
+| `prompt.md` is the single source of truth (mission, §0 handoff, §2 hard stop criteria, §9 commit/push discipline) | Enables resuming on any machine from git alone; stale `FORMAT.md`/`results.md`/`workflow.*`/`revolutionary_ideas.md` removed |
+| Pinned benchmark blobs (`corpus/*/all.bin`) are tracked; corpus source trees stay gitignored | A fresh clone must measure byte-identical inputs; third-party trees stay out of the repo. `.gitattributes` marks them binary |
+| `lit_ctx` flag ablation REVERTED (2026-09-30) | The token-kind bit carries real signal — dropping it was worse on every compressible corpus (neutron repetitive +14%). Docs claimed the revert but the code had not been reverted; code is now the truth |
+| Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v4) are authoritative; `FORMAT.md` was materially stale and removed |
+
+---
+
 ## Non-Goals (Explicit)
 
 | Decision | Rationale |

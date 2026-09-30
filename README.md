@@ -63,15 +63,18 @@ Levels `0..9` tune effort within each mode (higher = more search, slower).
 
 ---
 
-## Benchmarks (2026-09-26, Ryzen 7950X, zstd 1.5.6, xz 5.8.4)
+## Benchmarks (2026-09-30, level 0, zstd 1.5.6, xz 5.8.4)
 
-| Corpus | Best Tool | Implode Best | Gap |
-|--------|-----------|--------------|-----|
-| **Text** (1.8 MiB) | xz/-9e 0.095 | **Balanced 0.125** | +31% |
-| **Repetitive** (2.8 MiB) | xz/-6 0.008 | Fast 0.028 | 3.7× |
-| **Incompressible** (200 KiB) | zstd/1 1.000 | All 1.001 | ~0% |
+| Corpus | Implode fast | Implode balanced | Implode neutron | Best competitor |
+|--------|-------------|------------------|-----------------|-----------------|
+| **Text** (1.8 MiB) | 0.1357 | **0.1229** | 0.1134 | xz/-9e 0.0949 |
+| **Repetitive** (2.8 MiB) | 0.0200 | 0.0220 | 0.0186 | xz/-6 0.0077 |
+| **Incompressible** (200 KiB) | 1.0006 | 1.0006 | 1.0006 | zstd/1 1.0001 |
 
-> **Note**: Balanced mode **ties zstd/3 on text** (0.1246 vs 0.1243). Neutron fixed from 0.64 → 0.029 on repetitive data. Speed is 5-10× slower than zstd; see [BENCHMARKS.md](BENCHMARKS.md) for roadmap.
+> **Status**: Balanced text **beats zstd/3** (0.1229 vs 0.1243). Compress speed is ~2×
+> zstd/3 for fast, ~3× for balanced. The active goals and the hard "do not stop" criteria
+> live in [prompt.md](prompt.md); every measured run is logged in
+> [BENCHMARKS.md](BENCHMARKS.md).
 
 ---
 
@@ -93,12 +96,15 @@ implode compress file.txt --dict prose  # docs/markdown
 
 ## Format
 
-See [FORMAT.md](FORMAT.md) for byte-level specification.
+The `.vdx` wire format is defined by the code: `implode-core/src/format.rs` (container,
+`FORMAT_VERSION = 1`) and `implode-core/src/pipeline/generic.rs` (chunk payload versions
+v1–v4). Backward compatibility is a hard invariant — older files must always decode.
 
 Key points:
 - Magic: `VDX1`
 - Chunked (2/4/8 MiB per mode)
-- 5 rANS streams per chunk (Flag, Literal, Length, Offset, Offset-Low)
+- rANS symbol streams per chunk: Flag, Literal, Length-new, Length-rep, Offset, Offset-low
+  (chunk v1 had a single Length stream; all versions decode)
 - xxHash64 checksum
 - Dictionary fingerprint in TLV
 
@@ -121,15 +127,42 @@ cargo fmt --all
 
 ```
 implode/
-├── implode-core/      # Library (LZ, rANS, format, pipelines)
+├── implode-core/      # Library (LZ, rANS, format, pipelines, built-in dicts)
 ├── implode-cli/       # CLI binary
-├── corpus/            # Benchmark corpora (gitignored)
-├── .tools/            # zstd.exe, xz.exe (gitignored)
-├── FORMAT.md          # Format specification
-├── DECISIONS.md       # Design rationale
+├── corpus/*/all.bin   # Pinned benchmark blobs (committed; identical on every clone)
+├── .tools/            # zstd.exe, xz.exe (gitignored; optional, PATH fallback)
+├── prompt.md          # Agent mission + hard stop criteria (read first)
+├── IDEAS.md           # Idea tracker (TODO/DOING/DONE/WONT + log)
+├── DECISIONS.md       # Design rationale / settled decisions
 ├── BENCHMARKS.md      # Append-only benchmark log
 └── README.md          # This file
 ```
+
+---
+
+## Continue on Another Machine
+
+The repo is self-contained: state, corpus, and dictionaries all travel in git. On a fresh
+machine:
+
+```bash
+git clone https://github.com/portal112/implode-engine.git
+cd implode-engine
+rustup toolchain install stable                  # Rust 1.75+ (developed on 1.97.1)
+cargo build --release --workspace
+cargo test --workspace --release                 # expect all green
+# optional competitor tools (bench falls back to PATH if absent):
+#   Windows: winget install zstd xz    macOS: brew install zstd xz    Linux: apt install zstd xz
+target/release/implode bench --corpus . --modes fast --modes balanced --modes neutron --level 0
+```
+
+Then read [`prompt.md`](prompt.md): its **§0 HANDOFF** block states the current HEAD,
+criteria status, and next actions; **§1** has the authoritative benchmark baselines; **§2**
+has the hard stop criteria. Resume the top open lever in §5.
+
+Working agreement (enforced by `prompt.md` §9): every change is a small, green, committed
+unit that updates `IDEAS.md` + `BENCHMARKS.md` + `DECISIONS.md` + the HANDOFF block, and is
+pushed with `git push origin master` before you leave the machine.
 
 ---
 

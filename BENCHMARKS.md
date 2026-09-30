@@ -2,6 +2,10 @@
 
 Append-only log of every benchmark run. Each entry: date, change, corpus, modes, results, analysis.
 
+> Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
+> Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1–v4).
+
 ---
 
 ## 2026-09-30: analysis block — closures and next-build evidence

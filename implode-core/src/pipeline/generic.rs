@@ -663,11 +663,9 @@ pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> u
     if bits <= 4 {
         let cls = LIT_CLASS_TABLE[prev_byte as usize] as usize;
         let from_class = if bits >= 2 { cls >> (4 - bits) } else { 0 };
-        // EXPERIMENT (uncommitted): flag ablation. If the token-kind bit carries
-        // no signal beyond the class, dropping it halves the tables for free.
-        let from_flag = 0;
-        // let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
-        let _ = prev_was_lit;
+        // Token-kind flag is load-bearing: dropping it (flag ablation, 2026-09-30)
+        // was worse on every compressible corpus (neutron repetitive +14%).
+        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
         return from_class | from_flag;
     }
     let flag = if prev_was_lit { 1usize } else { 0 };

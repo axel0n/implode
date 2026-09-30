@@ -7,7 +7,6 @@ Cargo.lock
 bench_*.csv
 bench_*.md
 benchmark_output.txt
-results.md
 
 # IDE
 .vscode/
@@ -29,9 +28,11 @@ bench3.csv
 bench_final.md
 bench_final.csv
 
-# Corpus data (large, regenerated)
-corpus/
-!.gitkeep
+# Corpus data (third-party source trees are local; never commit them)
+# Pinned benchmark blobs ARE tracked so every clone measures identical bytes.
+/corpus/**
+!/corpus/*/
+!/corpus/*/all.bin
 
 # Tools (downloaded binaries)
 .tools/

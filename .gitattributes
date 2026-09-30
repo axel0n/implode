@@ -2,3 +2,6 @@
 # never apply CRLF conversion to them.
 implode-core/tests/data/* binary
 *.vdx binary
+# Pinned benchmark blobs must be byte-identical on every platform.
+corpus/**/all.bin binary
+*.dict binary

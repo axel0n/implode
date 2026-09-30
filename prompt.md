@@ -1,327 +1,350 @@
-# Implode Engine — Agent Prompt
+# Implode Engine — Agent Mission (single source of truth)
 
-## Goal
+> You are the engineer for **Implode**, a Rust LZ + rANS compression engine that writes the
+> `.vdx` container. Your job is not to "try ideas." Your job is to make the best general
+> purpose compressor in existence and **you may only stop when the hard criteria in §2 are
+> all met in a single clean measured run.**
 
-Beat competitors (zstd, xz) by producing **smaller files in less time**.
-
-## Execution Protocol
-
-**Do NOT stop after each idea.** Work through ALL improvements in a single continuous session. For each idea:
-1. Implement it
-2. Run `cargo test --workspace --release` — if it fails, fix it
-3. Run `cargo test --release -p implode-core --lib bench` — if it doesn't help, revert it
-4. **Immediately move to the next idea**
-
-Do not ask for confirmation. Do not summarize what you did. Do not stop to report progress. Keep going until every idea in this file is either implemented with passing tests, or explicitly marked as WONT with a reason.
+Read this file every session. It supersedes every other document. If any other file or note
+contradicts this one, this one wins. Do not ask for confirmation. Do not stop to report
+progress. Do not summarize. Implement, test, measure, keep or revert, repeat.
 
 ---
 
-## Performance Gaps (2026-09-26, Ryzen 7950X)
+## 0. RESUME ON A FRESH MACHINE — read this first
 
-| Metric | Implode Best | Competitor Best | Gap |
-|--------|-------------|-----------------|-----|
-| Text ratio | 0.1246 (Balanced) | 0.0949 (xz/-9e) | **+31% worse** |
-| Repetitive ratio | 0.0291 (Neutron) | 0.0077 (xz/-6) | **3.8x worse** |
-| Speed (text) | 129 ms | 15 ms (zstd/3) | **8.6x slower** |
-| Speed (repetitive) | 57 ms | 12 ms (zstd/3) | **4.8x slower** |
+This repo is built to be cloned onto any machine (e.g. a school laptop) and continued with
+zero oral history. Everything needed to resume lives in git: this file, `IDEAS.md` (tracker),
+`BENCHMARKS.md` (log), `DECISIONS.md` (rationale), and `git log` (exact history).
 
-### Root Causes
-1. **Entropy coder is slow**: byte-at-a-time rANS, no SIMD, no interleaving
-2. **Match finder is approximate**: hash chains miss matches that exact methods find
-3. **No transforms**: no BWT, no BCJ, no RLE — one algorithm for everything
-4. **Parser is shallow**: lazy 1-ahead, no true optimal parsing on repetitive data
+### Bootstrap a fresh clone
+```bash
+git clone https://github.com/portal112/implode-engine.git
+cd implode-engine
+rustup toolchain install stable          # project developed on Rust 1.97.1 (1.75+)
+cargo build --release --workspace
+cargo test --workspace --release         # MUST be all green before you touch anything
+# competitor tools for the bench (optional; the harness falls back to PATH):
+#   Windows: winget install zstd xz   |  scoop install zstd xz
+#   macOS:   brew install zstd xz
+#   Linux:   sudo apt install zstd xz
+target/release/implode bench --corpus . --modes fast --modes balanced --modes neutron --level 0
+```
+Or run the helper: `scripts/bootstrap.ps1` (Windows) / `sh scripts/bootstrap.sh` (Unix) —
+it builds, tests, checks for zstd/xz, and runs the bench in one step.
+The pinned benchmark blobs (`corpus/*/all.bin`) and the built-in dictionaries
+(`implode-core/dict/*.dict`) are committed, so the build and bench are identical on every
+machine. Do **not** commit the third-party corpus source trees or `.tools/` binaries.
 
----
+### Determine state — in this order, every session
+1. `git status` — must be clean. If not, finish or revert; never continue on a dirty tree.
+2. Read the HANDOFF block in §0.1.
+3. `git log --oneline -20` — what landed recently.
+4. `cargo test --workspace --release` and one bench run — establish ground truth. Never
+   trust a remembered number.
+5. Scan `IDEAS.md` statuses; pick the highest-payoff open lever from §5.
 
-## Design Constraints (Do NOT Violate)
-
-These are settled decisions. Read `DECISIONS.md` for full rationale.
-
-### Format & Container
-- Magic `VDX1`, version u8, little-endian fixed header, big-endian TLV
-- xxHash64 for checksum (not CRC32, not SHA-256)
-- Independent chunks (not linked blocks) — enables parallel decode
-- 5 separate rANS streams: Flag, Literal, Length, Offset, Offset-Low
-- rANS reversed encoding: `x = (x/f)*L + (x%f) + c`
-- `SCALE_BITS = 12`, `L = 4096`, `STATE_LO = 1<<23`, `RENORM_SHIFT = 19`
-- `UNIFORM_PRIOR = 1` added to every histogram (panic-free encode)
-- `MAX_MATCH_LEN = 273`, `OFF_ALPHABET = 224`, `OFF_CTX = 6` (7 rows)
-- TLV lengths as u32 varint, chunk entry = 16B (u64/u32/u32)
-
-### LZ Matching
-- Hash-chain matcher (NOT suffix array, NOT binary tree)
-- **`BtMatchFinder` was REMOVED** — degenerate BST by construction, O(n²) on repetitive. Do NOT re-add it.
-- Fast = Greedy, Balanced = Lazy (1-ahead), Neutron = Optimal DP
-- `lazy_ahead = 1` (2 at level≥6), `lazy_min_gain = 1` (2 at level≥3)
-- Depth = 1+level (Fast), 8+3×level (Balanced), 32+12×level (Neutron)
-- Match window: 1MiB (Fast), 8MiB (Balanced), 64MiB (Neutron)
-- `DP_BLOCK = 1MiB`, `probe_lengths`: 3..8, max, max-1, powers of 2
-- 4 repeat offsets + `REP0_SHORT`
-- Multi-salt hash tables (`MultiHashMatchFinder`) — does NOT match differing bytes; offset-shifted keys are the follow-up
-- **Balanced optimal DP gated at level ≥ 4** — text +7.6%, periodic −7.6%. Default level 0 unchanged.
-
-### LDM
-- Separate hash table, step grid, single-slot frontier
-- Enabled for Balanced/Neutron ≥ 8MiB
-- Step = 2 (Balanced), 1 (Neutron); key = 8B (Balanced), 12B (Neutron)
-- `looks_promising()` heuristic avoids building on random data
-
-### Entropy Coding
-- Table-based rANS, branch-light hot loop
-- Two-pass encode (estimate → build → encode)
-- `estimate_hist` uses cheap parse (depth=2/6, no LDM)
-- Literal contexts: 1/3/4 bits (Fast/Balanced/Neutron)
-- Offset contexts: order-1 by `off_ctx(prev_off)`
-- `price_off_avg` = context-weighted mean (DP doesn't track prev_off)
-
-### Dictionaries
-- 2 built-in: text (code), prose (docs)
-- Trainer = greedy frequent n-gram, `df * (len - 2.5)` scoring
-- 64 KiB target, min_docs=2, n-gram 4..48
-- Dictionary = prefix to match finder buffer
-- `DICT_FINGERPRINT` TLV (8B) for mismatch detection
-
-### Parallelism
-- `PARALLEL_THRESHOLD = 4MiB` (below: single-threaded)
-- Chunk size: 2/4/8 MiB (Fast/Balanced/Neutron)
-- 64 KiB alignment for hash chain alignment
-- Verify on by default (round-trip correctness > performance)
-
-### Non-Goals
-- No real media pipelines (stubs only)
-- No GUI / network / encryption
-- No `std::simd` / nightly features — must compile on Rust stable
-- No COVER trainer (greedy n-gram is sufficient for v0.1)
+### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
+<!-- HANDOFF:START -->
+- **HEAD**: `git log -1` (this cleanup commit) — reverted the `lit_ctx` ablation, cleaned
+  warnings, pinned the bench corpus, and wrote this mission.
+- **Criteria**: C1 ✅ (130 tests green); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
+  **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~2.0–2.2×;
+  C8/C10 ❓ not yet measured.
+- **Next 3 actions**: 1) confirm fresh-clone bench reproduces §1; 2) **idea 23 (k-best
+  rep-exact DP)** — highest-value lever for C4/C5; 3) idea 24 (order-1 offset pricing in DP).
+- **In-flight**: none (tree clean).
+- **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
+  pushing; never force-push.
+<!-- HANDOFF:END -->
 
 ---
 
-## Improvement Ideas (All, Deduplicated)
+## 1. Authoritative state (re-measure every session; these are the 2026-09-30 baselines)
 
-### Entropy Coder
+Corpus is pinned (do not edit it): `text` 1,800,493 B, `repetitive` 2,838,894 B,
+`incompressible` 200,000 B, `_dictsrc` (dictionary source). Competitors pinned in `.tools/`:
+zstd 1.5.6, xz 5.8.4. Level 0 unless stated.
 
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| E1 | **SIMD rANS decode** — 4-8 interleaved streams, branch-free renormalize | 3-5x decode | TODO |
-| E2 | **Interleaved rANS encode** — 4-way interleaving for ILP in hot loop | 2x compress | TODO |
-| E3 | **tANS for flag stream** — 8-symbol alphabet ideal for tabled ANS | +1% ratio, faster | TODO |
-| E4 | **Order-2 literal contexts for Neutron** — 6-8 context bits (prev 2 bytes + flag) | +2-4% ratio | TODO |
-| E5 | **Context mixing (PAQ-lite) for literals** — mix 2-3 weak contexts with learned weights | +3-7% on text | TODO |
-| E6 | **RLE-aware literal precode** — detect runs, code (byte, count) instead of N literals | +1-3% on runs | TODO |
-| E7 | **Offset context by match length** — long matches skew far, short skew near | +1-2% ratio | TODO |
-| E8 | **Length context by match kind (rep vs new)** — different distributions | +1% ratio | TODO |
-| E9 | **16-bit rANS precision option** — `SCALE_BITS=16` for large chunks | +0.5-1% ratio | TODO |
-| E10 | **Compress model tables** — default-table fallback: 1 flag bit instead of full table | +0.2-0.5% small files | TODO |
-| E11 | **Adaptive (single-pass) entropy coding** — forward-adaptive rANS with periodic resync | 1.5x compress | TODO |
+| Corpus | Implode fast | Implode balanced | Implode neutron | zstd/3 | zstd/9 | zstd/19 | xz |
+|---|---|---|---|---|---|---|---|
+| text | 0.1357 (244,398) | 0.1229 (221,193) | 0.1134 (204,208) | 0.1243 | 0.1075 | 0.0982 | 0.0949 (xz -9e) |
+| repetitive | 0.0200 (56,911) | 0.0220 (62,548) | 0.0186 (52,705) | 0.0132 | 0.0163 | 0.0094 | 0.0077 (xz -6) |
+| incompressible | 1.0006 | 1.0006 | 1.0006 | 1.0001 | — | — | 1.0004 |
 
-### Match Finder
+Compress speed right now: fast text ≈ 2.0–2.2× zstd/3, balanced text ≈ 3× zstd/3.
+The parse loop is the cost center (the histogram estimate is ~2ms after the 1.5-pass
+change, idea 77); rANS is a small share. 93% of text bytes are matches — literal-side
+ratio ideas are largely spent.
 
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| M1 | **Offset-shifted keys** — hash at `pos` AND `pos+k` (k=4..8); hit at `pos+k` = literals + long match | +5-15% repetitive | TODO |
-| M2 | **Multiple key lengths (4B + 8B tables)** — short table catches what 8B misses | +2-5% ratio | TODO |
-| M3 | **Suffix array for Neutron** — exact longest match, no chain-depth cutoff | +2-4% repetitive | TODO |
-| M4 | **Lazy + optimal hybrid** — lazy prefilter marks "easy" regions, DP only on hard windows | +1% ratio | TODO |
-| M5 | **Rep-aware candidate boosting** — test rep distances before chain walk | Speed | TODO |
-| M6 | **32-byte long-match fast path** — memcmp-style 32B compare before 8B loop | Speed | TODO |
-| M7 | **Warm tables across chunks** — carry last N KiB of match history across boundaries | +0.5-1% ratio | TODO |
-| M8 | **Content-defined chunking** — split at low-entropy boundaries (Rabin) instead of fixed sizes | +1-3% ratio | TODO |
-| M9 | **Dictionary key deduplication** — skip re-inserting identical dict keys | Speed | TODO |
-
-### Parser
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| P1 | **k-best DP states (rep-exact parsing)** — carry K rep states instead of one approximation | +1-3% ratio | TODO |
-| P2 | **True order-1 offset pricing in DP** — track `prev_off` in DP state | +1-2% ratio | TODO |
-| P3 | **Optimal parsing for Balanced** — run DP at Balanced effort with fewer candidates | +2-3% ratio | DONE (level ≥ 4) |
-| P4 | **Bidirectional DP** — forward-backward pass to fix horizon effects at DP_BLOCK boundaries | +0.5-1% ratio | TODO |
-| P5 | **Learned price corrections** — calibrate `price_*` against actual rANS output sizes | +1-2% ratio | TODO |
-| P6 | **Adaptive probe set** — scale `probe_lengths` with remaining length and level | +0.5% ratio | TODO |
-| P7 | **2-ahead lazy (lazier)** — look two positions ahead | +1-2% on text | TODO |
-| P8 | **Nice-length early exit per level** — skip DP/chain walk once match exceeds nice length | Speed | TODO |
-| P9 | **Block splitting by segment (Brotli-style)** — choose mode/params per segment | +3-8% ratio | TODO |
-| P10 | **Fractional-bit DP with real rANS prices** — price with exact built tables | +0.5% ratio | TODO |
-
-### LDM
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| L1 | **LDM below 8 MiB (adaptive threshold)** — enable when estimator sees long-range structure | +1-5% mid-size | TODO |
-| L2 | **Backward match extension for LDM** — extend LDM hits backward to true start | +1-2% ratio | TODO |
-| L3 | **Multi-grid LDM (several steps)** — 2-3 step grids catch periods single grid aliases | +1% ratio | TODO |
-| L4 | **LDM with offset-shifted keys** — same idea as M1 for LDM table | +1-2% ratio | TODO |
-| L5 | **Content-defined LDM anchors (Rabin)** — anchor on content fingerprints | +2-4% big files | TODO |
-| L6 | **LDM hit coalescing** — merge adjacent LDM hits into one token | +0.5% ratio | TODO |
-
-### Dictionaries
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| D1 | **Real COVER trainer (suffix-array)** — proper COVER with segment-growth accounting | +5-10% with dict | TODO |
-| D2 | **Per-content-type dictionaries** — ship code, prose, binary, csv dicts | Ratio | TODO |
-| D3 | **Auto-dictionary selection** — compress sample with each dict, keep best | +2-5% ratio | TODO |
-| D4 | **Dictionary slicing per chunk** — use only relevant dict slice per chunk | Speed | TODO |
-| D5 | **Dictionary prime for offset/length models** — like dict-primed literals but for offsets | +0.5% ratio | TODO |
-| D6 | **Dictionary diffs (delta vs built-in)** — ship 1 KiB diffs instead of 64 KiB | QoL | TODO |
-| D7 | **Word-level dictionary tokens** — multi-byte common words as single symbols | +2-4% on text | TODO |
-| D8 | **Self-dictionary (train from file itself)** — first MB trains dict applied to rest | +5-15% big files | TODO |
-
-### Prefilters & Transforms
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| T1 | **BWT for text chunks** — Burrows-Wheeler + MTF + RLE before LZ | +5-10% on text | TODO |
-| T2 | **Generalized stride delta** — extend stride detection to any smooth data | Ratio | TODO |
-| T3 | **BCJ filter (x86/ARM)** — convert relative addresses to absolute | +5-15% on executables | TODO |
-| T4 | **Word-tokenizing text transform** — split words/punctuation into separate streams | +3-6% on prose | TODO |
-| T5 | **RLE prefilter for runs** — collapse long runs pre-LZ | +2-5% on runs | TODO |
-| T6 | **Bit-plane separation for media** — separate MSB/LSB planes | Ratio on media | TODO |
-| T7 | **Palette detection for images** — detect ≤256 colors, map to indices | Ratio on images | TODO |
-| T8 | **PNG-style row filters for 2D data** — Sub/Up/Average/Paeth predictors | Ratio on images | TODO |
-
-### Format & Container
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| F1 | **Cross-chunk (linked) blocks option** — allow matches across chunk boundaries | +1-2% ratio | TODO |
-| F2 | **Shared model tables across chunks** — 1-bit flag "same as last" | +0.5-1% small files | TODO |
-| F3 | **Delta-coded chunk table** — smaller headers on many-chunk files | Tiny ratio | TODO |
-| F4 | **Seekable index** — periodic sync points for random access | QoL | TODO |
-| F5 | **Streaming mode (unknown size)** — emit chunks without knowing total size | QoL | TODO |
-| F6 | **Extended repeat slots (8 reps)** — 8 repeat offsets for highly periodic data | +0.5% ratio | TODO |
-
-### Speed & Parallelism
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| S1 | **Parallel match finder (sharded tables)** — shard hash tables by hash prefix | 2-4x compress | TODO |
-| S2 | **Zero-copy pipeline** — slice-based buffers, no concat/copy between stages | Speed | TODO |
-| S3 | **Parse+encode pipelining** — overlap DP parse of block N+1 with rANS encode of block N | Speed | TODO |
-| S4 | **Tiny-input fast path (fixed tables)** — skip model estimation under ~4 KiB | Speed | TODO |
-| S5 | **PGO + LTO release builds** — profile-guided optimization on benchmark corpus | 10-20% speed | TODO |
-
-### Smart Engine Thinking (SET)
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| SET1 | **Feature extraction** — analyze first 64KB: entropy, match density, periodicity, data type | Foundation | TODO |
-| SET2 | **Strategy registry** — each technique behind common interface (LzRans, BwtRans, DeltaRleRans, BcjLzRans, RleRans, DictLzRans, Store) | Foundation | TODO |
-| SET3 | **Strategy selector** — map features to strategies | Core | TODO |
-| SET4 | **Trial compressor** — try 2-3 strategies on 256KB sample, pick smallest | Core | TODO |
-| SET5 | **Suffix Automaton for Neutron** — exact optimal parsing, O(n) build, ~16MB per 8MB chunk | Beats xz repetitive | TODO |
-
-### Correctness & UX
-
-| # | Idea | Impact | Status |
-|---|------|--------|--------|
-| C1 | **Proptest fuzz suite** — property tests: random inputs round-trip in every mode/level/dict/filter | QoL | TODO |
-| C2 | **Differential fuzzing vs zstd** — same input, compare decoded bytes under mutation | QoL | TODO |
-| C3 | **`implode doctor`** — per-chunk cost breakdown + diagnosis | QoL | TODO |
-| C4 | **Auto mode selection** — sample input, pick mode/level/dict automatically | QoL | TODO |
-| C5 | **WASM decompression target** — browser-side .vdx decode | QoL | TODO |
+**Current blockers to clear before anything else**
+1. **`HEAD` is test-broken.** The `lit_ctx` flag-ablation is still in committed code
+   (`implode-core/src/pipeline/generic.rs`, the `bits <= 4` branch sets `from_flag = 0`)
+   even though the commit/BENCHMARKS log claims it was reverted. `cargo test` currently
+   reports **128 passed, 2 failed**. The ablation is measurably worse on every compressible
+   corpus (neutron repetitive **+14%**, neutron text +1.5%, balanced text +0.75%,
+   fast text +0.25%). **Actually revert the code** (not just the docs): restore
+   `let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };` and get the
+   suite green. The failing unit tests are correct guardrails — never weaken them.
+2. Two `unused_mut` warnings in `implode-core/src/lz/matcher.rs` (~lines 400, 410). Clean up.
+3. Truth sources: `IDEAS.md` = idea tracker (statuses are authoritative **and change** —
+   re-check an idea's status immediately before you build it); `DECISIONS.md` = settled
+   rationale; `BENCHMARKS.md` = append-only log. There is **no** `FORMAT.md`: the wire
+   format's truth lives in `implode-core/src/format.rs` and `pipeline/generic.rs`
+   (chunk payload versions **v1–v4**, container `FORMAT_VERSION = 1`, all old files decode).
+4. **This repo may be edited by a parallel session.** Re-run `git status` and
+   `cargo test` before and after every change; never assume a number or status is current.
 
 ---
 
-## Implementation Order
+## 2. HARD STOP CRITERIA — the ONLY reason to stop is that all of these are green
 
-Work through in this sequence. Each is independent enough to land separately.
+Measure in one clean run. A single red line means you keep working. No exceptions, no
+partial credit, no "good enough."
 
-**Phase 1 — Speed (biggest gap)**:
-1. E1 + E2: SIMD rANS (4-way interleave decode + encode)
-2. S1: Parallel match finder (sharded tables)
-3. S5: PGO + LTO release builds
+| # | Criterion | Must be |
+|---|---|---|
+| **C1** | Correctness | `cargo test --workspace --release` **and** `cargo test --workspace` fully green (≥130 tests, plus new ones); all golden files `v1..v4` decode byte-exact |
+| **C2** | No regressions | every corpus × every mode within **+0.5%** of the §1 baseline bytes |
+| **C3** | Text ratio — beat zstd/19 | best mode ≤ **0.0982** and balanced ≤ **0.1075** |
+| **C4** | Repetitive ratio — beat zstd/19 | best mode ≤ **0.0094** and fast ≤ **0.0132** |
+| **C5** | Ratio — ultimate (beat xz) | text ≤ **0.0949** (xz -9e) and repetitive ≤ **0.0077** (xz -6) |
+| **C6** | Speed — fast | fast text **and** fast repetitive compress ≤ **2.0× zstd/3** (median of ≥5 runs) |
+| **C7** | Speed — balanced | balanced text ≤ **2.5× zstd/3** (median of ≥5 runs) |
+| **C8** | Decode | text decode throughput ≥ zstd/3 decode on the same data |
+| **C9** | Incompressible | all modes ≤ **1.0005** (container overhead only) |
+| **C10** | Dictionary path | with the best built-in/trained/auto-selected dict, text is **≥3% smaller** than no-dict at equal mode, round-trips, and never regresses repetitive/incompressible |
 
-**Phase 2 — Ratio on repetitive (3.8x gap)**:
-4. M1: Offset-shifted keys
-5. SET5: Suffix Automaton for Neutron
-6. P1: k-best DP states (rep-exact parsing)
+**Mission accomplished** = C1–C10 all green simultaneously. Until then the mission is not
+finished and you do not stop.
 
-**Phase 3 — Ratio on text (31% gap)**:
-7. T1: BWT for text chunks
-8. E5: Context mixing (PAQ-lite) for literals
-9. P7: 2-ahead lazy parser
-10. E4: Order-2 literal contexts for Neutron
+**Milestone ladder** (prove progress, do not stop at a rung):
+1. Everything green except ratios → then attack C3/C4.
+2. Text ≤ 0.1075 and repetitive ≤ 0.0094 (beat zstd/9 text, zstd/19 rep) → attack C5.
+3. C1–C4 + C6–C10 green → attack C5 (beat xz).
 
-**Phase 4 — SET (unique differentiator)**:
-11. SET1: Feature extraction
-12. SET2: Strategy registry
-13. SET3: Strategy selector
-14. SET4: Trial compressor
-
-**Phase 5 — Remaining ideas**:
-15. All remaining E/M/P/L/D/T/F/S/C ideas in priority order
-
----
-
-## Code Conventions
-
-### Style
-- Rust edition 2021, stable only (no nightly features)
-- `opt-level = 3`, `lto = "fat"`, `codegen-units = 1` in release
-- Extensive doc comments on all public items (see existing code for style)
-- Module-level `//!` docs explaining the "why"
-- Function-level `///` docs with examples where non-obvious
-
-### Safety
-- `unsafe` only for `read_unaligned` in match comparison hot loops
-- All unsafe blocks must have a SAFETY comment
-- No `std::simd` (not on stable yet)
-
-### Testing
-- **118+ tests must pass** before any change lands
-- Run: `cargo test --workspace --release`
-- Every new feature needs unit tests
-- Round-trip tests are mandatory (compress → decompress → compare)
-- Property tests with `proptest` for fuzz coverage
-- Corruption detection tests (bit flips, truncation)
-
-### Benchmarking
-- Run: `cargo test --release -p implode-core --lib bench`
-- Compare against zstd (levels 1,3,9,12,19) and xz (-6, -9, -9e)
-- Log every result in `BENCHMARKS.md` (append-only)
-- Never claim improvement without benchmark proof
-
-### Documentation
-- Update `DECISIONS.md` for every design choice
-- Update `BENCHMARKS.md` with every benchmark run
-- Update `FORMAT.md` if the container format changes
+### Anti-gaming rules (violating these is failure, not victory)
+- Never weaken, delete, or retarget a test to make a change pass. If a test fails, the
+  **code** is wrong (or the test encodes a stale contract you must argue for in DECISIONS.md).
+- Never disable round-trip verification (`verify` stays on by default).
+- Never edit the corpus, the pinned competitor versions, or the benchmark harness's
+  honesty rules. Never cherry-pick modes/corpora/levels to look good.
+- Never mark an idea `WONT` to avoid work; `WONT` requires a measured reason in the log.
+- Never change wire state (rANS precision, context partition, length ladder, table layout,
+  frequency normalization) without a chunk-version bump and a golden-compat test.
+- **"Deferred" / "exhausted" / "WONT" is never an exit.** WONT only blocks a *specific
+  mechanism* that was measured and failed; it does not shrink the mission. You may not
+  declare victory by closing ideas, declaring a side exhausted, or deferring work. The
+  only terminal state is §2 all-green.
+- Do not treat a docs-only commit as a fix. If BENCHMARKS.md says "reverted" but the code
+  still has the change (or tests fail), the code is the truth — fix the code.
+- Never stop at "analysis complete" or "next-build evidence". Analysis that does not move a
+  §2 number is setup, not progress. Implement the next lever.
 
 ---
 
-## Critical Invariants
-
-1. **Round-trip correctness above all**: every change must pass all tests
-2. **Backward compatibility**: old `.vdx` files must still decompress
-3. **No silent corruption**: `verify = true` by default
-4. **Chunk independence**: each chunk decodes independently (parallel decode)
-5. **Model wire format**: frequency tables are delta-coded varints, must stay stable
-6. **rANS invariants**: state bounds, renorm thresholds, reversed encoding — see `rans.rs` docs
-7. **Do NOT re-add `BtMatchFinder`**: removed 2026-09-28, degenerate BST by construction
-
----
-
-## Success Criteria
-
-**Beat zstd** (not just tie):
-- Speed: within 2x of zstd/3 on text
-- Ratio: within 1.5x of zstd/9 on text
-- Repetitive: within 2x of zstd/3
-
-**Beat xz** on ratio:
-- Text: BWT + context mixing
-- Repetitive: SAM + optimal parse
-
-**Unique selling point**:
-- SET: no other compressor auto-selects algorithms per file
+## 3. Non-negotiable invariants (break one and you have broken the product)
+1. **Round-trip correctness above all.** Compress → decompress → byte-equal, every mode,
+   level, dict, filter.
+2. **Backward compatibility forever.** Every `.vdx` ever written must still decode
+   (`CHUNK_VERSION_MIN = 1`, golden files are the contract).
+3. **Chunk independence** for parallel decode (no cross-chunk dependencies).
+4. Stable Rust only — **no nightly, no `std::simd`**. `unsafe` only for `read_unaligned`
+   in hot compare loops, each with a `SAFETY:` comment.
+5. Do **NOT** re-add `BtMatchFinder` (position-keyed BST, O(n²) by construction — removed).
+6. Section of DECISIONS.md is binding: read it before changing a settled mechanism.
+7. If a byte the decoder derives a table from changes, it is **format**, not a tuning
+   knob. Version it.
 
 ---
 
-## Notes for the Agent
+## 4. Execution protocol — one change at a time, prove it or lose it
 
-- Run tests after EVERY change: `cargo test --workspace --release`
-- Benchmark after every significant change: `cargo test --release -p implode-core --lib bench`
-- If a change doesn't help, revert it — don't keep code for its own sake
-- The engine values correctness over performance — never trade correctness for speed
-- When in doubt, read `DECISIONS.md` — it explains why things are the way they are
-- `BtMatchFinder` was removed for being O(n²) — hash chain is strictly better
-- Multi-salt hash tables do NOT match differing bytes — offset-shifted keys are the fix for that
+```
+for each candidate change:
+  1. Implement it (smallest coherent change that can be measured alone).
+  2. cargo test --workspace --release          # fix or it never lands
+  3. Record an A/B baseline: target/release/implode.exe bench \
+       --corpus . --modes fast --modes balanced --modes neutron --level 0
+  3b. For C10 / dictionary work, also measure the dict path (bench --dicts, or
+      compress --dict text|prose|file) and report the no-dict vs dict delta.
+  4. Keep it ONLY if it improves ≥1 §2 criterion and no corpus/mode regresses > 0.5%.
+     Otherwise revert it completely (git restore / rebase-drop — no half-reverted states).
+  5. Append the run to BENCHMARKS.md; set the status in IDEAS.md; add a row to
+     DECISIONS.md for any design choice. Commit with a one-line rationale + measured delta.
+  6. Immediately start the next change.
+```
+
+- **No uncommitted experiments at session end.** Every session must end on a green
+  `cargo test` + reproducible bench, with the tree clean.
+- **Speed numbers:** ≥5 runs, report the **median**; state bytes are identical across runs
+  (determinism is a requirement).
+- **A/B over claims:** compare against the immediately preceding commit, not a remembered
+  number. Use a worktree if you need two binaries side by side.
+- Corroborate a surprising win with a second independent run before believing it.
+
+### How to fix things — triage playbook
+- **Unit test fails:** the test encodes a contract; the code broke it. Fix code. Only if the
+  contract is genuinely obsolete, change it *and* document why in DECISIONS.md.
+- **Round-trip mismatch:** encode and decode disagree on a derived context. This is the
+  classic class (context must come from the coded-buffer tails, never stale tracked copies).
+  Run the round-trip property test, diff the parse, and read `lit_ctx`-style functions first.
+- **Golden (`v1..v4`) fails:** you changed wire state without a version bump. Either gate it
+  behind a new chunk version with a legacy path, or drop the change. Do not ignore the golden.
+- **Ratio regressed in one mode only:** reps/estimate models are coupled — a greedy priority
+  flip shifts downstream slot history and estimate histograms, flipping sign by mode. Revert
+  and reach the goal with exact pricing (DP), not heuristics.
+- **Speed regressed:** profile before guessing: `IMPLODE_PROFILE=1` (per-chunk
+  hist/parse/encode) and `IMPLODE_PARSE_PROFILE=1` (adv/rep/walk/choice/lazy/consume).
+  The answer is usually in the parse/estimate loop, not rANS.
+- **Incompressible grew:** you added container overhead. Keep it ≤ 1.0005.
+
+---
+
+## 5. How to optimize — the lever menu, ordered by expected payoff
+
+### Tier A — repetitive ratio, the biggest remaining gap (C4, C5)
+Reps are measurably **under-chosen**. Greedy rep flips are closed (see §6). The sanctioned
+lever is **exact DP pricing**:
+- **#23 k-best DP states (rep-exact parse):** carry K rep states instead of one `dp_reps`
+  approximation. This is the replacement for every reverted greedy rep trick. Highest value.
+- **#24 true order-1 offset pricing in DP:** track `prev_off` in the DP state; kill
+  `price_off_avg`. Directly targets offset cost on periodic data.
+- **#26 bidirectional DP:** forward/backward pass to remove `DP_BLOCK` horizon effects.
+- **#28 adaptive probe set** and **#30 nice-length exit per level:** cheaper DP without
+  losing candidates.
+- **#27 learned price corrections:** calibrate `price_*` against measured rANS output sizes.
+  (**#32 fractional-bit DP is WONT** — the DP already prices with exact encode tables at
+  exact −log2; the real gap is context collapse, idea 24.)
+- **#60 extended repeat slots (8 reps):** cheap coding win on highly periodic data.
+- **#20 warm match history across chunks**, **#21/#37 content-defined chunking/anchors:**
+  recover matches killed at arbitrary cuts.
+
+### Tier B — text ratio (C3, C5)
+- **Dictionaries are under-exploited (audit's "exhausted" was about priming, not training).**
+  Priming (#1) is done/neutral-at-scale and #43 is E5-risky, but the trainer itself is still
+  greedy n-gram, so **#39 real COVER trainer** and **#41 auto-dictionary selection** remain
+  open and carry the real upside. Note the pinned corpora are single-chunk, so **#46
+  self-dictionary** won't show up on them — measure it on a large multi-chunk file. Also
+  **#45 word-level dictionary tokens**. Low risk, real payoff (C10).
+- **#40 per-content-type dicts**, **#43 dict-primed offset/length models** (measure carefully
+  — same dilution family as the reverted E5 prior).
+- **#10/#56 compress/share model tables** to make richer context models affordable; only
+  then re-enable **#5 order-2 contexts, 6–8 bits** (machinery already exists, default reverted
+  for table cost).
+- **#50/#45 word-tokenizing transform** for prose.
+- **#49 BCJ filter** for executables and **#48 stride delta** for smooth data (new content
+  classes, not just the pinned corpus).
+
+### Tier C — speed, the thin margin (C6, C7, C8)
+- **Estimated depth is a solved problem:** the histogram estimate is ~2ms after the
+  1.5-pass change (idea 77), so **#75 is WONT** — do not re-attempt estimate sampling.
+  Speed work lives in parse + encode + decode, not estimation.
+- **#63 parse+encode pipelining** (overlap DP parse of block N+1 with rANS encode of N).
+- **#61 sharded parallel match finder** (windowed parallel greedy already landed; true
+  intra-chunk sharding is still open).
+- **#64 tiny-input fixed tables**, **#62 zero-copy pipeline**, **#65 PGO+LTO** (recipe lives
+  in BENCHMARKS.md; ratios must stay byte-identical).
+- Decode: **#2 SIMD rANS** / branch-light loops, Huffman literals for the literal stream.
+  Measure decode first; the prior interleave attempt lost 10%.
+
+### Tier D — the differentiator (SET) and moonshots (only after C3–C5 are close)
+- **SET1–SET4:** feature extraction (entropy, match density, periodicity, data type) →
+  strategy registry → selector → trial compressor. This is the unique selling point: no
+  production compressor auto-selects algorithm per file.
+- **#31 block splitting by segment:** real heterogeneity exists (256KB pieces span
+  0.13–0.25 ratio) but cold-history loss dominates and per-window model tables are
+  expensive. Only pursue with a content-adaptive 2–3 segment segmenter, not fixed windows.
+- Moonshots, in order of practicality: **recursive compression of model tables/headers**,
+  **grammar-based compression (Re-Pair)** for highly repetitive/structured data,
+  **per-stream coder selection** (rANS/Huffman/Golomb), **bit-level LZ** for media.
+  Gate each behind a trial on a sample with a 1-bit fallback so it can never lose.
+
+---
+
+## 6. Known dead ends — do NOT retry (all measured; see BENCHMARKS.md / DECISIONS.md)
+- **Interleaved/lane-striped rANS (E1/E2):** −10% decode (dispatch > ILP gain).
+- **Offset-shifted keys, greedy (M1/M1v2):** coverage-blind, chaotic ±2%; DP edges only.
+- **Multi-length keys (M2):** short takes lose to literals; solved by idea 33 pricing.
+- **Context mixing / PAQ-lite (E5, idea 6):** per-symbol cost exceeds gain.
+- **16-bit rANS precision (idea 10):** wire break; needs a true versioned dual decoder.
+- **Offset context split by length (idea 8):** all-worse; table cost dominates.
+- **Rep-first early exit (idea 18):** fast +12%, neutron +42%; same rep-chaos family.
+- **Even-sampled/prefix histogram estimation:** misprices periodic data; exact stays unless
+  gated by homogeneity (**#75 is WONT**); see §5 Tier C.
+- **Level-gated lazy at L0:** no speedup, −1.7% ratio.
+- **`lit_ctx` flag ablation:** strictly worse everywhere (§1 blocker — revert the code).
+- **BWT for text (idea 47):** literals are only ~6% of text; BWT clusters literals but
+  destroys the matches LZ lives on. WONT.
+- **Coded off-low bits / per-nibble offset streams:** measured off-low nibbles are ~uniform
+  (no structure to exploit); dead with evidence.
+- **Position-keyed binary tree (`BtMatchFinder`):** O(n²); never re-add.
+
+---
+
+## 7. How to beat each opponent (playbook)
+- **zstd/3** is the speed bar and a weak ratio. Beat it on ratio already (balanced text) and
+  drive **fast mode ≤ 2×** its time. Its wins come from Huffman literals + a lean parse.
+- **zstd/19** is the ratio bar you must beat (C3/C4). It is slow; you have more time budget.
+  Match it with DP (Tier A) + dictionaries (Tier B) + model-table compression (#10).
+- **xz -9e / xz -6** is the ultimate ratio bar (C5). LZMA wins with a range coder, true
+  optimal parse, binary-tree match finding, and BCJ/Delta transforms. Your path: rep-exact
+  DP + exact offset pricing + better match discovery + model-table compression + transforms.
+  Do not attempt a positional BST; use adaptive probing / suffix-structure equivalents.
+- **Decode:** the format is serial per chunk by design; win by per-symbol cost (Huffman
+  literals, larger tables behind a version gate, SIMD where stable).
+- **Corpus-specific:** repetitive = rep/offset modeling (Tier A); text = literals + dicts
+  (Tier B); incompressible = passthrough/raw-store (never expand, C9).
+
+---
+
+## 8. Session checklist (do this before touching code)
+1. `git status` — **must be clean.** If dirty, resolve experiments (revert or finish) first.
+2. Revert the `lit_ctx` ablation if still present (§1).
+3. `cargo test --workspace --release` — establish green.
+4. Run the bench, record the current baseline in BENCHMARKS.md (byte counts + medians).
+5. Pick the highest-payoff open lever from §5, implement, and iterate per §4.
+6. End every session clean, green, committed, and pushed (see §9). Never leave a broken
+   or uncommitted tree for the next agent or the next machine.
+
+---
+
+## 9. Commit, push & organization discipline (non-negotiable)
+
+You are not done with a change until it is committed. The next session — possibly on another
+machine — must be able to `git pull` and resume with zero context.
+
+### Commit rules
+- **One coherent change per commit.** Commit as soon as it is green and measured. Do not
+  batch a day of work into one commit.
+- Message format: `<type>(<area>): <what> (idea N) — <measured delta>`
+  e.g. `feat(parser): k-best rep-exact DP (idea 23) — balanced rep -8.2%, text -0.1%`.
+  Types: `feat|fix|perf|refactor|docs|test|chore`.
+- A commit is only valid if `cargo test --workspace --release` is green **at that commit**.
+  Never commit a red tree. If an experiment fails, `git restore` it — do not stash-and-leave.
+- Every behavior-changing commit must touch, in the same commit:
+  `BENCHMARKS.md` (append the run) · `IDEAS.md` (idea status) · `DECISIONS.md` (one row if a
+  design choice changed) · the §0.1 HANDOFF block.
+- `git status` must be empty whenever you pause.
+
+### Push rules (multiple machines/sessions share this repo)
+- Before starting: `git pull --rebase origin master`.
+- Before leaving a machine: `git push origin master`. If offline, commit locally and push as
+  soon as you reconnect — never let unpushed local commits be the only copy.
+- **Never** force-push or rewrite shared history; another machine or session may have it.
+  Resolve with rebase, never `--force`.
+- If `git status` shows uncommitted files you did not create, STOP and reconcile — do not
+  commit or discard someone else's work.
+
+### Organization rules
+- Source: `implode-core/src/**` (library), `implode-cli/src/**` (CLI). Keep modules focused.
+- Tests: unit tests in-module; integration/golden in `implode-core/tests/`.
+- Docs: exactly these five top-level files — `prompt.md`, `README.md`, `IDEAS.md`,
+  `DECISIONS.md`, `BENCHMARKS.md`. Do not add scratch `.md`/`.txt` files; benchmark scratch is
+  gitignored and all results go into `BENCHMARKS.md`.
+- Never commit `target/`, `.tools/`, corpus source trees, or `*.log`.
+- Keep `corpus/*/all.bin` byte-identical; never edit or regenerate it (it invalidates every
+  logged comparison). Changing the corpus is a deliberate re-baseline: update all of §1 and
+  log it.
+
+**The only finish line is §2.** Go make it win.
