@@ -477,6 +477,16 @@ pub struct Stats {
     pub match_len_over64: u64,
     /// Bytes covered by LDM matches.
     pub ldm_bytes: u64,
+    /// Bytes per rANS stream (flag/lit/len/off/rep-lengths/raw-bits), encode side.
+    /// Surfaced by `-v` as the cost breakdown (half of idea 68 `implode doctor`):
+    /// it says directly which stream to attack next. Decode-side stats leave
+    /// these zero (the decoder rebuilds them but nobody prints them there).
+    pub stream_flag: u64,
+    pub stream_lit: u64,
+    pub stream_len: u64,
+    pub stream_off: u64,
+    pub stream_rep: u64,
+    pub stream_bits: u64,
     /// Bits spent coding distances.
     pub offset_bits: u64,
     /// Bytes in the finished chunk payload.
@@ -904,7 +914,7 @@ impl GenericTextBinaryPipeline {
         collect_stats(&seqs, &mut stats);
 
         let t_enc = std::time::Instant::now();
-        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start)?;
+        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats)?;
         let payload = assemble(&streams, &models, params, seqs.len(), data.len(), dict.payload.len());
         let dt_enc = t_enc.elapsed();
         if std::env::var("IMPLODE_PROFILE").is_ok() {
@@ -1151,8 +1161,9 @@ const REP_PRIORITY_MIN: u32 = 16;
 /// number (literals) alternates with a ~50B rep every line, so counting tokens
 /// would never see density where match structure is 100% rep-driven. Any New or
 /// Ldm counts against. Short streams (<16 matches) default to longest-wins.
-/// No new parse state — the emitted tokens ARE the history, so encode, estimate
-/// and windows can never disagree.
+/// (10/16 measured identical — no further headroom there; 12 stays as the
+/// conservative choice.) No new parse state — the emitted tokens ARE the
+/// history, so encode, estimate and windows can never disagree.
 fn rep_dense(seqs: &[Seq]) -> bool {
     let mut reps = 0u32;
     let mut n = 0u32;
@@ -2286,12 +2297,12 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
 /// will see them — see [`lit_ctx`].
-fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) -> Result<Vec<u8>> {
+fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats) -> Result<Vec<u8>> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
     // Lengths split by kind (idea E8): explicit-distance matches here, repeat
-    // lengths in `rep_lens` (static model, own stream — see below).
+    // lengths in `rep_lens` (second adaptive table, own stream — see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
@@ -2369,7 +2380,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
     if !flag_syms.is_empty() {
         let mut enc = RansEncoder::default();
         enc.put_run(&flag_syms, |_| &models.flag);
-        put_stream(&mut out, &enc.finish()?);
+        stats.stream_flag += put_stream(&mut out, &enc.finish()?) as u64;
     } else {
         put_stream(&mut out, &[]);
     }
@@ -2381,7 +2392,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
         let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
         let mut enc = RansEncoder::default();
         enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
-        put_stream(&mut out, &enc.finish()?);
+        stats.stream_lit += put_stream(&mut out, &enc.finish()?) as u64;
     } else {
         put_stream(&mut out, &[]);
     }
@@ -2390,7 +2401,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
     if !len_syms.is_empty() {
         let mut enc = RansEncoder::default();
         enc.put_run(&len_syms, |_| &models.len_new);
-        put_stream(&mut out, &enc.finish()?);
+        stats.stream_len += put_stream(&mut out, &enc.finish()?) as u64;
     } else {
         put_stream(&mut out, &[]);
     }
@@ -2399,24 +2410,22 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize) ->
         let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
         let mut enc = RansEncoder::default();
         enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
-        put_stream(&mut out, &enc.finish()?);
+        stats.stream_off += put_stream(&mut out, &enc.finish()?) as u64;
     } else {
         put_stream(&mut out, &[]);
     }
 
-    // Repeat lengths: own stream, static model (never transmitted — see build).
-    // Sixth stream, so this is chunk version 2 on the wire; v1 files carry five
-    // streams and decode through the version gate in `decode_chunk`.
+    // Repeat lengths: own stream under the second adaptive table (chunk v2).
     let rep_syms: Vec<usize> = rep_lens.iter().map(|&c| c as usize).collect();
     if !rep_syms.is_empty() {
         let mut enc = RansEncoder::default();
         enc.put_run(&rep_syms, |_| &models.len_rep);
-        put_stream(&mut out, &enc.finish()?);
+        stats.stream_rep += put_stream(&mut out, &enc.finish()?) as u64;
     } else {
         put_stream(&mut out, &[]);
     }
 
-    put_stream(&mut out, &bit_enc.finish());
+    stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
     Ok(out)
 }
 
@@ -2460,9 +2469,10 @@ fn collect_off(offs: &mut Vec<u16>, bits: &mut BitWriter, prev_off: u32, off: u3
     }
 }
 
-fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) {
+fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
     put_varint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
+    bytes.len()
 }
 
 /// Prefix a payload with the chunk header and the frequency tables.

@@ -514,6 +514,12 @@ fn print_stats(s: &implode_core::pipeline::generic::Stats) {
     println!("  ldm matches  : {} ({} bytes)", s.ldm_matches, s.ldm_bytes);
     println!("  literal bytes: {} ({:.1}% of input)", s.literal_bytes, pct(s.literal_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
     println!("  matched bytes: {} ({:.1}% of input)", s.matched_bytes, pct(s.matched_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
+    let streams = s.stream_flag + s.stream_lit + s.stream_len + s.stream_off + s.stream_rep + s.stream_bits;
+    if streams > 0 {
+        println!("  streams      : flag={} lit={} len={} off={} rep={} bits={} tables+hdr={}",
+            s.stream_flag, s.stream_lit, s.stream_len, s.stream_off, s.stream_rep, s.stream_bits,
+            s.coded_bytes.saturating_sub(streams));
+    }
     if s.matches > 0 {
         println!("  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",
             s.match_len_sum as f64 / s.matches as f64, s.match_len_over64, pct(s.match_len_over64, s.matches));
