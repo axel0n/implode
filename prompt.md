@@ -46,13 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `git log -1` (this cleanup commit) — reverted the `lit_ctx` ablation, cleaned
-  warnings, pinned the bench corpus, and wrote this mission.
-- **Criteria**: C1 ✅ (130 tests green); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~2.0–2.2×;
-  C8/C10 ❓ not yet measured.
-- **Next 3 actions**: 1) confirm fresh-clone bench reproduces §1; 2) **idea 23 (k-best
-  rep-exact DP)** — highest-value lever for C4/C5; 3) idea 24 (order-1 offset pricing in DP).
+- **HEAD**: `test(golden): v2/v3/v4 back-compat anchors` (this commit) — fixture.bin +
+  v2/v3 worktree-built encodings + verify-on v4; 130 lib + 4 golden green in release
+  AND debug; ablation-era v4 correctly rejected and regenerated clean.
+- **Criteria**: C1 ✅ (130+4 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
+  **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9×
+  median, balanced ~2.7×; C8/C10 ❓ not yet measured.
+- **Next 3 actions**: 1) **idea 23 (k-best rep-exact DP)** — Tier A top lever for
+  C4/C5; 2) idea 24 (order-1 offset pricing in DP); 3) C10 dict-path measurement.
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

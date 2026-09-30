@@ -1,7 +1,15 @@
-//! Back-compatibility anchor: a chunk file written by chunk-format version 1 must
-//! still decode after the encoder moves on. The `.vdx`/`.bin` pair in `data/`
-//! was produced by the v1 encoder; if this test ever fails, a format change
-//! broke the wire-compat invariant — revert, don't "fix" the test.
+//! Back-compatibility anchors: chunk files written by every historical chunk-format
+//! version must still decode after the encoder moves on. The `.vdx`/`.bin` pairs
+//! in `data/` were produced by the v1/v2/v3/v4 encoders respectively (balanced,
+//! level 0; v2+ share `fixture.bin`, v1 has its own larger input). If any test
+//! here ever fails, a format change broke the wire-compat invariant — revert,
+//! don't "fix" the test.
+//!
+//! Version coverage:
+//! - v1: five streams, one length model, legacy length ladder + legacy lit partition.
+//! - v2: six streams (split rep lengths), legacy ladder + legacy partition.
+//! - v3: v2 streams + extended direct length codes (64 direct + 7 slots).
+//! - v4: v3 streams + class-partitioned literal contexts.
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -13,4 +21,32 @@ fn version_1_file_still_decodes() {
     let want = include_bytes!("data/v1balanced.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v1 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v1 round trip diverged");
+}
+
+/// v2balanced.vdx exercises the split-length-stream gate (two length tables).
+#[test]
+fn version_2_file_still_decodes() {
+    let file = include_bytes!("data/v2balanced.vdx");
+    let want = include_bytes!("data/fixture.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v2 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v2 round trip diverged");
+}
+
+/// v3balanced.vdx exercises the extended length ladder gate (64 direct codes).
+#[test]
+fn version_3_file_still_decodes() {
+    let file = include_bytes!("data/v3balanced.vdx");
+    let want = include_bytes!("data/fixture.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v3 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v3 round trip diverged");
+}
+
+/// v4balanced.vdx exercises the class-partition literal gate (and the current
+/// encoder round-trips its own output, belt and suspenders with `verify`).
+#[test]
+fn version_4_file_still_decodes() {
+    let file = include_bytes!("data/v4balanced.vdx");
+    let want = include_bytes!("data/fixture.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v4 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v4 round trip diverged");
 }

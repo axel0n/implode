@@ -317,6 +317,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Idea 79 fast-mode package | DONE. Gate off, prefix skip, depth 2, greedy push. Fast text −5% at 1.93x median (criterion MET); rep +14% to 1.52x (within budget). 129 green. |
 | 2026-09-30 | Idea 80 coverage-aware rep priority | DONE. rep_best + density/price gates. Balanced rep −13.05%, text −130B, rest identical. 129 green. |
 | 2026-09-30 | Idea 81 class literal contexts (v4) | DONE. 8-class LUT, legacy gate, golden green. Net −2.6KB (neutron text −1.3%). 131 green. |
+| 2026-09-30 | v2/v3/v4 golden anchors (C1) | DONE. Fixture + worktree-built old encoders + verify-on v4. Ablation-era v4 correctly rejected, regenerated. 130 lib + 4 golden green release AND debug. |
 
 
 
