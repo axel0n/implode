@@ -1,113 +1,231 @@
-﻿# Practical Ideas — Cycle 1
+﻿# 70 Ideas to Make Implode's Models Way Better
 
-Generated from BENCHMARKS.md, workflow.state, IDEAS.md, and bench_final.md.
-Current gaps: text 0.1246 vs zstd/3 0.1243 (need to BEAT), repetitive 0.020 vs zstd/3 0.013 (1.5x worse), speed ~4x slower.
+"Models" = everything statistical: literal/offset/length distributions, match finder,
+parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
+status: `TODO` / `DOING` / `DONE` / `WONT` (with reason). Ratio impact is estimated;
+everything lands only with a green suite + benchmark entry.
 
----
-
-## Idea 1: Offset Delta Coding for Repetitive Data
-
-**Rationale**: The repetitive corpus ("line N: the quick brown fox..." x 50000) has a constant offset (the line length) for nearly every match. Currently we code absolute offsets via order-1 contexts (6 rows x 224 symbols). For repetitive data, the offset distribution is extremely concentrated — most matches use the same offset. Coding `delta = current_off - prev_off` instead of absolute offset would turn a ~8-12 bit symbol into a 1-bit "same as last" flag for the vast majority of matches. The repetitive gap is 1.5x (0.020 vs 0.013), and this directly targets the encoding efficiency per match, which BENCHMARKS.md identifies as the root cause ("the remaining 3-4x gap to xz on repetitive is encoding efficiency per match, not match discovery").
-
-**Expected impact**: 10-20% on repetitive ratio (0.020 → 0.016-0.018), neutral on text (gated). This is the highest-impact idea for the biggest gap.
-
-**Approach**:
-1. Add a `prev_off` field to the offset encoder/decoder state
-2. For each offset symbol, first code a 1-bit flag: "same as prev_off" (delta=0) or "different"
-3. If "different", code the delta value (which is smaller than absolute offset, so fewer bits)
-4. Gate behind a per-chunk flag: if the estimate pass detects >50% of matches share the same offset, enable delta coding; else use absolute
-5. The gate flag rides in the chunk header (1 bit in the existing flags byte)
-
-**Files to touch**: `offset.rs` (encoder/decoder), `histogram.rs` (estimate pass detection), `chunk.rs` (header flag), `models.rs` (delta context)
-
-**Risk**: Delta coding adds a branch in the hot loop. If the gate is wrong (non-repetitive data), the flag bit costs 1 bit per match with no savings. The estimate pass must be accurate. Wire format change needs a chunk version bump with v2/v3 golden tests.
+Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected gain.
 
 ---
 
-## Idea 2: 3-Ahead Lazy for Balanced
+## A. Entropy models (1–12)
 
-**Rationale**: P7 (2-ahead lazy) already landed: level 3 text -1.3%, beating zstd/3 outright. The lazy parser currently looks ahead `lazy_ahead` positions (1 or 2). Extending to 3-ahead is a trivial change with diminishing but real returns. The #25 data shows optimal DP (which is effectively N-ahead) gives +7.6% on text — every step toward more lookahead captures part of that gap. We're only 0.3% behind zstd/3 on text (0.1246 vs 0.1243); this small push could put us clearly ahead.
-
-**Expected impact**: 0.3-0.8% on text ratio (0.1246 → 0.1236-0.1242), clearly beating zstd/3. Neutral on repetitive (already at 2-ahead there).
-
-**Approach**:
-1. Change `lazy_ahead` for Balanced from 2 to 3 at level >= 3
-2. The lazy loop already iterates `1..=lazy_ahead` — no structural change needed
-3. Add a unit test proving level 0-2 output is byte-identical
-4. Benchmark at level 3 on text and repetitive
-
-**Files to touch**: `config.rs` (lazy_ahead value), `parser.rs` (if any hardcoded assumptions about max lookahead)
-
-**Risk**: Minimal — this is a one-line config change building on proven machinery. The only risk is that 3-ahead might slightly hurt repetitive (2-ahead already showed +0.5% there), but the gate at level >= 3 means level 0 is unaffected.
-
----
-
-## Idea 3: Uniform Sampling for Estimate Pass
-
-**Rationale**: The profile (BENCHMARKS.md 2026-09-28) shows hist-estimate at 44ms of 109ms total serial compress time — it's the single largest cost. Sampled estimation (256 KiB prefix) was tried and reverted because the prefix misprices periodic data (+13% repetitive). But *uniform* sampling (every Nth byte throughout the file) avoids the prefix bias: it sees the whole file's structure, just at lower resolution. With PARALLEL_THRESHOLD and PGO already landed, the estimate pass is the next speed bottleneck. Cutting it 3-4x would bring text from ~60ms to ~30ms, closing the speed gap to zstd/3 (15ms) significantly.
-
-**Expected impact**: 2-3x faster estimate pass (44ms → 12-15ms), ~30% faster overall compress on text. Ratio impact expected <0.5% (sampling loses some match diversity in the model).
-
-**Approach**:
-1. In `estimate_hist`, instead of processing every byte, process every 4th byte (stride=4)
-2. The estimate pass already uses a cheap parse (depth=2/6, no LDM) — stride sampling composes with this
-3. Scale histograms by 4x after sampling to maintain correct frequency estimates
-4. Gate: only sample for chunks > 256 KiB (small chunks need exact models)
-5. A/B test stride=2 vs stride=4 vs stride=8
-
-**Files to touch**: `histogram.rs` (estimate pass), `config.rs` (stride parameter), `parser.rs` (estimate parse loop)
-
-**Risk**: Sampled models may miss short-range structure that the full parse exploits, leading to worse prices and suboptimal parse decisions. The 256 KiB prefix experiment showed +2% text / +13% repetitive — uniform sampling should be much better but needs careful A/B. If ratio regresses >1%, revert.
+1. **Dictionary-primed literal histograms** `[R +0.5-2%]` — seed the global literal
+   fallback (and empty contexts) with built-in/custom dict byte counts. Encoder-only
+   change (models ride the stream), so zero correctness risk. Status: `DOING`.
+2. **SIMD rANS decode (AVX2/NEON)** `[S 3-5x decode]` — 4–8 interleaved streams,
+   branch-free renormalize. Hot loops already isolated. Status: `TODO`.
+3. **Interleaved rANS encode** `[S 2x compress]` — 4-way interleaving for ILP in the
+   hot loop. Status: `TODO`.
+4. **tANS for the flag stream** `[R +1%, S]` — 8-symbol alphabet is ideal for tabled
+   ANS; faster tables, better fit than rANS-4K. Status: `TODO`.
+5. **Order-2 literal contexts for Neutron** `[R +2-4%]` — 6–8 context bits
+    (prev 2 bytes + flag). Table cost amortized at Neutron effort. Status: `MACHINERY KEPT, DEFAULT REVERTED` (2026-09-29: 6-bit default +5.6% text; exact plumbing kept).
+6. **Context mixing (PAQ-lite) for literals** `[R +3-7% on text]` — mix 2–3 weak
+   contexts with learned weights instead of picking one. Status: `WONT` (2026-09-29: E5-lite backoff trial net-negative, see log; full per-symbol mixing needs per-position tables on both hot paths for the same family of gain).
+7. **RLE-aware literal precode** `[R +1-3% on runs]` — detect runs, code (byte, count)
+   instead of N literal symbols. Status: `WONT` (2026-09-29: measured runs 16.5% text / 0.14% rep, but runs >= min_match=4 already parse as matches and idea 33 prices exactly those shorts vs literals — RLE token would duplicate that path for a strict subset).
+8. **Offset context by match length** `[R +1-2%]` — long matches skew far; short
+   matches skew near. Second-order row split. Status: `TODO` (2026-09-29: tried v3 14-row split, REVERTED all-worse — see log).
+9. **Length context by match kind (rep vs new)** `[R +1%]` — rep lengths and new-match
+   lengths have different distributions; split the model. Status: `DONE` (2026-09-29: adaptive split, chunk v2, v1 golden; neutron rep -5.7%, text -0.5% all modes).
+10. **16-bit rANS precision option** `[R +0.5-1%]` — `SCALE_BITS=16` for large chunks
+    where table cost amortizes. Status: `WONT` (2026-09-29: precision is wire state, not a knob — 13-bit trial broke the v1 golden file; dual-decoders cost more than +0.5% is worth).
+11. **Compress the model tables** `[R +0.2-0.5% on small files]` — default-table
+    fallback: if a table is within epsilon of uniform/fixed, send 1 flag bit instead
+    of the table. Status: `WONT` (2026-09-29: wire is already sparse pair-lists; an empty table costs 3 bytes, so the flag-bit scheme saves single bytes per table against a version bump).
+12. **Adaptive (single-pass) entropy coding** `[S 1.5x compress]` — forward-adaptive
+    rANS with periodic resync instead of two-pass estimate. Trades ~1% ratio for no
+    estimate parse. Status: `TODO`.
 
 ---
 
-## Idea 4: Warm Hash Tables Across Chunks
+## B. Match finder (13–22)
 
-**Rationale**: Currently each chunk starts with fresh hash tables and rep offsets. For multi-chunk files (text corpus is 1.8 MB = 1 chunk at Balanced, but larger files would be multi-chunk), the first ~64 KiB of each chunk can't find matches in the previous chunk's data. The S1 parallel parse already uses a 64 KiB read-only history tail for windows — the same principle applies across chunks. BENCHMARKS.md notes "rep resets are irreducible" for parallel windows, but cross-chunk history is different: the decoder already has the previous chunk's data (it decoded it), so no format change is needed — only the encoder's search history needs to extend.
-
-**Expected impact**: 0.5-1% on multi-chunk files (chunks > 8 MiB). Neutral on single-chunk files. Low risk, safe win.
-
-**Approach**:
-1. After processing chunk N, copy the last 64 KiB of the output buffer into chunk N+1's match finder as read-only history
-2. The match finder's `insert_all` already accepts a history prefix (used by S1 windows) — reuse this
-3. Rep offsets reset at chunk boundaries (decoder-scoped, irreducible) — only the hash table carries over
-4. The decoder already has the previous chunk in its output buffer, so decode is unchanged
-5. Gate: only for chunks after the first, only when chunk size > 1 MiB
-
-**Files to touch**: `matcher.rs` (history prefix), `pipeline.rs` (chunk loop), `config.rs` (history size parameter)
-
-**Risk**: The match finder must handle the history prefix correctly (no inserts into history, only lookups). The S1 window code already does this, so the machinery exists. Risk is low but the gain is also small — this is a polish item.
-
----
-
-## Idea 5: Adaptive Probe Set by Match Density
-
-**Rationale**: The current `probe_lengths` are fixed (3..8, max, max-1, powers of 2) regardless of data type. For repetitive data, short probes (3-8) dominate — the match is always at the same offset. For text, longer probes (32-128) are more common. The estimate pass already computes match density (matches / total bytes). Scaling the probe set based on density would: (a) reduce chain walks on repetitive data (speed), (b) improve match quality on text (ratio). This is related to P6 (adaptive probe set) but grounded in the measured match density from the estimate pass.
-
-**Expected impact**: 0.3-0.8% on text ratio, 5-10% faster parse on repetitive (fewer chain walks). Moderate complexity.
-
-**Approach**:
-1. After the estimate pass, compute `match_density = matched_bytes / total_bytes`
-2. If `match_density > 0.9` (repetitive): use probe set [3, 4, 5, 6, 7, 8] only — skip long probes
-3. If `match_density < 0.5` (text): use probe set [3, 4, 5, 6, 7, 8, 16, 32, 64, max] — full set
-4. In between: interpolate
-5. Pass the probe set to the parser via `ParseParams`
-6. A/B test the density thresholds
-
-**Files to touch**: `config.rs` (probe_lengths function), `parser.rs` (probe set plumbing), `histogram.rs` (match density computation)
-
-**Risk**: The probe set interacts with the DP's candidate generation — changing it may affect DP quality in unpredictable ways. The #25 data showed DP rep-approximation already loses to lazy on periodic; fewer probes might make this worse. Needs careful A/B with both lazy and DP parsers.
+13. **Offset-shifted keys** `[R +5-15% on variable-prefix repetition]` — hash at `pos`
+    *and* `pos+k` (k = 4..8); a hit at `pos+k` becomes literals + long match. The real
+    fix for `line N:`-style data (salts alone can't match differing bytes).
+    Status: `TODO`.
+14. **Multiple key lengths (4B + 8B tables)** `[R +2-5%]` — short table catches short
+    matches the 8-byte key misses; standard zstd technique. Status: `TODO`.
+15. **Suffix array for Neutron** `[R +2-4% on repetitive]` — exact longest match,
+    no chain-depth cutoff. Status: `TODO`.
+16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
+    as an option for Balanced and measure vs hash-chain. Status: `TODO`.
+17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
+    runs only on hard windows. Status: `TODO`.
+18. **Rep-aware candidate boosting** `[S]` — test rep distances *before* the chain walk;
+    early exit when a rep covers the position. Status: `TODO`.
+19. **32-byte long-match fast path** `[S]` — `memcmp`-style 32B compare before the
+    8B loop in `compare()`/`real_match_len()`. Status: `TODO`.
+20. **Warm tables across chunks** `[R +0.5-1%]` — carry the last N KiB of match history
+    across chunk boundaries (decode stays parallel; only the *search* overlaps).
+    Status: `TODO`.
+21. **Content-defined chunking** `[R +1-3%]` — split at low-entropy boundaries (Rabin)
+    instead of fixed sizes, so matches don't die at arbitrary cuts. Status: `TODO`.
+22. **Dictionary key deduplication** `[S]` — skip re-inserting identical dict keys;
+    smaller tables, faster prime. Status: `TODO`.
 
 ---
 
-## Summary — Ordered by Expected Impact
+## C. Parser (23–32)
 
-| # | Idea | Target | Expected Ratio | Expected Speed | Risk |
-|---|------|--------|---------------|----------------|------|
-| 1 | Offset delta coding | Repetitive | -10-20% | Neutral | Medium (wire change) |
-| 2 | 3-ahead lazy | Text | -0.3-0.8% | Neutral | Low (config change) |
-| 3 | Uniform sampling | Speed | <+0.5% | -30% compress | Medium (ratio risk) |
-| 4 | Warm tables | Multi-chunk | -0.5-1% | Neutral | Low (machinery exists) |
-| 5 | Adaptive probes | Both | -0.3-0.8% | -5-10% parse | Medium (DP interaction) |
+23. **k-best DP states (rep-exact parsing)** `[R +1-3%]` — carry K rep states instead
+    of one `dp_reps` approximation; kills the whole approximation class of bugs.
+    Status: `TODO`.
+24. **True order-1 offset pricing in DP** `[R +1-2%]` — track `prev_off` in the DP state
+    instead of `price_off_avg`. Status: `TODO`.
+25. **Optimal parsing for Balanced** `[R +2-3%, S cost]` — run DP at Balanced effort
+    with fewer candidates; measure time/ratio vs lazy. Status: `DOING` (level-gated:
+    optimal at level ≥ 4, lazy below).
+26. **Bidirectional DP** `[R +0.5-1%]` — forward-backward pass to fix horizon effects
+    at `DP_BLOCK` boundaries. Status: `TODO`.
+27. **Learned price corrections** `[R +1-2%]` — calibrate `price_*` against actual rANS
+    output sizes offline; store correction table. Status: `TODO`.
+28. **Adaptive probe set** `[R +0.5%, S]` — scale `probe_lengths` with remaining length
+    and level instead of fixed set. Status: `TODO`.
+29. **2-ahead lazy (lazier)** `[R +1-2% on text]` — look two positions ahead; classic
+    zstd lazier. Status: `DONE` (2026-09-29: level 3 text −1.3%, beats zstd/3 outright;
+    level-0 output byte-identical by construction).
+30. **Nice-length early exit per level** `[S]` — skip DP/chain walk once a match exceeds
+    the level's nice length. Status: `TODO`.
+31. **Block splitting by segment (Brotli-style)** `[R +3-8%]` — choose mode/params per
+    segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`.
+32. **Fractional-bit DP with real rANS prices** `[R +0.5%]` — price with the exact
+    built tables (post-estimate) rather than `-log2` estimates. Status: `TODO`.
+33. **Price short matches vs literals in greedy choice** `[R +0.5-1%]` — longest-wins
+    takes len-4..7 matches that cost more bits than the literals they replace
+    (M2 post-mortem: +16B text from extra short takes). Skip a short match when
+    its estimated cost exceeds the literal run. Status: `DONE` (2026-09-29:
+    −130 B total across corpora, directionally right everywhere; narrow scope —
+    only short NEW takes).
 
-**Recommended order**: 2 (trivial, immediate text win) → 3 (big speed win) → 1 (big repetitive win) → 5 → 4.
+---
+
+## D. LDM — long distance matching (33–38)
+
+33. **LDM below 8 MiB (adaptive threshold)** `[R +1-5% on mid-size repetitive]` —
+    enable when the estimator sees long-range structure, not by size alone.
+    Status: `TODO`.
+34. **Backward match extension for LDM** `[R +1-2%]` — extend LDM hits backward to the
+    true start (currently forward-only). Status: `TODO`.
+35. **Multi-grid LDM (several steps)** `[R +1%]` — 2–3 step grids catch periods the
+    single grid aliases. Status: `TODO`.
+36. **LDM with offset-shifted keys** `[R +1-2%]` — same idea as #13 for the LDM table.
+    Status: `TODO`.
+37. **Content-defined LDM anchors (Rabin)** `[R +2-4% on big files]` — anchor the LDM
+    table on content fingerprints instead of a fixed grid; robust to insertions.
+    Status: `TODO`.
+38. **LDM hit coalescing** `[R +0.5%]` — merge adjacent LDM hits into one token.
+    Status: `TODO`.
+
+---
+
+## E. Dictionaries (39–46)
+
+39. **Real COVER trainer (suffix-array)** `[R +5-10% with dict]` — proper COVER with
+    segment-growth accounting instead of greedy n-gram packing. Status: `TODO`.
+40. **Per-content-type dictionaries** `[R]` — ship `code`, `prose`, `binary`, `csv`
+    dicts; router picks by content type. Status: `TODO`.
+41. **Auto-dictionary selection** `[R +2-5%]` — compress a sample with each dict, keep
+    the best, record the id. Status: `TODO`.
+42. **Dictionary slicing per chunk** `[S]` — use only the relevant dict slice per chunk
+    (smaller hash tables). Status: `TODO`.
+43. **Dictionary Prime for offset/length models** `[R +0.5%]` — like #1 but for
+    offset/length histograms (common distances in dict-attached data). Status: `TODO`.
+44. **Dictionary diffs (delta vs built-in)** `[Q]` — ship 1 KiB diffs instead of
+    64 KiB custom dicts. Status: `TODO`.
+45. **Word-level dictionary tokens** `[R +2-4% on text]` — multi-byte common words as
+    single symbols in a text mode. Status: `TODO`.
+46. **Dictionary training from the file itself (self-dict)** `[R +5-15% on big files]`
+    — first megabytes train a dict applied to the rest (zstd-style dictionary
+    compression / Brotli custom dict). Status: `TODO`.
+
+---
+
+## F. Prefilters & transforms (47–54)
+
+47. **BWT for text chunks** `[R +5-10% on text]` — Burrows-Wheeler + MTF + move-to-front
+    RLE before LZ; classic text win. Status: `TODO`.
+48. **Generalized stride delta** `[R]` — audio has it; extend stride detection to any
+    smooth data (sensors, telemetry). Status: `TODO`.
+49. **x86/ARM branch-call-jump (BCJ) filter** `[R +5-15% on executables]` — convert
+    relative addresses to absolute pre-compression (like xz BCJ). Status: `TODO`.
+50. **Word-tokenizing text transform** `[R +3-6% on prose]` — split words/punctuation
+    into separate streams with their own models. Status: `TODO`.
+51. **RLE prefilter for runs** `[R +2-5% on runs]` — collapse long runs pre-LZ.
+    Status: `TODO`.
+52. **Bit-plane separation for media** `[R on images/audio]` — separate MSB/LSB planes;
+    MSBs compress far better alone. Status: `TODO`.
+53. **Palette detection for images** `[R on indexed images]` — detect <=256 colors,
+    map to indices, compress the palette + index stream. Status: `TODO`.
+54. **PNG-style row filters for 2D data** `[R on images]` — Sub/Up/Average/Paeth
+    predictors per row, best-filter-chosen. Status: `TODO`.
+
+---
+
+## G. Format & container (55–60)
+
+55. **Cross-chunk (linked) blocks option** `[R +1-2%]` — allow matches across chunk
+    boundaries (serial decode for those chunks only). Status: `TODO`.
+56. **Shared model tables across chunks** `[R +0.5-1% on small files]` — amortize table
+    cost when chunks are homogeneous. Status: `TODO`.
+57. **Delta-coded chunk table** `[R tiny, Q]` — smaller headers on many-chunk files.
+    Status: `TODO`.
+58. **Seekable index (sample positions)** `[Q]` — periodic sync points for random
+    access without full decode. Status: `TODO`.
+59. **Streaming mode (unknown size)** `[Q]` — emit chunks without knowing total size;
+    patch header at end. Status: `TODO`.
+60. **Extended repeat slots (8 reps)** `[R +0.5%]` — 8 repeat offsets for highly
+    periodic data. Status: `TODO`.
+
+---
+
+## H. Speed & parallelism (61–65)
+
+61. **Parallel match finder (sharded tables)** `[S 2-4x compress]` — shard hash tables
+    by hash prefix across threads within a chunk. Status: `TODO`.
+62. **Zero-copy pipeline** `[S]` — slice-based buffers, no `concat`/copy between
+    stages. Status: `TODO`.
+63. **Parse+encode pipelining** `[S]` — overlap DP parse of block N+1 with rANS encode
+    of block N. Status: `TODO`.
+64. **Tiny-input fast path (fixed tables)** `[S]` — skip model estimation under ~4 KiB;
+    use fixed tables. Status: `TODO`.
+65. **PGO + LTO release builds** `[S 10-20%]` — profile-guided optimization on the
+    benchmark corpus. Status: `TODO`.
+
+---
+
+## I. Correctness, testing & UX (66–70)
+
+66. **Proptest fuzz suite (round-trip properties)** `[Q]` — property tests: random
+    inputs round-trip in every mode/level/dict/filter combination. Status: `TODO`.
+67. **Differential fuzzing vs zstd** `[Q]` — same input, compare *decoded bytes*
+    (not ratios) under mutation. Status: `TODO`.
+68. **`implode doctor`** `[Q]` — per-chunk cost breakdown (flag/lit/len/off bits) +
+    diagnosis ("offset-heavy: try ..."). Guides all future work. Status: `TODO`.
+69. **Auto mode selection** `[Q]` — sample the input, pick mode/level/dict
+    automatically. Status: `TODO`.
+70. **WASM decompression target** `[Q]` — browser-side `.vdx` decode. Status: `TODO`.
+
+---
+
+## Log
+
+| Date | Item | Result |
+|------|------|--------|
+| 2026-09-28 | #1 dictionary-primed literal histograms | DONE. Encoder-only (models ride the stream). Unit test proves direction; MB-scale bench neutral as predicted (4K counts vs MBs of input). Payoff is small inputs + unseen contexts. |
+| 2026-09-28 | Dead-dictionary bugfix (prime tables; unblocks D3/D8) | DONE. `prime_dictionary()` was never called → zero dict matches ever. Enabling it exposed 2 latent decoder bugs (empty-stream `RansDecoder::new`, dict-floor bound), both fixed. Text+dict1: 224,262→219,335 B (−2.2%), **beats zstd/3 (223,817)**. |
+| 2026-09-28 | M6 32B compare + P8 nice-length exit | DONE. Both exact-or-bounded, ratio-neutral by construction (M6) / measured +0.2% text, byte-identical repetitive (P8). Balanced text 107→100 ms (~7%). Small wins; the estimate/parse structure dominates. |
+| 2026-09-28 | Sampled (256 KiB) histogram estimation | REVERTED. 6x faster estimate but +2% text / +13% repetitive: prefix of periodic data misprices the rest. Returns only behind SET1 homogeneity detection. |
+| 2026-09-28 | S1 windowed parallel greedy parse | DONE. ≤8 windows of ≥256 KiB (64 KiB aligned) for single-chunk inputs ≥512 KiB; 64 KiB read-only history tail per window; LDM off in workers; rep state resets (decoder-scoped, irreducible). Balanced text 100→56 ms (~1.8x), ratio +0.2%; fast/repetitive −5.8% (window + history discovery, NOT models — verified by revert below); balanced/repetitive +1.3% (boundary cost). Suite 2.0 s. |
+| 2026-09-29 | S5 true PGO | DONE. `-Cprofile-generate` → corpus×modes+decode training (9/10 profiles merged, 1 corrupt run excluded) → `-Cprofile-use` rebuild. Ratios byte-identical; text ~15–25% faster normalized in-run (4.6→3.4x, 6.2→4.8x vs zstd/3). RUSTFLAGS-driven (no Cargo.toml change); recipe in BENCHMARKS.md. Default builds stay non-PGO. |
+| 2026-09-28 | M1 offset-shifted keys | REVERTED. Built fully (matcher API + greedy integration + 2 tests, 126 green) but effect was chaotic reps-perturbation noise (±2%, sign flips across modes), not mechanism: gain formula was bit-blind (diverted cheap reps to far NEW matches) and table perturbation amplified through rep feedback. Attribution correction: fast/rep −5.8% persists WITHOUT M1 — it belongs to S1 windows+history. May return as DP edges (#23) where pricing is exact. |
+| 2026-09-28 | E1+E2 interleaved rANS | REVERTED per prompt rule (no help → revert). Lane-blob striping measured −10% decode A/B/A/B (dispatch overhead > ILP gain; flag-batch experiment ≈ 0). Estimator kept exact+serial (nice MAX, threads 1): windowed/P8-cut estimates skewed models (+5% neutron). Untried alternative: shared-renorm-stream interleave (zstd-style). |
+| 2026-09-28 | #25 optimal parsing for Balanced (level ≥ 4) | DONE. Text 224,262→207,176 B (+7.6%, beats Neutron-0, approaches zstd/9) for 107 ms→2.5 s. Periodic REGRESSES 95,427→102,744 (−7.6%): DP rep-approximation + probe set lose to lazy there; use level ≤3 for periodic. Same turn also REMOVED `BtMatchFinder` (see BENCHMARKS post-mortem). |
+| 2026-09-29 | M2 multi-length keys (4B head-only table) | REVERTED via stash-drop (zero diff). Mechanism proven by unit test, but end-to-end +16B text / +59–149B repetitive: short takes (len 4–7) lose vs well-modeled literals, and longest-wins can't see that. Lesson → new idea 33 (price shorts vs literals in greedy choice). |
+| 2026-09-29 | P7 2-ahead lazy (lazier) | DONE. Stepped lookahead honoring lazy_ahead (moved 2-ahead to level ≥ 3; ≥4 is optimal anyway). Level-0 byte-identical (strong check). Level 3: text −1.3% beating zstd/3, repetitive +0.5%. |
+| 2026-09-29 | Idea 8 offset ctx by length (v3 14-row split) | REVERTED. Fully built (hist/encode/decode/gate/tests, 127 green incl. new off_ctx2 test) but all-worse: neutron rep +9.3% (80390->87863), text +0.15-0.26% all modes. 7 extra 224-symbol tables cost more than the split saves. Reverted to v2; baseline reproduces exactly. |
+| 2026-09-29 | E4 order-2 contexts | MACHINERY KEPT, DEFAULT REVERTED. 6-bit default +5.6% text (48 extra tables ≈ 244 B each). Exact buf-derived b1/b2 plumbing kept: fixed clamp divergence (−690/−67/−416 B). Re-enable behind E10. |
+

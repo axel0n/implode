@@ -1581,7 +1581,19 @@ fn rep_lengths(buf: &[u8], pos: usize, end: usize, reps: &Reps, min_match: usize
         }
         let a = pos - off as usize;
         let n = (end - pos).min(MAX_MATCH_LEN as usize);
+        // 8-byte-at-a-time compare for speed, then byte-wise for the tail.
+        // SAFETY: all loads are `read_unaligned` (match starts are arbitrary
+        // byte offsets) and bounded by `n`.
         let mut l = 0usize;
+        while l + 8 <= n {
+            let x = unsafe { buf.as_ptr().add(a + l).cast::<u64>().read_unaligned() };
+            let y = unsafe { buf.as_ptr().add(pos + l).cast::<u64>().read_unaligned() };
+            if x != y {
+                l += (x ^ y).trailing_zeros() as usize / 8;
+                break;
+            }
+            l += 8;
+        }
         while l < n && buf[a + l] == buf[pos + l] {
             l += 1;
         }
