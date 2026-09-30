@@ -82,6 +82,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Stack-buffer candidates + 8B rep compare | A/B-verified +21% text balanced, byte-identical; M1v2 smuggle excised from the pick |
 | Estimate stays exact+serial (reaffirmed 2026-09-30) | Even-sampling variant dropped uncommitted (wrong-token contexts, no win); homogeneity-gated depth still open as idea 75 |
 | 1.5-pass greedy encode (idea 77) | Prefix-provisional prices (gate only) + single full parse with inline exact hist; DP keeps two-pass; ~1.8x + small ratio gains |
+| Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---
 

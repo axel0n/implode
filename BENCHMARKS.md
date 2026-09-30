@@ -4,6 +4,21 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-09-30: idea 18 rep-first early exit — REVERTED (chaotic cross-mode split)
+
+**Built**: reps tested before the chain walk; rep ≥ 4·min_match (lazy's own
+no-divert cutoff) skips LDM lookup + walk. 128 green, deterministic.
+
+**Measured**: balanced repetitive 72,225→**62,793 (−13%)** — but fast repetitive
+49,999→56,159 (+12%) and neutron 51,340→73,133 (+42%, via estimate-model shift
+into DP prices). Text −141B. Same rep-priority chaos as M1/M1v2: taking reps
+more aggressively shifts downstream slot histories and estimate models in ways
+that flip sign by mode. Reverted uncommitted; baselines reproduce exactly.
+The −13% says reps are under-chosen on repetitive — but the fix needs exact
+coverage-aware pricing (DP edges, #23), not a greedy priority flip.
+
+---
+
 ## 2026-09-30: idea 77 1.5-pass greedy encode — DONE (~1.8x, ratios improve)
 
 **Built**: `hist_of_seqs` factored from the estimator; `PROVISIONAL_PREFIX=64KiB`;

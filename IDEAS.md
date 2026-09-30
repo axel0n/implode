@@ -59,7 +59,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
     runs only on hard windows. Status: `TODO`.
 18. **Rep-aware candidate boosting** `[S]` — test rep distances *before* the chain walk;
-    early exit when a rep covers the position. Status: `TODO`.
+    early exit when a rep covers the position. Status: `TODO` (2026-09-30: tried
+    exit at rep ≥ 4*min_match — REVERTED uncommitted: balanced rep −13% but fast
+    +12%, neutron +42% via estimate-model shift. Rep-priority chaos, same family
+    as M1. The −13% hints reps are under-chosen, but the lever needs exact
+    pricing, i.e. DP edges #23).
 19. **32-byte long-match fast path** `[S]` — `memcmp`-style 32B compare before the
     8B loop in `compare()`/`real_match_len()`. Status: `TODO`.
 20. **Warm tables across chunks** `[R +0.5-1%]` — carry the last N KiB of match history
