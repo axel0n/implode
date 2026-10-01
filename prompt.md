@@ -46,14 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `test(golden): v2/v3/v4 back-compat anchors` (this commit) — fixture.bin +
-  v2/v3 worktree-built encodings + verify-on v4; 130 lib + 4 golden green in release
-  AND debug; ablation-era v4 correctly rejected and regenerated clean.
+- **HEAD**: `docs: idea 23 WONT with proof (turbo refinements never fire)` (this commit)
+  — tripwires+traces proved dp_reps pollution real but decision-irrelevant; full
+  turbo built, measured dead, reverted per §4; §1 bytes reproduce exactly.
 - **Criteria**: C1 ✅ (130+4 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9×
   median, balanced ~2.7×; C8/C10 ❓ not yet measured.
-- **Next 3 actions**: 1) **idea 23 (k-best rep-exact DP)** — Tier A top lever for
-  C4/C5; 2) idea 24 (order-1 offset pricing in DP); 3) C10 dict-path measurement.
+- **Next 3 actions**: 1) **idea 24 (order-1 offset pricing in DP)** — last Tier A
+  pricing lever; 2) C10 dict-path measurement (#39/#41); 3) idea 60 (8 rep slots).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

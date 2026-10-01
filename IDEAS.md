@@ -80,7 +80,14 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 
 23. **k-best DP states (rep-exact parsing)** `[R +1-3%]` — carry K rep states instead
     of one `dp_reps` approximation; kills the whole approximation class of bugs.
-    Status: `TODO`.
+    Status: `WONT` (2026-10-01: fully investigated, not built. Tripwires + SEED traces
+    proved the pollution mechanism real (commits absorb non-path positions' effects),
+    but a complete turbo implementation (trace-iteration to exact fixpoint, snapshot/
+    restore finders, locality post-mortem) showed refinements NEVER fire on rep or
+    text — polluted and exact states price within decision noise of each other, so
+    converged-turbo == pass-1 and k-best would find the same optimum. −91B came from
+    the truth-seed alone (reverted per §4: no criterion moves). The approximation is
+    real but decision-irrelevant. See BENCHMARKS post-mortem).
 24. **True order-1 offset pricing in DP** `[R +1-2%]` — track `prev_off` in the DP state
     instead of `price_off_avg`. Status: `TODO`.
 25. **Optimal parsing for Balanced** `[R +2-3%, S cost]` — run DP at Balanced effort
@@ -318,6 +325,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Idea 80 coverage-aware rep priority | DONE. rep_best + density/price gates. Balanced rep −13.05%, text −130B, rest identical. 129 green. |
 | 2026-09-30 | Idea 81 class literal contexts (v4) | DONE. 8-class LUT, legacy gate, golden green. Net −2.6KB (neutron text −1.3%). 131 green. |
 | 2026-09-30 | v2/v3/v4 golden anchors (C1) | DONE. Fixture + worktree-built old encoders + verify-on v4. Ablation-era v4 correctly rejected, regenerated. 130 lib + 4 golden green release AND debug. |
+| 2026-10-01 | Idea 23 k-best/turbo (WONT with proof) | Pollution real (tripwires+traces), refinements never fire on rep/text, −91B seed-only. Full revert, §1 bytes exact. |
 
 
 

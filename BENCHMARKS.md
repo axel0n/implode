@@ -8,6 +8,31 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-01: idea 23 k-best/turbo DP — investigated, WONT (refinements never fire)
+
+**Premise check**: tripwire asserts (Step::New/Rep must re-resolve on exact state)
+FIRED in debug — the `dp_reps` pollution is real: the commit absorbs every
+position's best-incoming step rep-effect, including positions inside the final
+path's long matches. SEED traces confirmed committed-vs-truth divergence.
+
+**Build**: complete turbo (walk_rep_trace with decoder-truth rules, snapshot/
+restore finder tables per pass, best-cost selection, cap 3, converged-gated
+asserts). Two post-mortems along the way, both kept as docs: (1) sharing tables
+across passes via pre-advance destroys insert-then-query locality (8x slower);
+(2) span interiors need post-step state, not pre-step.
+
+**Measurement**: refinements NEVER change the path — not on repetitive (99% reps,
+the most rep-sensitive input possible), not on text. Polluted and exact states
+price within decision noise; converged-turbo == pass-1. The −91B observed came
+from the truth-seed alone. Per §4 (no criterion moves) the entire change,
+including the seed, was reverted; §1 bytes reproduce exactly.
+
+**Verdict**: the approximation is real but decision-irrelevant. k-best would
+explore states only to find the same optimum turbo already converges to without
+firing. WONT with proof — and the proof, not the build, is the deliverable.
+
+---
+
 ## 2026-09-30: v2/v3/v4 golden anchors — C1 fully green
 
 **Built**: `fixture.bin` (32KB pinned-corpus slice) + v2/v3 encodings produced from
