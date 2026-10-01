@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-01: idea 83 filtered estimate depth — DONE (neutron rep −38%)
+
+**Probe**: capping two-pass estimate depth 6→2 globally first — neutron rep
+−14.4%, text +0.07%. Then gated on filter-active (unfiltered paths provably
+identical): neutron rep 52,705→**32,418 (−38.5%)**, everything else byte-identical
+(fast/balanced-L0 already estimate at 2; balanced-L9 unchanged — its shallow
+candidate set can't exploit tighter models; text/incomp never filtered).
+
+**Mechanism**: deep estimate walks find long far matches, spreading length/offset
+models; the gated real parse takes cheap near ones, so exact DP pricing against
+spread models systematically overvalues far. Shallow estimate models match what
+the gated parse actually does. Same longest-wins disease family as M1/M1v2/idea 18,
+resolved the same way (constrain the model to the parse's actual behavior).
+
+C4: 1.42x → **1.21x** vs zstd/19 (26,700). Still red; remaining gap is
+suffix-group-first News + digit entropy (see idea 82 analysis).
+
+---
+
 ## 2026-10-01: idea 82 fixed-width numbers prefilter (chunk v5) — DONE (rep −52%)
 
 **Built**: `Filter::Numbers(width)` (tag 2 + varint, 0xFF marker/escape, strict

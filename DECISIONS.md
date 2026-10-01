@@ -91,6 +91,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Idea 24 WONT (2026-10-01) | Collapsed-vs-true offset price gap 0.03b/match (~500B ceiling); context carries no signal |
 | C10 dict path GREEN (2026-10-01) | 128 KiB code dict (id 3) + trial auto-select; neutron text −3.40%, rep/incomp structurally unregressed |
 | Numbers prefilter, chunk v5 (idea 82) | Marker+spaces pad, density gate, strict undo in decode; rep −28–52%, rest identical |
+| Filtered estimate depth, neutron (idea 83) | Depth 2 (not 6) when filtered; neutron rep −38.5%, rest byte-identical by gate |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---

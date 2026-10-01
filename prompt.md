@@ -46,15 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(filter): idea 82 numbers prefilter, chunk v5` (this commit).
-  Rep fast −45% / balanced −52% / neutron −28%, rest identical; 138+5 green.
+- **HEAD**: `perf(ratio): filtered estimate depth for neutron (idea 83)` (this commit).
+  Neutron rep 52,705→32,418 (−38.5%), rest identical; 138+5 green both profiles.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ⚠️** rep 0.0133 vs 0.0094 (was 0.0186 — closed half the gap); **C5 ❌** (xz:
+  **C4 ⚠️** rep 0.0114 vs 0.0094 (was 0.0186 — closed 40% of the gap); **C5 ❌** (xz:
   0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9× median, balanced ~2.7×; C8 ❓; **C10 ✅**.
-- **Next 3 actions**: 1) **neutron-estimate gating** (idea 82 follow-up: neutron
-  trails balanced 37.9K vs 29.9K on filtered data — gate the estimate with
-  provisional models); 2) C8 decode measurement, then Tier C speed; 3) idea 28
-  (adaptive probe set, cheaper DP).
+- **Next 3 actions**: 1) C8 decode measurement, then Tier C speed; 2) idea 28
+  (adaptive probe set, cheaper DP); 3) C4 remainder needs variable-prefix matching
+  (M1 family, 0/3 — long-term research, not next).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

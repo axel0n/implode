@@ -1,4 +1,4 @@
-﻿# 82 Ideas to Make Implode's Models Way Better
+﻿# 83 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -297,7 +297,13 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     repeat distance. Gate: digit-frac ≥ 2% + avg run ≥ 2 (sampled), width from
     full-slice max run. Status: `DONE` (2026-10-01: rep fast −45%, balanced
     −52%, neutron −28%; text/incomp identical; 138+5 green. Follow-up: neutron
-    trails balanced on filtered data — estimate gating?)
+    trails balanced on filtered data — estimate gating? DONE as idea 83.)
+83. **Filtered estimate depth (neutron)** `[R −38% neutron-rep]` — two-pass estimate
+    runs at depth 2 (not 6) when a prefilter is active: deep walks find long far
+    matches that spread length/offset models, while the gated real parse takes
+    cheap near ones. Unfiltered behavior byte-identical by construction (gate).
+    Status: `DONE` (2026-10-01: neutron rep 52,705→32,418; text/incomp/fast/
+    balanced (L0+L9) identical; 138+5 green).
 
 ---
 
@@ -347,6 +353,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-01 | Idea 24 order-1 offset pricing (WONT measured) | Gap 0.03b/match, ceiling ~500B. No build. |
 | 2026-10-01 | C10 dict path (ideas 40-partial/41) | DONE. 128 KiB code dict + trial auto-select. Neutron text −3.40%, rest unregressed. 132 green. |
 | 2026-10-01 | Idea 82 numbers prefilter (chunk v5) | DONE. Marker pad + gate + strict undo + v5 golden. Rep fast −45%, balanced −52%, neutron −28%. 138+5 green. |
+| 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
 
 

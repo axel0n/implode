@@ -1237,7 +1237,17 @@ fn hist_of_seqs(buf: &[u8], start: usize, seqs: &[Seq], lit_ctx_bits: u32) -> Hi
 fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
     let cheap = ParseParams {
         mz: MatchConfig {
-            depth: params.mz.depth.min(if params.two_pass { 6 } else { 2 }),
+            // Estimate depth is 6 for two-pass modes, except under an active
+            // prefilter (idea 82 follow-up): a depth-6 walk finds long far
+            // matches that spread the length/offset models, while the gated
+            // real parse takes cheap near ones — the models then misprice what
+            // the DP actually does (measured: neutron rep −14% at depth 2,
+            // text neutral). Filtered data estimates shallow.
+            depth: params.mz.depth.min(if params.two_pass && params.filter.is_none() {
+                6
+            } else {
+                2
+            }),
             chain3: false,
             // No nice-length cutoff in the estimator: it must see the longest
             // matches to build faithful length/offset models. The cutoff lives
