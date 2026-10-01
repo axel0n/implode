@@ -1,4 +1,4 @@
-﻿# 81 Ideas to Make Implode's Models Way Better
+﻿# 82 Ideas to Make Implode's Models Way Better
 
 "Models" = everything statistical: literal/offset/length distributions, match finder,
 parser cost model, dictionaries, prefilters. No idea is a bad idea — each gets a
@@ -211,7 +211,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 59. **Streaming mode (unknown size)** `[Q]` — emit chunks without knowing total size;
     patch header at end. Status: `TODO`.
 60. **Extended repeat slots (8 reps)** `[R +0.5%]` — 8 repeat offsets for highly
-    periodic data. Status: `TODO`.
+    periodic data. Status: `WONT` (2026-10-01: measured slot usage — balanced rep
+    99.6% slot 0 (slots 1-3 total 154 hits), balanced text 75% slot 0. Greedy has
+    no appetite beyond 4 slots; neutron uses 2-3 deeply but a v5+ flag-alphabet +
+    Reps widening for its sake alone fails cost/benefit against a version bump).
 
 ---
 
@@ -288,6 +291,13 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     version bump (ctx index selects tables — legacy frozen for ≤v3 decode,
     golden-anchored). Status: `DONE` (2026-09-30: neutron text −1.3%, balanced
     text −0.5%, balanced rep −0.4%, neutron rep +2.7% logged tradeoff; 131 green).
+82. **Fixed-width numbers prefilter (chunk v5)** `[R −52% repetitive]` — left-pad
+    ASCII digit runs with spaces to uniform width (0xFF marker, 0xFF00 escape),
+    aligning line-numbered data to constant stride so all lines match at one
+    repeat distance. Gate: digit-frac ≥ 2% + avg run ≥ 2 (sampled), width from
+    full-slice max run. Status: `DONE` (2026-10-01: rep fast −45%, balanced
+    −52%, neutron −28%; text/incomp identical; 138+5 green. Follow-up: neutron
+    trails balanced on filtered data — estimate gating?)
 
 ---
 
@@ -336,6 +346,8 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-01 | Idea 23 k-best/turbo (WONT with proof) | Pollution real (tripwires+traces), refinements never fire on rep/text, −91B seed-only. Full revert, §1 bytes exact. |
 | 2026-10-01 | Idea 24 order-1 offset pricing (WONT measured) | Gap 0.03b/match, ceiling ~500B. No build. |
 | 2026-10-01 | C10 dict path (ideas 40-partial/41) | DONE. 128 KiB code dict + trial auto-select. Neutron text −3.40%, rest unregressed. 132 green. |
+| 2026-10-01 | Idea 82 numbers prefilter (chunk v5) | DONE. Marker pad + gate + strict undo + v5 golden. Rep fast −45%, balanced −52%, neutron −28%. 138+5 green. |
+| 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
 
 
 

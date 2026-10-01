@@ -1,15 +1,16 @@
 //! Back-compatibility anchors: chunk files written by every historical chunk-format
 //! version must still decode after the encoder moves on. The `.vdx`/`.bin` pairs
 //! in `data/` were produced by the v1/v2/v3/v4 encoders respectively (balanced,
-//! level 0; v2+ share `fixture.bin`, v1 has its own larger input). If any test
-//! here ever fails, a format change broke the wire-compat invariant — revert,
-//! don't "fix" the test.
+//! level 0; v2+ share `fixture.bin`, v1 has its own larger input), plus a v5
+//! filter-exercising pair (`fixture_num`). If any test here ever fails, a format
+//! change broke the wire-compat invariant — revert, don't "fix" the test.
 //!
 //! Version coverage:
 //! - v1: five streams, one length model, legacy length ladder + legacy lit partition.
 //! - v2: six streams (split rep lengths), legacy ladder + legacy partition.
 //! - v3: v2 streams + extended direct length codes (64 direct + 7 slots).
 //! - v4: v3 streams + class-partitioned literal contexts.
+//! - v5: v4 streams + fixed-width-numbers prefilter (filter tag + strict undo).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -49,4 +50,15 @@ fn version_4_file_still_decodes() {
     let want = include_bytes!("data/fixture.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v4 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v4 round trip diverged");
+}
+
+/// v5balanced_num.vdx exercises the fixed-width-numbers prefilter gate: its input
+/// is line-numbered (the gate fires), so decode must apply marker unpadding.
+/// Generated with verify-on by the v5 encoder.
+#[test]
+fn version_5_filtered_file_still_decodes() {
+    let file = include_bytes!("data/v5balanced_num.vdx");
+    let want = include_bytes!("data/fixture_num.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v5 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v5 round trip diverged");
 }

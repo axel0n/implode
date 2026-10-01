@@ -4,7 +4,34 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 > Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1–v4).
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1–v5).
+
+---
+
+## 2026-10-01: idea 82 fixed-width numbers prefilter (chunk v5) — DONE (rep −52%)
+
+**Built**: `Filter::Numbers(width)` (tag 2 + varint, 0xFF marker/escape, strict
+fallible undo wired into decode with the length check moved post-undo),
+`FILTER_NUMBERS` bit, digit-density gate (frac ≥ 2% + avg run ≥ 2 on 64KB sample,
+width from full-slice max on fire), generic prefilter impl, chunk v5 + v5 golden
+(filter-firing fixture), expansion-guard filter-awareness. 138 lib + 5 golden
+green in release AND debug (debug re-verified for the commit).
+
+**Probes along the way**: offline pad-to-8 gave −49% (idea validated before any
+wire code); `<= width` (not `<`) matters — padding only shorter runs splits
+strides marked/unmarked (−5% vs −52%); balanced min_match 3 reverted (neutron
+needs its 3, balanced unaffected ±100B).
+
+**Measured** (level 0, verify on): rep fast 56,911→**31,377 (−44.9%)**, balanced
+62,548→**29,859 (−52.3%)**, neutron 52,705→**37,872 (−28.1%)**; text/incomp
+byte-identical (gate correctly silent). Fast AND balanced now beat zstd/3 AND
+zstd/9 on repetitive outright. C4: 1.97x → **1.42x** vs zstd/19 (still red —
+remaining gap is suffix-group-first News + digit entropy, see analysis).
+
+**Anomaly (follow-up, not blocking)**: neutron trails balanced on filtered data
+(37.9K vs 29.9K) despite DP optimality — suspect: estimate models (ungated
+greedy estimate) misprice padded structure for the DP. Candidate: gate the
+neutron estimate with provisional models (1.5-pass style).
 
 ---
 

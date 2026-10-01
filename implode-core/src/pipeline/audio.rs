@@ -120,7 +120,7 @@ mod tests {
         let p = AudioPipeline::new(0);
         let data = pcm_ramp(8192);
         let f = p.prefilter(&data);
-        assert_eq!(f.undo(&f.apply(&data)), data);
+        assert_eq!(f.undo(&f.apply(&data)).unwrap(), data);
     }
 
     #[test]

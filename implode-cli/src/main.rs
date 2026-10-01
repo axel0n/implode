@@ -539,6 +539,14 @@ fn print_stats(s: &implode_core::pipeline::generic::Stats) {
                 top.iter().take(4).map(|(c, v)| format!("{v}:{c}")).collect();
             println!("  off-low-nib  : [{}] ({} explicit offsets)", top4.join(" "), low_total);
         }
+        let rep_total: u64 = s.rep_slot_hist.iter().sum();
+        if rep_total > 0 {
+            println!("  rep-slots    : {:?} ({} rep matches)", s.rep_slot_hist, rep_total);
+        }
+        if s.new_count > 0 {
+            println!("  new-match    : {:.1} bytes mean over {} explicit matches",
+                s.new_len_sum as f64 / s.new_count as f64, s.new_count);
+        }
     }
     if s.matches > 0 {
         println!("  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",

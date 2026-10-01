@@ -45,6 +45,10 @@ pub mod flag {
     /// The encoder deliberately decided not to try to compress this input.
     /// (Human-facing flag: an already-compressed asset that was stored as-is.)
     pub const PASSTHROUGH: u8 = 1 << 6;
+    /// A [`crate::filters`] fixed-width-numbers transform was applied (idea 82).
+    /// Bit 7: old binaries reject the chunk first via the chunk-version gate
+    /// (v5+), so they never misread filtered data as raw.
+    pub const FILTER_NUMBERS: u8 = 1 << 7;
 
     /// Mask of flags defined by format version 1. Unknown bits must be ignored on read.
     pub const KNOWN_V1: u8 = 0b0111_1111;

@@ -46,15 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(dict): C10 via 128 KiB code dict + trial auto-select` (this commit) —
-  DICT_CODE id 3 shipped/registered, `select_dict` + `--dict auto`, 2 unit tests;
-  neutron text −3.40% verified, rep/incomp structurally unregressed.
-- **Criteria**: C1 ✅ (132+4 both profiles — verify on commit); C2/C9 ✅; **C3 ❌**
-  text 0.1134 vs 0.0982; **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 /
-  0.0077); C6/C7 ⚠️ fast ~1.9× median, balanced ~2.7×; C8 ❓ not yet measured;
-  **C10 ✅** (auto-select + code dict).
-- **Next 3 actions**: 1) **idea 60 (8 rep slots)** — cheap coding win, rep-heavy
-  C4; 2) idea 28 (adaptive probe set); 3) C8 decode measurement, then Tier C.
+- **HEAD**: `feat(filter): idea 82 numbers prefilter, chunk v5` (this commit).
+  Rep fast −45% / balanced −52% / neutron −28%, rest identical; 138+5 green.
+- **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
+  **C4 ⚠️** rep 0.0133 vs 0.0094 (was 0.0186 — closed half the gap); **C5 ❌** (xz:
+  0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9× median, balanced ~2.7×; C8 ❓; **C10 ✅**.
+- **Next 3 actions**: 1) **neutron-estimate gating** (idea 82 follow-up: neutron
+  trails balanced 37.9K vs 29.9K on filtered data — gate the estimate with
+  provisional models); 2) C8 decode measurement, then Tier C speed; 3) idea 28
+  (adaptive probe set, cheaper DP).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

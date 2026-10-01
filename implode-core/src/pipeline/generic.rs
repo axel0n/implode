@@ -109,12 +109,10 @@ const LEN_DIRECT_MAX: u32 = 66;
 /// Number of v3 direct length codes (`3..=LEN_DIRECT_MAX`).
 const LEN_DIRECT: usize = 64;
 
-/// Chunk payload version this encoder writes: 4, for class-partitioned literal
-/// contexts (idea 81: character class instead of raw byte top bits, same table
-/// counts) on top of the v3 extended length codes and v2 split length streams.
-/// Versions 1-3 (legacy byte-top-bit partition, v1 length ladder for v1) still
-/// decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 4;
+/// Chunk payload version this encoder writes: 5, for the fixed-width-numbers
+/// prefilter (idea 82) on top of v4 class contexts, v3 length codes, v2 streams.
+/// Versions 1-4 still decode via the version gates in `decode_chunk`.
+const CHUNK_VERSION: u8 = 5;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -491,6 +489,15 @@ pub struct Stats {
     /// dominate — line-structured data repeats at a near-constant stride —
     /// coding them pays for a 7th stream. Merged across chunks like the rest.
     pub off_low_hist: [u64; 16],
+    /// Rep slot usage (idea 60 gate): counts of rep tokens by slot. If slots
+    /// 1-3 dominate and slot pressure is visible, 8 slots may pay; if slot 0
+    /// takes nearly everything, wider slots are dead weight. Encode-side only.
+    pub rep_slot_hist: [u64; 4],
+    /// New-match length sum and count (C4 diagnostic): separates the mean length
+    /// of explicit-distance matches from reps. Short-fragment News (number
+    /// shards) vs structural News (missed reps) need opposite fixes.
+    pub new_len_sum: u64,
+    pub new_count: u64,
     /// Bits spent coding distances.
     pub offset_bits: u64,
     /// Bytes in the finished chunk payload.
@@ -1032,6 +1039,80 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
         Ok(data.to_vec())
     }
+
+    /// Fixed-width numbers gate (idea 82): fire only on digit-dense data with
+    /// multi-byte runs (line numbers, counters, ids). Random bytes are ~4%
+    /// digits in runs of ~1 and code/text rarely clears the bar, so the gate
+    /// is avg-run-length first, density second — both measured per corpus.
+    /// Decided from a 64 KiB sample (representative; ~0.1 ms), but the WIDTH
+    /// comes from a full-slice max-run scan when it fires: early bytes
+    /// systematically understate digit width (line numbers grow), and an
+    /// underestimated W leaves the long runs raw and misaligned.
+    fn prefilter(&self, data: &[u8]) -> Filter {
+        const SAMPLE: usize = 64 << 10;
+        const MAX_WIDTH: u32 = 32;
+        if numbers_gate(&data[..data.len().min(SAMPLE)]).is_none() {
+            return Filter::None;
+        }
+        // Firing: size W from the full slice (second pass only on fire).
+        let mut max_run = 0u32;
+        let mut i = 0usize;
+        while i < data.len() {
+            if data[i].is_ascii_digit() {
+                let mut j = i + 1;
+                while j < data.len() && data[j].is_ascii_digit() {
+                    j += 1;
+                }
+                max_run = max_run.max((j - i) as u32);
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        Filter::Numbers(max_run.clamp(2, MAX_WIDTH))
+    }
+}
+
+/// TEMPORARY INSTRUMENT removed before commit.
+
+/// Decide from a sample whether digit runs are worth padding, returning the
+/// sample's max run width if so. Free function (not a trait method) so unit
+/// tests can call it without a pipeline value.
+fn numbers_gate(probe: &[u8]) -> Option<u32> {
+        const MIN_DIGIT_FRAC: f64 = 0.02;
+        const MIN_AVG_RUN: f64 = 2.0;
+        if probe.is_empty() {
+            return None;
+        }
+        let mut digits = 0u64;
+        let mut runs = 0u64;
+        let mut max_run = 0u32;
+        let mut i = 0usize;
+        while i < probe.len() {
+            if probe[i].is_ascii_digit() {
+                let mut j = i + 1;
+                while j < probe.len() && probe[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let len = (j - i) as u32;
+                digits += len as u64;
+                runs += 1;
+                max_run = max_run.max(len);
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        if runs == 0 {
+            return None;
+        }
+        let frac = digits as f64 / probe.len() as f64;
+        let avg = digits as f64 / runs as f64;
+        if frac >= MIN_DIGIT_FRAC && avg >= MIN_AVG_RUN {
+            Some(max_run)
+        } else {
+            None
+        }
 }
 
 fn buf_of(filter: &Filter, data: &[u8], dict: &Dictionary) -> Vec<u8> {
@@ -1056,13 +1137,24 @@ fn collect_stats(seqs: &[Seq], stats: &mut Stats) {
                 stats.match_len_over64 += (len > 64) as u64;
                 stats.offset_bits += offset_cost_bits(off);
                 stats.off_low_hist[(off & 15) as usize] += 1;
+                stats.new_len_sum += len as u64;
+                stats.new_count += 1;
             }
-            Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => {
+            Seq::Rep0(len) | Seq::Rep0Short(len) => {
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
                 stats.match_len_sum += len as u64;
                 stats.match_len_over64 += (len > 64) as u64;
+                stats.rep_slot_hist[0] += 1;
+            }
+            Seq::Rep(k, len) => {
+                stats.matches += 1;
+                stats.rep_matches += 1;
+                stats.matched_bytes += len as u64;
+                stats.match_len_sum += len as u64;
+                stats.match_len_over64 += (len > 64) as u64;
+                stats.rep_slot_hist[(k as usize).min(3)] += 1;
             }
             Seq::Ldm(len, off) => {
                 stats.matches += 1;
@@ -2587,7 +2679,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let bits = get_varint(&mut p)? as u32;
     let n_seq = get_varint(&mut p)? as usize;
     let dict_len = get_varint(&mut p)? as usize;
-    let (_filter, rest) = read_filter_header(p)?;
+    let (filter, rest) = read_filter_header(p)?;
     p = rest;
 
     if !(3..=8).contains(&min_match) {
@@ -2855,7 +2947,18 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 return Err(Error::CorruptStream("unknown sequence flag in stream".into()));
             }
         }
-        if out.len() - floor > orig_len {
+        // Expansion guard: decoded bytes must stay within what the filter could
+        // legitimately produce from orig_len input bytes. Length-preserving
+        // filters (none, delta) keep the old exact bound; the numbers filter
+        // adds at most W+1 output bytes per input byte (marker + full pad).
+        // (Saturating: a corrupt orig_len must error here, never wrap.)
+        let max_out = match filter {
+            Filter::None | Filter::Delta(_) => orig_len,
+            Filter::Numbers(w) => orig_len
+                .saturating_mul(w as usize + 1)
+                .saturating_add(64),
+        };
+        if out.len() - floor > max_out {
             return Err(Error::CorruptStream("chunk expanded past its declared length".into()));
         }
     }
@@ -2877,13 +2980,26 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     debug_assert_eq!(rep_i, n_rep_stream);
     debug_assert_eq!(off_i, n_off);
 
-    if out.len() - floor != orig_len {
+    if out.len() < floor {
         return Err(Error::CorruptStream(format!(
-            "chunk produced {} bytes, header declared {orig_len}",
-            out.len() - floor
+            "chunk produced {} bytes before a {} byte dictionary prefix",
+            out.len(),
+            floor
         )));
     }
     out.drain(..floor);
+    // Undo the chunk filter AFTER the dictionary prefix is gone (the dict is
+    // never filtered on encode) and BEFORE the length check: the header's
+    // orig_len is unfiltered bytes, while the streams decode to filtered bytes.
+    // (Previously the filter was parsed and discarded, so a filtered chunk
+    // decoded to residues. No golden file uses a filter, so nothing old changes.)
+    let out = filter.undo(&out)?;
+    if out.len() != orig_len {
+        return Err(Error::CorruptStream(format!(
+            "chunk produced {} bytes, header declared {orig_len}",
+            out.len()
+        )));
+    }
     stats.coded_bytes = payload.len() as u64;
     Ok((out, stats))
 }
@@ -3336,6 +3452,54 @@ mod tests {
         let r = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
         let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
         assert_eq!(back, data);
+    }
+
+    #[test]
+    fn numbers_prefilter_fires_only_on_digit_dense_runs() {
+        use crate::pipeline::ContentPipeline;
+        let p = GenericTextBinaryPipeline::new(0);
+        // Line-numbered text: 8%+ digits in multi-byte runs.
+        let mut lined = Vec::new();
+        for i in 1..2000 {
+            lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
+        }
+        match p.prefilter(&lined) {
+            Filter::Numbers(w) => assert!((4..=32).contains(&w), "width {w} outside clamp"),
+            Filter::None => panic!("numbers gate must fire on line-numbered text"),
+            f => panic!("unexpected filter {f:?}"),
+        }
+        // Random bytes (~4% digits, runs of ~1) and digit-sparse prose stay off.
+        // (Note: sample_text() is line-numbered ["line {i}: ..."] and DOES fire
+        // the gate legitimately — it has the same structure as the repetitive
+        // corpus. Prose here means sentences with no numbers at all.)
+        let mut x: u32 = 12345;
+        let random: Vec<u8> = (0..70000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        assert!(p.prefilter(&random).is_none(), "random must not trigger numbers");
+        let prose = b"The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. ".repeat(2000);
+        assert!(p.prefilter(&prose).is_none(), "digit-free prose must not trigger numbers");
+        assert!(p.prefilter(&[]).is_none());
+    }
+
+    #[test]
+    fn chunk_round_trips_with_numbers_filter() {        let mut lined = Vec::new();
+        for i in 1..3000 {
+            lined.extend_from_slice(format!("line {i}: the quick brown fox jumps\n").as_bytes());
+        }
+        let dict = Dictionary::default();
+        for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
+            let p = GenericTextBinaryPipeline::new(0);
+            let f = Filter::Numbers(8);
+            let r = p
+                .compress_chunk_with(&lined, &dict, mode, lined.len(), f)
+                .unwrap();
+            let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
+            assert_eq!(back, lined, "{mode:?} numbers-filter round trip diverged");
+        }
     }
 
     #[test]

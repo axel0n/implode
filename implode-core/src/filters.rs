@@ -37,6 +37,15 @@ pub enum Filter {
     /// `out[i] = in[i] - in[i-distance]`, wrapping. `distance == 1` is a plain
     /// byte delta. Use for PCM, animation curves, index/vertex buffers.
     Delta(u32),
+    /// Left-pad ASCII digit runs with spaces to a fixed width (idea 82).
+    ///
+    /// Variable-width numbers (line numbers, counters, ids) shift every later
+    /// byte, so no two lines share an offset and LZ either misses or pays far
+    /// distances. Padding every run to `width` aligns all lines to a constant
+    /// stride: the padding matches trivially and the digits match at one fixed
+    /// repeat distance. Runs LONGER than `width` pass through raw; the marker is
+    /// `0xFF` (escaped as `0xFF 0x00`).
+    Numbers(u32),
 }
 
 impl Filter {
@@ -47,11 +56,14 @@ impl Filter {
     }
 
     /// Distance in bytes, `0` for [`Filter::None`].
+    ///
+    /// Delta-specific; other filters report 0.
     #[inline]
     pub fn distance(&self) -> u32 {
         match self {
             Filter::None => 0,
             Filter::Delta(d) => *d,
+            Filter::Numbers(_) => 0,
         }
     }
 
@@ -62,6 +74,7 @@ impl Filter {
             Filter::None => 0,
             Filter::Delta(1) => flag::FILTER_DELTA,
             Filter::Delta(_) => flag::FILTER_DELTA | flag::FILTER_DELTA_N,
+            Filter::Numbers(_) => flag::FILTER_NUMBERS,
         }
     }
 
@@ -86,14 +99,20 @@ impl Filter {
         match *self {
             Filter::None => data.to_vec(),
             Filter::Delta(d) => apply_delta(data, d as usize),
+            Filter::Numbers(w) => apply_numbers(data, w as usize),
         }
     }
 
     /// Invert the filter. The exact inverse of [`Filter::apply`].
-    pub fn undo(&self, data: &[u8]) -> Vec<u8> {
+    ///
+    /// Fallible because decode input is untrusted: a corrupt marker structure
+    /// (numbers filter) must be an error, never silent garbage. Delta undo is
+    /// total (wrapping arithmetic) and only fails on programmer error.
+    pub fn undo(&self, data: &[u8]) -> crate::Result<Vec<u8>> {
         match *self {
-            Filter::None => data.to_vec(),
-            Filter::Delta(d) => undo_delta(data, d as usize),
+            Filter::None => Ok(data.to_vec()),
+            Filter::Delta(d) => Ok(undo_delta(data, d as usize)),
+            Filter::Numbers(w) => undo_numbers(data, w as usize),
         }
     }
 }
@@ -104,14 +123,44 @@ pub fn write_filter_header(f: Filter, out: &mut Vec<u8>) {
         Filter::None => out.push(0),
         Filter::Delta(d) => {
             out.push(1);
-            let mut v = d;
-            while v >= 0x80 {
-                out.push((v as u8) | 0x80);
-                v >>= 7;
-            }
-            out.push(v as u8);
+            put_u32_varint(out, d);
+        }
+        Filter::Numbers(w) => {
+            out.push(2);
+            put_u32_varint(out, w);
         }
     }
+}
+
+/// One varint writer for both filter tags (delta distance, numbers width).
+fn put_u32_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// Read one varint, shared by both filter tags.
+fn get_u32_varint(b: &[u8], i: &mut usize, what: &'static str) -> crate::Result<u32> {
+    let mut v: u32 = 0;
+    let mut shift = 0u32;
+    loop {
+        if *i >= b.len() {
+            return Err(crate::format_err(format!("truncated {what} varint")));
+        }
+        let byte = b[*i];
+        *i += 1;
+        v |= ((byte & 0x7f) as u32) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift > 28 {
+            return Err(crate::format_err(format!("{what} varint too long")));
+        }
+    }
+    Ok(v)
 }
 
 /// Inverse of [`write_filter_header`].
@@ -122,28 +171,20 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
     match b[0] {
         0 => Ok((Filter::None, &b[1..])),
         1 => {
-            let mut v: u32 = 0;
-            let mut shift = 0u32;
             let mut i = 1usize;
-            loop {
-                if i >= b.len() {
-                    return Err(crate::format_err("truncated delta distance varint"));
-                }
-                let byte = b[i];
-                i += 1;
-                v |= ((byte & 0x7f) as u32) << shift;
-                if byte & 0x80 == 0 {
-                    break;
-                }
-                shift += 7;
-                if shift > 28 {
-                    return Err(crate::format_err("delta distance varint too long"));
-                }
-            }
+            let v = get_u32_varint(b, &mut i, "delta distance")?;
             if v == 0 {
                 return Err(crate::format_err("delta distance must be >= 1"));
             }
             Ok((Filter::Delta(v), &b[i..]))
+        }
+        2 => {
+            let mut i = 1usize;
+            let w = get_u32_varint(b, &mut i, "numbers width")?;
+            if w == 0 || w > 255 {
+                return Err(crate::format_err("numbers width out of range"));
+            }
+            Ok((Filter::Numbers(w), &b[i..]))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
@@ -161,6 +202,107 @@ fn apply_delta(data: &[u8], d: usize) -> Vec<u8> {
         out.push(data[i].wrapping_sub(data[i - d]));
     }
     out
+}
+
+/// Marker introducing a padded number field (idea 82). A raw marker byte in the
+/// input escapes as `[0xFF, 0x00]`; anything else after `0xFF` is a padded field.
+const NUMBERS_MARKER: u8 = 0xFF;
+
+/// Pad ASCII digit runs with spaces to `width` (idea 82).
+///
+/// Runs LONGER than `width` and non-digit bytes pass through untouched; runs of
+/// length `width` or less become `[0xFF][spaces][digits]` totalling `1 + width`
+/// bytes. Padding the at-width runs too (not just the shorter ones) is load
+/// bearing: it puts the marker on EVERY padded field, so all lines share one
+/// fixed stride instead of splitting into marked/unmarked widths (measured:
+/// padding only `< width` gives −5%, `<= width` gives −49% on line data).
+/// Zero-length widths and empty inputs are identity (defensive: the gate never
+/// emits them, but the transform must still be total).
+#[inline]
+fn apply_numbers(data: &[u8], width: usize) -> Vec<u8> {
+    if width == 0 || data.is_empty() {
+        return data.to_vec();
+    }
+    let mut out = Vec::with_capacity(data.len() + data.len() / 8);
+    let mut i = 0usize;
+    while i < data.len() {
+        let b = data[i];
+        if b == NUMBERS_MARKER {
+            out.push(NUMBERS_MARKER);
+            out.push(0x00);
+            i += 1;
+        } else if b.is_ascii_digit() {
+            let mut j = i + 1;
+            while j < data.len() && data[j].is_ascii_digit() {
+                j += 1;
+            }
+            let len = j - i;
+            if len <= width {
+                out.push(NUMBERS_MARKER);
+                for _ in 0..width - len {
+                    out.push(b' ');
+                }
+                out.extend_from_slice(&data[i..j]);
+            } else {
+                out.extend_from_slice(&data[i..j]);
+            }
+            i = j;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Inverse of [`apply_numbers`]: strict, returning an error on corrupt markers.
+///
+/// A corrupt file must fail loudly, never decode to silent garbage: every
+/// marker anomaly (truncated marker/field, field that is not spaces-then-
+/// digits, all-spaces field the encoder never emits) is an error.
+fn undo_numbers(data: &[u8], width: usize) -> crate::Result<Vec<u8>> {
+    if width == 0 {
+        return Err(crate::format_err("numbers width must be >= 1"));
+    }
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        let b = data[i];
+        if b != NUMBERS_MARKER {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        // Marker: escape or padded field.
+        i += 1;
+        if i >= data.len() {
+            return Err(crate::format_err("truncated numbers marker"));
+        }
+        if data[i] == 0x00 {
+            out.push(NUMBERS_MARKER);
+            i += 1;
+            continue;
+        }
+        // Padded field: exactly `width` bytes, some spaces then 1+ digits.
+        if data.len() - i < width {
+            return Err(crate::format_err("truncated numbers field"));
+        }
+        let field = &data[i..i + width];
+        let digits = field.iter().position(|&c| c != b' ');
+        match digits {
+            Some(k) => {
+                if !field[k..].iter().all(|c| c.is_ascii_digit()) {
+                    return Err(crate::format_err("numbers field is not spaces-then-digits"));
+                }
+                out.extend_from_slice(&field[k..]);
+            }
+            // All spaces: a zero-length run, which the encoder never emits
+            // (runs have ≥1 digit) — corruption, not an empty number.
+            None => return Err(crate::format_err("numbers field has no digits")),
+        }
+        i += width;
+    }
+    Ok(out)
 }
 
 /// Inverse of [`apply_delta`].
@@ -242,7 +384,7 @@ mod tests {
             let f = Filter::Delta(d);
             let t = f.apply(&data);
             assert_eq!(t.len(), data.len());
-            assert_eq!(f.undo(&t), data, "distance {d} did not round trip");
+            assert_eq!(f.undo(&t).unwrap(), data, "distance {d} did not round trip");
         }
     }
 
@@ -251,7 +393,7 @@ mod tests {
         let f = Filter::Delta(100);
         let data = b"short".to_vec();
         assert_eq!(f.apply(&data), data);
-        assert_eq!(f.undo(&data), data);
+        assert_eq!(f.undo(&data).unwrap(), data);
     }
 
     #[test]
@@ -278,7 +420,7 @@ mod tests {
 
     #[test]
     fn filter_header_round_trips() {
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20)] {
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8)] {
             let mut buf = Vec::new();
             write_filter_header(f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
@@ -294,6 +436,8 @@ mod tests {
         assert!(read_filter_header(&[1]).is_err()); // truncated varint
         assert!(read_filter_header(&[1, 0x80]).is_err());
         assert!(read_filter_header(&[1, 0]).is_err()); // distance 0
+        assert!(read_filter_header(&[2]).is_err()); // truncated width varint
+        assert!(read_filter_header(&[2, 0]).is_err()); // width 0
     }
 
     #[test]
@@ -302,6 +446,73 @@ mod tests {
         assert_eq!(Filter::Delta(1).flag_bits(), flag::FILTER_DELTA);
         assert_eq!(Filter::Delta(4).flag_bits(), flag::FILTER_DELTA | flag::FILTER_DELTA_N);
         assert_eq!(Filter::None.flag_bits(), 0);
+        assert_eq!(Filter::Numbers(8).flag_bits(), flag::FILTER_NUMBERS);
+    }
+
+    #[test]
+    fn numbers_round_trips_line_numbered_text() {
+        let mut data = Vec::new();
+        for i in 1..500 {
+            data.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
+        }
+        for w in [2u32, 5, 8, 32] {
+            let f = Filter::Numbers(w);
+            let t = f.apply(&data);
+            assert_eq!(f.undo(&t).unwrap(), data, "width {w} did not round trip");
+        }
+    }
+
+    #[test]
+    fn numbers_round_trips_adversarial_bytes() {
+        // Marker bytes, runs above the width, empty input, no digits at all.
+        let cases: Vec<Vec<u8>> = vec![
+            vec![],
+            b"no digits here!".to_vec(),
+            vec![0xFF; 64],
+            b"\xFF12 \xFF\x00345678901234567890 abc\xFF".to_vec(),
+            {
+                let mut v = b"a".to_vec();
+                v.extend(vec![b'7'; 100]);
+                v.push(b'b');
+                v
+            },
+        ];
+        for data in &cases {
+            for w in [1u32, 8, 32] {
+                let f = Filter::Numbers(w);
+                assert_eq!(f.undo(&f.apply(data)).unwrap(), *data, "width {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_undo_rejects_corrupt_markers() {
+        let f = Filter::Numbers(8);
+        // Truncated marker / field.
+        assert!(f.undo(&[0xFF]).is_err());
+        assert!(f.undo(&[0xFF, b' ']).is_err()); // 1 byte, need 8
+        // Field that is not spaces-then-digits.
+        let mut bad = vec![0xFF];
+        bad.extend_from_slice(b"12ab5678");
+        assert!(f.undo(&bad).is_err());
+        // All-spaces field (encoder never emits a zero-length run).
+        let mut spaces = vec![0xFF];
+        spaces.extend_from_slice(b"        ");
+        assert!(f.undo(&spaces).is_err());
+        // Escape decodes to a literal marker.
+        assert_eq!(f.undo(&[0xFF, 0x00]).unwrap(), vec![0xFF]);
+        // Width 0 is rejected, not silently accepted.
+        assert!(Filter::Numbers(0).undo(b"abc").is_err());
+    }
+
+    #[test]
+    fn numbers_aligns_variable_width_runs() {
+        // The whole point: runs of different lengths land at one fixed stride.
+        let data = b"a1b22c333d";
+        let t = Filter::Numbers(4).apply(data);
+        // "1" -> FF + 3sp + "1"; "22" -> FF + 2sp + "22"; "333" -> FF + 1sp + "333".
+        assert_eq!(&t, b"a\xFF   1b\xFF  22c\xFF 333d");
+        assert_eq!(Filter::Numbers(4).undo(&t).unwrap(), data);
     }
 
     #[test]
