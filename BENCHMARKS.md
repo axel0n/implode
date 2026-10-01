@@ -8,6 +8,17 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-01: memcpy match expansion — DONE (+26% decode, identical bytes)
+
+**Built**: `copy_match` strided loops → `extend_from_within` per stride (each
+stride provably non-overlapping; overlap semantics preserved across strides).
+Safe Rust, no `unsafe` (honors §3.4). Round-trips + overlap unit test prove it.
+
+**Measured**: 180MB text decode 405→510 MB/s (12 threads), 124→140 (1 thread).
+C8: 0.45x → **0.56x** vs zstd/3 (908). All ratios byte-identical (encode untouched).
+
+---
+
 ## 2026-10-01: idea 83 filtered estimate depth — DONE (neutron rep −38%)
 
 **Probe**: capping two-pass estimate depth 6→2 globally first — neutron rep

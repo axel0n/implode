@@ -354,6 +354,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-01 | C10 dict path (ideas 40-partial/41) | DONE. 128 KiB code dict + trial auto-select. Neutron text −3.40%, rest unregressed. 132 green. |
 | 2026-10-01 | Idea 82 numbers prefilter (chunk v5) | DONE. Marker pad + gate + strict undo + v5 golden. Rep fast −45%, balanced −52%, neutron −28%. 138+5 green. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
+| 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
 
 

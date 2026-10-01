@@ -3043,25 +3043,19 @@ fn take_stream<'a>(p: &mut &'a [u8]) -> Result<&'a [u8]> {
 fn copy_match(out: &mut Vec<u8>, off: usize, len: u32) {
     debug_assert!(off >= 1 && off <= out.len());
     out.reserve(len as usize);
-    if len as usize >= off {
-        // Overlapping: copy in `off`-sized strides, which repeats the pattern and is
-        // exactly right for runs and any other self-referential match.
-        let mut remaining = len as usize;
-        while remaining > 0 {
-            let chunk = remaining.min(off);
-            let s = out.len() - off;
-            for i in 0..chunk {
-                let b = out[s + i];
-                out.push(b);
-            }
-            remaining -= chunk;
-        }
-    } else {
+    // Strided copy: each stride reads `chunk <= off` bytes ending exactly where
+    // the append starts (`s + chunk <= out.len()` by construction), so source
+    // and destination never overlap *within* a stride and each stride is a
+    // plain memcpy (`extend_from_within` lowers to one). Across strides the
+    // destination grows into the source's pattern, which is exactly the
+    // self-referential repetition overlapping matches require — verified by
+    // every round-trip test plus the `overlapping_repeat_works` unit test.
+    let mut remaining = len as usize;
+    while remaining > 0 {
+        let chunk = remaining.min(off);
         let s = out.len() - off;
-        for i in 0..len as usize {
-            let b = out[s + i];
-            out.push(b);
-        }
+        out.extend_from_within(s..s + chunk);
+        remaining -= chunk;
     }
 }
 

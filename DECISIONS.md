@@ -92,6 +92,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | C10 dict path GREEN (2026-10-01) | 128 KiB code dict (id 3) + trial auto-select; neutron text −3.40%, rep/incomp structurally unregressed |
 | Numbers prefilter, chunk v5 (idea 82) | Marker+spaces pad, density gate, strict undo in decode; rep −28–52%, rest identical |
 | Filtered estimate depth, neutron (idea 83) | Depth 2 (not 6) when filtered; neutron rep −38.5%, rest byte-identical by gate |
+| memcpy match expansion (C8) | Strided extend_from_within; +26% decode, identical bytes; C8 at 0.56x |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---
