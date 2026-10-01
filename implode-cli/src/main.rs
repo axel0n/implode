@@ -122,7 +122,7 @@ struct CompressArgs {
     /// Lossy quality, 1..=100. Implies --lossy.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: Option<u8>,
-    /// Dictionary: `text`, `prose`, `none`, or a path to a .dict file.
+    /// Dictionary: `text`, `prose`, `code`, `auto` (trial-select), `none`, or a path to a .dict file.
     #[arg(long, default_value = "none")]
     dict: String,
     /// Worker threads. 0 (the default) means "decide for me".
@@ -225,7 +225,20 @@ struct DictTrainArgs {
 
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let (data, input_name) = read_input(&a.input)?;
-    let dict = load_dict(&a.dict)?;
+
+    let mut opts = CompressOptions::new(a.mode.into(), a.level);
+    opts.threads = a.threads;
+    opts.verify = !a.no_verify;
+    opts.name = input_name.clone();
+
+    // `--dict auto` measures instead of assuming (see `select_dict`): the trial
+    // runs up front so the printed ratio already reflects the pick.
+    if a.dict.eq_ignore_ascii_case("auto") {
+        opts.dict = parallel::select_dict(&data, &opts);
+        println!("  dict         : auto -> id {}", opts.dict.id);
+    } else {
+        opts.dict = load_dict(&a.dict)?;
+    }
 
     let lossy = if a.lossy || a.quality.is_some() {
         Some(LossyParams {
@@ -236,12 +249,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         None
     };
 
-    let mut opts = CompressOptions::new(a.mode.into(), a.level);
-    opts.dict = dict;
     opts.lossy = lossy;
-    opts.threads = a.threads;
-    opts.verify = !a.no_verify;
-    opts.name = input_name.clone();
 
     let out_path = a
         .output
@@ -331,6 +339,7 @@ fn cmd_bench(a: BenchArgs) -> anyhow::Result<()> {
     if a.dicts {
         dicts.push(Dictionary::builtin(dict::DICT_TEXT));
         dicts.push(Dictionary::builtin(dict::DICT_PROSE));
+        dicts.push(Dictionary::builtin(dict::DICT_CODE));
     }
 
     let cfg = BenchConfig {
@@ -463,10 +472,11 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
         "none" | "" => Ok(Dictionary::builtin(NO_DICT)),
         "text" => Ok(Dictionary::builtin(dict::DICT_TEXT)),
         "prose" => Ok(Dictionary::builtin(dict::DICT_PROSE)),
+        "code" => Ok(Dictionary::builtin(dict::DICT_CODE)),
         other => {
             let p = PathBuf::from(other);
             if !p.is_file() {
-                anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|<path.dict>");
+                anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|code|<path.dict>");
             }
             let bytes = std::fs::read(&p).map_err(|e| io(p.display(), e))?;
             // Try VDXD format first, then fall back to raw payload

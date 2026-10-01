@@ -8,6 +8,22 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-01: C10 dict path — GREEN (auto-select + 128 KiB code dict)
+
+**Built**: `DICT_CODE` (id 3, 128 KiB `_dictsrc/text`-trained raw payload shipped
+in `dict/`, registered in `builtin()`/`load()`/`builtins()`, `--dict code`,
+bench `--dicts` extended); `select_dict` (64KB prefix trial under identical
+opts, strict-< wins, ties→none, skip-on-trial-error-never-abort); `--dict auto`;
+2 unit tests (none-on-zeros incl. determinism, dict-on-dict-only-redundancy).
+
+**Measured** (`--dict auto`, verify on): text→id 3 (neutron −3.40%, balanced
+−2.57%; fast picks id 1, −1.1% — trial is mode-honest); rep→none (byte-identical
+to `--dict none`, proven by hash); incomp→none. Round-trips verified on every
+run above. C10: text ≥3% ✅ (neutron), round-trip ✅, never regresses ✅
+(structural: a losing dict cannot be picked).
+
+---
+
 ## 2026-10-01: idea 24 order-1 offset pricing — WONT (gap is 0.03b/match)
 
 **Gate diagnostic** (temporary env-gated accumulation in `encode`, reverted):

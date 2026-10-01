@@ -151,9 +151,14 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 39. **Real COVER trainer (suffix-array)** `[R +5-10% with dict]` — proper COVER with
     segment-growth accounting instead of greedy n-gram packing. Status: `TODO`.
 40. **Per-content-type dictionaries** `[R]` — ship `code`, `prose`, `binary`, `csv`
-    dicts; router picks by content type. Status: `TODO`.
+    dicts; router picks by content type. Status: `PARTIAL` (2026-10-01: 128 KiB
+    `code` dict (id 3, `_dictsrc/text`-trained) shipped and registered; router
+    integration still open — selection is by trial (#41), not by route).
 41. **Auto-dictionary selection** `[R +2-5%]` — compress a sample with each dict, keep
-    the best, record the id. Status: `TODO`.
+    the best, record the id. Status: `DONE` (2026-10-01: `select_dict` trials the
+    64KB prefix with {none,1,2,3} under identical opts, strict-< wins, ties→none;
+    `--dict auto`; unit tests lock none-on-zeros + dict-on-dict-only-redundancy.
+    Carries C10 — see BENCHMARKS).
 42. **Dictionary slicing per chunk** `[S]` — use only the relevant dict slice per chunk
     (smaller hash tables). Status: `TODO`.
 43. **Dictionary Prime for offset/length models** `[R +0.5%]` — like #1 but for
@@ -330,6 +335,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | v2/v3/v4 golden anchors (C1) | DONE. Fixture + worktree-built old encoders + verify-on v4. Ablation-era v4 correctly rejected, regenerated. 130 lib + 4 golden green release AND debug. |
 | 2026-10-01 | Idea 23 k-best/turbo (WONT with proof) | Pollution real (tripwires+traces), refinements never fire on rep/text, −91B seed-only. Full revert, §1 bytes exact. |
 | 2026-10-01 | Idea 24 order-1 offset pricing (WONT measured) | Gap 0.03b/match, ceiling ~500B. No build. |
+| 2026-10-01 | C10 dict path (ideas 40-partial/41) | DONE. 128 KiB code dict + trial auto-select. Neutron text −3.40%, rest unregressed. 132 green. |
 
 
 

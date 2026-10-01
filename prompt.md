@@ -46,14 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: ideas 23+24 closed with proof, no code change` (this commit) —
-  23 WONT (turbo dead), 24 WONT (0.03b gap); tree clean, suite green.
-- **Criteria**: C1 ✅ (130+4 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9×
-  median, balanced ~2.7×; C8/C10 ❓ not yet measured.
-- **Next 3 actions**: 1) **C10 dict-path measurement** (#39 COVER trainer, #41
-  auto-select, #45 word tokens) — Tier B top; 2) idea 60 (8 rep slots); 3) idea 28
-  (adaptive probe set, cheaper DP).
+- **HEAD**: `feat(dict): C10 via 128 KiB code dict + trial auto-select` (this commit) —
+  DICT_CODE id 3 shipped/registered, `select_dict` + `--dict auto`, 2 unit tests;
+  neutron text −3.40% verified, rep/incomp structurally unregressed.
+- **Criteria**: C1 ✅ (132+4 both profiles — verify on commit); C2/C9 ✅; **C3 ❌**
+  text 0.1134 vs 0.0982; **C4 ❌** rep 0.0186 vs 0.0094; **C5 ❌** (xz: 0.0949 /
+  0.0077); C6/C7 ⚠️ fast ~1.9× median, balanced ~2.7×; C8 ❓ not yet measured;
+  **C10 ✅** (auto-select + code dict).
+- **Next 3 actions**: 1) **idea 60 (8 rep slots)** — cheap coding win, rep-heavy
+  C4; 2) idea 28 (adaptive probe set); 3) C8 decode measurement, then Tier C.
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

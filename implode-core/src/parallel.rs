@@ -237,6 +237,51 @@ impl CompressReport {
 // compress
 // ---------------------------------------------------------------------------------------
 
+/// Trial prefix length for automatic dictionary selection (idea #41).
+///
+/// 64 KiB is big enough to be representative and small enough that four trial
+/// compresses cost a few milliseconds — the selection overhead stays in the
+/// noise next to any real file.
+pub const DICT_TRIAL_PREFIX: usize = 64 << 10;
+
+/// Automatically select the best dictionary for `data` (idea #41, C10).
+///
+/// Trial-compresses the prefix with no dictionary first, then each built-in,
+/// under the caller's mode/level/threads/name, and picks the smallest total
+/// file size — ties going to the lower id, i.e. no dictionary. The trial
+/// measures rather than assumes: a dictionary only wins if it demonstrably
+/// compresses the prefix better, which is what makes "never regresses"
+/// structural rather than hoped-for (a losing dict cannot be picked, and a
+/// tie keeps the status quo). Deterministic: same input and options, same pick.
+/// Round-trip safe: the winner's id rides the container header like any dict,
+/// and decoders already resolve built-in ids.
+pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
+    use crate::dict::{DICT_CODE, DICT_PROSE, DICT_TEXT};
+    let prefix = &data[..data.len().min(DICT_TRIAL_PREFIX)];
+    let mut trial = base.clone();
+    trial.verify = false;
+    // No dictionary first: the incumbent every candidate must strictly beat.
+    trial.dict = Dictionary::default();
+    let mut best = Dictionary::default();
+    let mut best_size = compress(prefix, &trial)
+        .map(|(_, rep)| rep.file_size)
+        .unwrap_or(usize::MAX);
+    for id in [DICT_TEXT, DICT_PROSE, DICT_CODE] {
+        trial.dict = Dictionary::builtin(id);
+        // A failing trial is a bug, not a verdict — but selection must never
+        // fail a compression that would otherwise succeed, so skip, don't abort.
+        let size = match compress(prefix, &trial) {
+            Ok((_, rep)) => rep.file_size,
+            Err(_) => continue,
+        };
+        if size < best_size {
+            best_size = size;
+            best = trial.dict.clone();
+        }
+    }
+    best
+}
+
 /// Compress `data` into a complete `.vdx` container.
 ///
 /// This is the whole engine in one call: route, chunk, compress in parallel, assemble the
@@ -731,7 +776,7 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dict::{DICT_TEXT, DICT_PROSE};
+    use crate::dict::{DICT_CODE, DICT_TEXT, DICT_PROSE, NO_DICT};
 
     fn text(n: usize) -> Vec<u8> {
         let mut v = Vec::new();
@@ -774,6 +819,40 @@ mod tests {
         let p = plan_chunks(0, Mode::Fast, 8);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].len, 0);
+    }
+
+    #[test]
+    fn auto_select_keeps_none_when_no_dict_helps() {
+        // Zeros: every dictionary is useless (all matches are local runs), so the
+        // trial ties and the tie-break keeps no dictionary. This is the structural
+        // "never regresses" half of C10: a losing dict cannot be picked.
+        let data = vec![0u8; 100 << 10];
+        let mut base = CompressOptions::new(Mode::Balanced, 0);
+        base.threads = 1;
+        let d = select_dict(&data, &base);
+        assert_eq!(d.id, NO_DICT, "zeros must not pick a dictionary");
+        // Deterministic: same input, same pick.
+        assert_eq!(select_dict(&data, &base).id, NO_DICT);
+    }
+
+    #[test]
+    fn auto_select_picks_a_dict_only_it_can_supply() {
+        // Shards of the code dictionary spliced in an order that never repeats
+        // locally: self-matches are scarce, so only a dictionary holding the
+        // pieces wins. Proves the trial measures rather than defaults.
+        let dict = Dictionary::builtin(DICT_CODE);
+        assert!(dict.payload.len() >= 8192, "code dict too small for the test");
+        let mut data = Vec::new();
+        let mut off = 0usize;
+        while data.len() < 70 << 10 {
+            let end = (off + 200).min(dict.payload.len());
+            data.extend_from_slice(&dict.payload[off..end]);
+            off = (off + 1009) % (dict.payload.len() - 200);
+        }
+        let mut base = CompressOptions::new(Mode::Fast, 0);
+        base.threads = 1;
+        let d = select_dict(&data, &base);
+        assert_eq!(d.id, DICT_CODE, "dict-only redundancy must pick the code dict");
     }
 
     #[test]

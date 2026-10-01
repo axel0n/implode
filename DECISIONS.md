@@ -89,6 +89,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | v2/v3/v4 golden anchors (C1) | 32KB pinned fixture + worktree-built old encoders; ablation-era v4 rejected correctly, regenerated clean |
 | Idea 23 WONT (2026-10-01) | dp_reps pollution real (proven by tripwires/traces) but decision-irrelevant (turbo refinements never fire); k-best would find the same optimum |
 | Idea 24 WONT (2026-10-01) | Collapsed-vs-true offset price gap 0.03b/match (~500B ceiling); context carries no signal |
+| C10 dict path GREEN (2026-10-01) | 128 KiB code dict (id 3) + trial auto-select; neutron text −3.40%, rep/incomp structurally unregressed |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 
 ---

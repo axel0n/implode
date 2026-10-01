@@ -36,6 +36,14 @@ pub const DICT_TEXT: u32 = 1;
 /// Id of the built-in English-prose dictionary.
 pub const DICT_PROSE: u32 = 2;
 
+/// Id of the built-in large documentation/code dictionary (idea: C10 dict path).
+///
+/// Trained by `implode dict-train` on the held-out `_dictsrc/text` documents
+/// (documentation with embedded code). 128 KiB — twice the older built-ins:
+/// dictionary bytes are free on the wire (decoder holds its own copy) and only
+/// cost finder memory, so coverage wins over compactness here.
+pub const DICT_CODE: u32 = 3;
+
 /// Magic + version header of a dictionary file, as produced by `implode dict-train`.
 ///
 /// Format (little-endian):
@@ -88,6 +96,12 @@ impl Dictionary {
                 fingerprint: crate::checksum::xxh64(BUILTIN_PROSE),
                 corpus_bytes: 0,
             },
+            DICT_CODE => Dictionary {
+                id,
+                payload: BUILTIN_CODE.to_vec(),
+                fingerprint: crate::checksum::xxh64(BUILTIN_CODE),
+                corpus_bytes: 0,
+            },
             other => {
                 // Unknown id: an empty dictionary still decodes correctly, it just does
                 // not help. `load` reports the miss; here we stay total.
@@ -113,7 +127,7 @@ impl Dictionary {
             });
         }
         match id {
-            DICT_TEXT | DICT_PROSE => Ok(Dictionary::builtin(id)),
+            DICT_TEXT | DICT_PROSE | DICT_CODE => Ok(Dictionary::builtin(id)),
             other => Err(Error::UnknownDictionary(other)),
         }
     }
@@ -393,11 +407,20 @@ pub const BUILTIN_TEXT: &[u8] = include_bytes!("../dict/implode_text.dict");
 /// from open-licensed corpora). 64 KiB.
 pub const BUILTIN_PROSE: &[u8] = include_bytes!("../dict/implode_prose.dict");
 
+/// Documentation/code dictionary, `dict_id = 3`.
+///
+/// Trained by `implode dict-train` on the held-out `_dictsrc/text` documents
+/// (documentation with embedded code samples). 128 KiB: dictionary bytes cost
+/// nothing on the wire, so this one trades finder memory for coverage. Carries
+/// C10 (≥3% on text vs no-dict at equal mode).
+pub const BUILTIN_CODE: &[u8] = include_bytes!("../dict/implode_code.dict");
+
 /// Every dictionary this build can resolve by id, for `implode dict list`.
 pub fn builtins() -> Vec<(u32, &'static str, usize, &'static str)> {
     vec![
         (DICT_TEXT, "text", BUILTIN_TEXT.len(), "structured text + source code"),
         (DICT_PROSE, "prose", BUILTIN_PROSE.len(), "English prose"),
+        (DICT_CODE, "code", BUILTIN_CODE.len(), "documentation + embedded code (128 KiB)"),
     ]
 }
 
@@ -409,6 +432,7 @@ mod tests {
     fn builtins_are_present_and_sane() {
         assert!(BUILTIN_TEXT.len() >= 16 * 1024, "text dict too small: {}", BUILTIN_TEXT.len());
         assert!(BUILTIN_PROSE.len() >= 16 * 1024, "prose dict too small: {}", BUILTIN_PROSE.len());
+        assert!(BUILTIN_CODE.len() >= 64 * 1024, "code dict too small: {}", BUILTIN_CODE.len());
         for (id, name, len, _) in builtins() {
             let d = Dictionary::builtin(id);
             assert_eq!(d.payload.len(), len);
