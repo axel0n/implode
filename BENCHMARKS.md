@@ -8,6 +8,17 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-01: idea 24 order-1 offset pricing — WONT (gap is 0.03b/match)
+
+**Gate diagnostic** (temporary env-gated accumulation in `encode`, reverted):
+avg-collapsed vs true-context offset price over real parses — neutron text
+0.0316b mean_abs (total ~1.3Kb), neutron rep 6b total (!), balanced text 536b.
+The order-1 rows barely distinguish beyond magnitude (like-for-like with the
+E4/order-2 lesson: context splits cost more than they save). A 140-line
+offset-turbo would chase ≤500B on text — two orders below C3's −10KB. No build.
+
+---
+
 ## 2026-10-01: idea 23 k-best/turbo DP — investigated, WONT (refinements never fire)
 
 **Premise check**: tripwire asserts (Step::New/Rep must re-resolve on exact state)

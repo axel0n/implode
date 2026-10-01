@@ -89,7 +89,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     the truth-seed alone (reverted per §4: no criterion moves). The approximation is
     real but decision-irrelevant. See BENCHMARKS post-mortem).
 24. **True order-1 offset pricing in DP** `[R +1-2%]` — track `prev_off` in the DP state
-    instead of `price_off_avg`. Status: `TODO`.
+    instead of `price_off_avg`. Status: `WONT` (2026-10-01: measured the gap it
+    would fix — collapsed-mean vs true-context price differs by 0.03b/match
+    (total ~300-500B on text, ~6B on rep). Ceiling far below any criterion; no
+    build. The order-1 offset context carries almost no signal beyond magnitude).
 25. **Optimal parsing for Balanced** `[R +2-3%, S cost]` — run DP at Balanced effort
     with fewer candidates; measure time/ratio vs lazy. Status: `DOING` (level-gated:
     optimal at level ≥ 4, lazy below).
@@ -326,6 +329,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-09-30 | Idea 81 class literal contexts (v4) | DONE. 8-class LUT, legacy gate, golden green. Net −2.6KB (neutron text −1.3%). 131 green. |
 | 2026-09-30 | v2/v3/v4 golden anchors (C1) | DONE. Fixture + worktree-built old encoders + verify-on v4. Ablation-era v4 correctly rejected, regenerated. 130 lib + 4 golden green release AND debug. |
 | 2026-10-01 | Idea 23 k-best/turbo (WONT with proof) | Pollution real (tripwires+traces), refinements never fire on rep/text, −91B seed-only. Full revert, §1 bytes exact. |
+| 2026-10-01 | Idea 24 order-1 offset pricing (WONT measured) | Gap 0.03b/match, ceiling ~500B. No build. |
 
 
 
