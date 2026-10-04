@@ -8,6 +8,22 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-04: filtered-chunk lit-bits −1 — REVERTED (mode-chaotic ±)
+
+**Probe**: one fewer literal-context bit on filtered chunks (concentrated
+alphabet after Numbers padding; per-chunk header field, no wire change).
+
+**Measured**: rep balanced 29,859→29,656 (−203 B) BUT rep neutron
+32,418→34,164 (+1,746, +5.4%). Text/incomp byte-identical (gate never fires).
+Reverted per §4 (any >0.5% regression kills it).
+
+**Why**: coarsening starves exact DP (neutron lives on fine contexts) while
+marginally helping greedy/lazy — same reps-feedback chaos family as M1/idea 18
+(sign flips by mode). No mode carve-out: −200 B is not worth permanent
+complexity against a −3.2 KB gap. C4's lit+flag cost needs a different lever.
+
+---
+
 ## 2026-10-04: idea 27 price-gap probe — WONT (prices exact to +0.01%)
 
 **Probe**: temporary env-gated instrument in `encode()` pass 2 summing

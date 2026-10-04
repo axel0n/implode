@@ -46,15 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: log idea-27 WONT with price-gap proof` (this commit).
-  Predicted-vs-actual per stream ≤+0.08% (≈30B total); no bias to correct.
+- **HEAD**: `docs: log filtered lit-bits revert` (this commit).
+  Balanced rep −203B but neutron rep +1.7KB (+5.4%); reverted per §4.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982
-  (gap 27KB in lit/bits/off streams); **C4 ⚠️** rep 0.0114 vs 0.0094 (use level ≤3
-  for periodic); **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9× median,
-  balanced ~2.7×; C8 ❌ (0.56x vs zstd/3); **C10 ✅**.
-- **Next 3 actions**: 1) #39 real COVER trainer for dict headroom (C10 + text);
-  2) rep-length table cost guard for neutron on periodic (cap short-rep takes);
-  3) #14 short-key discovery gated by idea-33 pricing (8B key misses).
+  (gap 27KB in lit/bits/off streams); **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌**
+  (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9× median, balanced ~2.7×; C8 ❌ (0.56x
+  vs zstd/3); **C10 ✅**.
+- **Next 3 actions**: 1) #28 adaptive probe set (speed + small ratio);
+  2) #30 per-level nice-length exits (C6/C7); 3) #39 COVER trainer (dict path).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
