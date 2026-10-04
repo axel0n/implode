@@ -2689,8 +2689,14 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let bits = get_varint(&mut p)? as u32;
     let n_seq = get_varint(&mut p)? as usize;
     let dict_len = get_varint(&mut p)? as usize;
+    // Filter header was introduced in chunk version 5, but v1-v4 encoders also
+    // wrote a Filter::None header (single byte 0) for forward compatibility.
+    // For versions < 5, we read the header but only accept Filter::None.
     let (filter, rest) = read_filter_header(p)?;
     p = rest;
+    if version < 5 && filter != Filter::None {
+        return Err(Error::CorruptStream("filter not supported for this chunk version".into()));
+    }
 
     if !(3..=8).contains(&min_match) {
         return Err(Error::CorruptStream("bad min_match in chunk header".into()));

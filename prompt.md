@@ -46,13 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `perf(decode): memcpy match expansion` (this commit).
-  180MB text decode 405→510 MB/s; C8 at 0.56x; ratios identical; 138+5 green.
+- **HEAD**: `fix(decode): reject non-None filter on chunk v<5` (this commit).
+  6-line validation in `decode_chunk`; all goldens byte-identical; 138+5 green.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6/C7 ⚠️ fast ~1.9×
   median, balanced ~2.7×; C8 ❌ (0.56x vs zstd/3); **C10 ✅**.
-- **Next 3 actions**: 1) neutron-vs-balanced stream audit for the C3 path; 2) E10
-  model-table compression → E4 order-2 unlock; 3) word-tokenize probe.
+- **Next 3 actions**: 1) neutron-vs-balanced stream audit for the C3 path (lit stream
+  is 80% of neutron's text win: 81323→67597; gap to zstd/19 is 27KB); 2) word-tokenize
+  probe (#50, +3-6% prose); 3) #39 real COVER trainer for C10 headroom.
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

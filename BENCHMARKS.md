@@ -4,7 +4,21 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 > Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1–v5).
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v5).
+
+---
+
+## 2026-10-04: fix(decode): reject non-None filter on chunk v<5 — byte-identical
+
+**Built**: `decode_chunk` now rejects a non-`None` filter tag on chunk versions
+< 5 (corrupt/truncated input could otherwise decode to residues instead of
+erroring). v1–v4 encoders only ever wrote the `Filter::None` header byte, so
+all golden files decode identically.
+
+**Measured**: `cargo test --workspace --release` green (138+5); bench
+`--corpus . --modes fast --modes balanced --modes neutron --level 0`
+byte-identical to §1 baselines (text 244398/221193/204208, rep
+31377/29859/32418). No criterion moves; pure hardening.
 
 ---
 

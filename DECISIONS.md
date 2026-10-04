@@ -173,6 +173,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | `prompt.md` is the single source of truth (mission, §0 handoff, §2 hard stop criteria, §9 commit/push discipline) | Enables resuming on any machine from git alone; stale `FORMAT.md`/`results.md`/`workflow.*`/`revolutionary_ideas.md` removed |
 | Pinned benchmark blobs (`corpus/*/all.bin`) are tracked; corpus source trees stay gitignored | A fresh clone must measure byte-identical inputs; third-party trees stay out of the repo. `.gitattributes` marks them binary |
 | `lit_ctx` flag ablation REVERTED (2026-09-30) | The token-kind bit carries real signal — dropping it was worse on every compressible corpus (neutron repetitive +14%). Docs claimed the revert but the code had not been reverted; code is now the truth |
+| Chunk v<5 with non-None filter tag is rejected (2026-10-04) | Filter header rides every chunk since v1 (None = 1 byte); Delta/Numbers tags are only valid at v5+. A corrupt v<5 tag previously decoded to residues; now a loud `CorruptStream`. Byte-identical on all goldens |
 | Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v4) are authoritative; `FORMAT.md` was materially stale and removed |
 
 ---
