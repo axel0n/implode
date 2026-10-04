@@ -8,6 +8,37 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-04: stream audit neutron-vs-balanced (C3/C4 pathfinding, no code change)
+
+**Text** (1,800,493 B; balanced 221,072 body vs neutron 204,085; Δ −16,987):
+`flag` 22634→22032 (−602), `lit` 81323→67597 (−13,726 = 80% of the win),
+`len` 23989→23697 (−292), `off` 35204→34759 (−445), `rep` 2918→3425 (+507),
+`bits` 51875→48575 (−3,300), tables+hdr 3129→4000 (+871). Neutron wins by
+emitting 18K fewer literals (123,754→105,804; matches 47,452→47,883 at same
+~35.4B mean). Gap to zstd/19 (176,855) is 27,353 B; remaining streams are
+lit 67.6K + bits 48.6K + off 34.8K.
+
+**Level sweep on text**: neutron L3 = 202,976, L9 = 203,320 (levels buy ~1 KB —
+the gap is representation, not parse effort). Balanced L9 = 204,480 ≈ neutron
+L0 (optimal DP at level ≥ 4 closes the mode gap).
+
+**Repetitive** (balanced 29,859 vs neutron 32,418 — neutron LOSES by 2,559):
+balanced takes 50,347 matches (50,315 rep, rep stream 1,119 B); neutron takes
+64,504 matches (64,496 rep, rep stream 9,577 B). Neutron over-matches periodic
+data: +14K short reps whose diverse lengths explode the rep-length table
+(+8.5 KB) for little byte gain. Same family as idea 83 (model spread vs actual
+takes). Confirms: use level ≤ 3 for periodic inputs.
+
+**Word probe (#50)**: text = 198,539 alpha-words, 4,254 distinct, 64% of file
+bytes are word+delim; top-1000 words cover 90% of tokens / 54.8% of bytes.
+LZ already matches most repeats — the target is the 105 KB lit stream — but
+#50's +3–6% (−6–12 KB) looks plausible against the 27 KB gap. Next: build the
+word-tokenize filter probe behind a chunk-version gate.
+
+---
+
+---
+
 ## 2026-10-04: fix(decode): reject non-None filter on chunk v<5 — byte-identical
 
 **Built**: `decode_chunk` now rejects a non-`None` filter tag on chunk versions

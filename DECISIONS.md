@@ -174,6 +174,8 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Pinned benchmark blobs (`corpus/*/all.bin`) are tracked; corpus source trees stay gitignored | A fresh clone must measure byte-identical inputs; third-party trees stay out of the repo. `.gitattributes` marks them binary |
 | `lit_ctx` flag ablation REVERTED (2026-09-30) | The token-kind bit carries real signal — dropping it was worse on every compressible corpus (neutron repetitive +14%). Docs claimed the revert but the code had not been reverted; code is now the truth |
 | Chunk v<5 with non-None filter tag is rejected (2026-10-04) | Filter header rides every chunk since v1 (None = 1 byte); Delta/Numbers tags are only valid at v5+. A corrupt v<5 tag previously decoded to residues; now a loud `CorruptStream`. Byte-identical on all goldens |
+| C3 pathfinding audit (2026-10-04): neutron's text win is 80% literals | Neutron-vs-balanced stream split shows lit −13.7 KB of −17 KB total; levels buy only ~1 KB and balanced-L9 ≈ neutron-L0, so the 27 KB gap to zstd/19 is representation (lit 67.6K/bits 48.6K/off 34.8K), not parse effort. Next lever: #50 word-tokenize filter |
+| Neutron over-matches periodic data (2026-10-04) | On repetitive, neutron takes +14K short reps vs balanced; diverse rep lengths explode the rep-length stream (9,577 B vs 1,119 B) and it loses by 2.5 KB. Same model-spread disease as idea 83. Rule: level ≤ 3 for periodic inputs |
 | Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v4) are authoritative; `FORMAT.md` was materially stale and removed |
 
 ---
