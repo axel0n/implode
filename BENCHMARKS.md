@@ -8,6 +8,31 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-04: idea 50 word-tokenize filter — REVERTED (+8–13% text, all modes)
+
+**Built**: `Filter::Words` token-substitution prefilter (chunk v6): per-chunk
+vocabulary (≤4096 words, len ≥ 4), occurrences → `[0xFF][u16 LE]`, raw `0xFF`
+escapes as `[FF,00]`, indices with low byte `0x00` stay raw so the escape is
+unambiguous. Strict fallible undo, gated on net token savings > 1%, numbers
+keeps priority. Full unit suite (round-trips, adversarial bytes, corrupt
+rejections, gate behavior) green.
+
+**Measured** (text 1,800,493 B): fast 244,398→264,850 (+8.4%), balanced
+221,193→243,309 (+10.0%), neutron 204,208→230,752 (+13.0%). Repetitive/
+incompressible byte-identical (numbers gate keeps priority). Reverted per §4.
+
+**Why it lost** (balanced `-v`): tables+hdr 3,129→47,095 (+44 KB vocabulary
+header) AND matches 47,452→34,955 with literals 123,754→140,263. Tokenizing
+substitutes content where Numbers only padded alignment: phrases shrink in
+token space (shorter matches, same per-match overhead) and the marker/index
+bytes fragment the hash landscape match discovery lives on. The gate's gross
+arithmetic (token bytes vs raw) ignores that LZ would have matched the
+repeats anyway — same overstatement family as M1v2's coverage blindness.
+The idea-50 text as written (separate word/separator *streams*) remains
+untried; only the token-substitution mechanism is dead.
+
+---
+
 ## 2026-10-04: stream audit neutron-vs-balanced (C3/C4 pathfinding, no code change)
 
 **Text** (1,800,493 B; balanced 221,072 body vs neutron 204,085; Δ −16,987):

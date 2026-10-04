@@ -186,7 +186,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 49. **x86/ARM branch-call-jump (BCJ) filter** `[R +5-15% on executables]` — convert
     relative addresses to absolute pre-compression (like xz BCJ). Status: `TODO`.
 50. **Word-tokenizing text transform** `[R +3-6% on prose]` — split words/punctuation
-    into separate streams with their own models. Status: `TODO`.
+    into separate streams with their own models. Status: `TODO` (2026-10-04:
+    token-substitution variant tried and REVERTED, +8–13% text all modes —
+    44 KB table header + match destruction; see log. The as-written
+    separate-streams variant remains untried).
 51. **RLE prefilter for runs** `[R +2-5% on runs]` — collapse long runs pre-LZ.
     Status: `TODO`.
 52. **Bit-plane separation for media** `[R on images/audio]` — separate MSB/LSB planes;
