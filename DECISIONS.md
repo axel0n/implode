@@ -177,6 +177,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | C3 pathfinding audit (2026-10-04): neutron's text win is 80% literals | Neutron-vs-balanced stream split shows lit −13.7 KB of −17 KB total; levels buy only ~1 KB and balanced-L9 ≈ neutron-L0, so the 27 KB gap to zstd/19 is representation (lit 67.6K/bits 48.6K/off 34.8K), not parse effort. Next lever: #50 word-tokenize filter |
 | Neutron over-matches periodic data (2026-10-04) | On repetitive, neutron takes +14K short reps vs balanced; diverse rep lengths explode the rep-length stream (9,577 B vs 1,119 B) and it loses by 2.5 KB. Same model-spread disease as idea 83. Rule: level ≤ 3 for periodic inputs |
 | Token-substitution prefilters destroy what they reorganize (2026-10-04) | Words idea-50 probe: substituting content (vs Numbers' alignment padding) shrinks matches, fragments hash discovery, and a 44 KB table header sank text +8–13%. Gate arithmetic must be net-of-LZ, not gross token bytes. Stream-split variant untried |
+| rANS prices are exact; no calibration lever exists (2026-10-04) | Idea-27 probe: predicted −log2 vs actual payload per stream all within +0.08% (total +0.01% ≈ 30 B). DP decisions already see true costs; residual is symmetric renorm noise. Same family as idea-32 WONT |
 | Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v4) are authoritative; `FORMAT.md` was materially stale and removed |
 
 ---

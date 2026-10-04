@@ -8,6 +8,19 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-04: idea 27 price-gap probe — WONT (prices exact to +0.01%)
+
+**Probe**: temporary env-gated instrument in `encode()` pass 2 summing
+`price_bits` per stream vs actual rANS payload bytes (text/neutron chunk,
+removed after measurement): flag +0.02%, lit +0.00%, len +0.01%, off +0.01%,
+rep +0.08% — total gap ≈ +0.01% (~20–30 B on 204 KB). No systematic bias
+exists to correct; per-symbol renorm rounding is symmetric noise, and any
+constant bias would cancel across DP alternatives sharing symbol counts
+anyway. Same dead family as idea 32 (quantization noise, not calibration).
+Ceiling three orders of magnitude below every criterion. No build.
+
+---
+
 ## 2026-10-04: idea 50 word-tokenize filter — REVERTED (+8–13% text, all modes)
 
 **Built**: `Filter::Words` token-substitution prefilter (chunk v6): per-chunk

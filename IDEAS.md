@@ -99,7 +99,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 26. **Bidirectional DP** `[R +0.5-1%]` — forward-backward pass to fix horizon effects
     at `DP_BLOCK` boundaries. Status: `TODO`.
 27. **Learned price corrections** `[R +1-2%]` — calibrate `price_*` against actual rANS
-    output sizes offline; store correction table. Status: `TODO`.
+    output sizes offline; store correction table. Status: `WONT` (2026-10-04:
+    measured predicted-vs-actual per stream on text/neutron — flag +0.02%, lit
+    +0.00%, len +0.01%, off +0.01%, rep +0.08%; total ≈ +0.01% ≈ 30 B. No bias
+    to correct; same dead family as idea 32. See log).
 28. **Adaptive probe set** `[R +0.5%, S]` — scale `probe_lengths` with remaining length
     and level instead of fixed set. Status: `TODO`.
 29. **2-ahead lazy (lazier)** `[R +1-2% on text]` — look two positions ahead; classic
