@@ -179,6 +179,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Token-substitution prefilters destroy what they reorganize (2026-10-04) | Words idea-50 probe: substituting content (vs Numbers' alignment padding) shrinks matches, fragments hash discovery, and a 44 KB table header sank text +8–13%. Gate arithmetic must be net-of-LZ, not gross token bytes. Stream-split variant untried |
 | rANS prices are exact; no calibration lever exists (2026-10-04) | Idea-27 probe: predicted −log2 vs actual payload per stream all within +0.08% (total +0.01% ≈ 30 B). DP decisions already see true costs; residual is symmetric renorm noise. Same family as idea-32 WONT |
 | Context coarsening flips sign by parser (2026-10-04) | Filtered-chunk lit-bits −1: balanced rep −203 B but neutron rep +1,746 B (+5.4%). Exact DP lives on fine contexts; greedy/lazy don't. Reverted, no mode carve-out for −200 B |
+| Nice-length is per-mode-or-nothing (2026-10-04) | Idea-30 L0 tightening: balanced 64→48 pays (−6% time, +0.12% bytes) but fast 32→16 costs +0.62% text. Same knob, opposite signs — landed balanced-only, fast flat. Neutron's value is decorative (DP bypasses the exit) |
 | Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v4) are authoritative; `FORMAT.md` was materially stale and removed |
 
 ---

@@ -109,7 +109,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     zstd lazier. Status: `DONE` (2026-09-29: level 3 text −1.3%, beats zstd/3 outright;
     level-0 output byte-identical by construction).
 30. **Nice-length early exit per level** `[S]` — skip DP/chain walk once a match exceeds
-    the level's nice length. Status: `TODO`.
+    the level's nice length. Status: `DONE` (2026-10-04: balanced `48+2*level`,
+    −6.4% engine time at +0.12% bytes; fast L0→16 regressed +0.62%, reverted to
+    flat 32; neutron bypasses the cutoff so its 128 is untouched).
 31. **Block splitting by segment (Brotli-style)** `[R +3-8%]` — choose mode/params per
     segment (text vs binary vs runs) instead of one mode per file. Status: `TODO`
     (2026-09-30: pieces show 2x ratio spread = real heterogeneity, BUT cold pieces

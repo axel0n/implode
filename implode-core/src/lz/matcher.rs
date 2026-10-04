@@ -143,7 +143,11 @@ impl Config {
                 lazy_min_gain: 1 + (level >= 3) as u32,
                 opt_candidates: 4,
                 chain3: level >= 3,
-                nice_len: 64,
+                // Per-level nice length (idea 30); level 9 ≈ historical 64.
+                // Neutron keeps a flat 128: its optimal parser bypasses the
+                // best_match-path cutoff entirely, so scaling it would be dead
+                // config pretending to be a knob.
+                nice_len: 48 + 2 * level,
             },
             crate::Mode::Neutron => Config {
                 parse: Parse::MultiHash,

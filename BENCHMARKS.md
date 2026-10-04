@@ -8,6 +8,20 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-04: idea 30 per-level nice-length, balanced-only — KEPT (−6% time)
+
+**Built**: `nice_len` 64 → `48 + 2*level` for Balanced (L0 exits the chain walk
+at ≥48 instead of ≥64). Fast keeps flat 32 (L0→16 regressed text +0.62%,
+over the C2 line — reverted); neutron untouched (its optimal parser bypasses
+the best_match-path cutoff, so scaling it would be dead config).
+
+**Measured** (A/B binaries side by side, engine ms): balanced text
+36.97→34.59 median of 3 (−6.4%); bytes 221,193→221,467 (+274 B, +0.12% —
+inside C2). Fast/neutron/rep/incomp byte-identical. C7 (2.57×→~2.4×) moves
+right but stays red on this noisy box; the bytes evidence is exact.
+
+---
+
 ## 2026-10-04: filtered-chunk lit-bits −1 — REVERTED (mode-chaotic ±)
 
 **Probe**: one fewer literal-context bit on filtered chunks (concentrated
