@@ -46,15 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: log idea-14 WONT (dead combo)` (this commit).
-  Rescue + idea-33 takes: rep identical, text +317B, speed ~2× worse.
+- **HEAD**: `docs: log idea-15 WONT (discovery not binding)` (this commit).
+  Exact-vs-chain prize ≈ hundreds of coded bytes; gaps live in lit/bits/off.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ text ✅
   1.93×, rep ❌ 2.64×; C7 ❌ 2.76× (need ≤2.5×); C8 ❌ (~200 MB/s decode);
   **C10 ✅**.
-- **Next 3 actions**: 1) #15 suffix array for neutron (exact longest match,
-  neutron-only: ratio-only, no speed-criteria risk); 2) #61 sharded finder —
-  design for determinism first; 3) #39 COVER trainer (dict path).
+- **Next 3 actions**: 1) #39 COVER trainer (dict path — last big representation
+  lever); 2) #61 sharded finder — design for determinism first; 3) C4 lit/flag
+  coding: model-table cost audit on small alphabets.
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

@@ -8,6 +8,21 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: idea 15 suffix-array prize probe — WONT (hundreds of bytes)
+
+**Probe**: brute-force exact-longest vs finder best_match at every 97th position
+(64 KB slices, temporary integration test, deleted after): single-table chain
+11,902 vs exact 15,519 B (rep), 15,436 vs 17,808 B (text); neutron's real
+MultiHash finder 11,280 / 15,253 — multi-salt recovers ~nothing beyond single.
+
+**Why dead**: longer matches code sublinearly (length-code delta ~1–2 bits per
+extension), sampled extensions overlap (can't be summed), and the honest
+end-to-end ceiling is hundreds of bytes — 1–2 orders below C3 (27 KB) and C4
+(3.2 KB). Discovery is not the binding constraint; coding (lit/bits/off) is.
+Same verdict class as #23/#24/#26/#32: the parse side is exact-enough.
+
+---
+
 ## 2026-10-10: idea 14 short-key rescue + idea-33 pricing — REVERTED (dead combo)
 
 **Built**: head-only 4B table in `MatchFinder` (+128 KiB), rescue probe firing

@@ -57,7 +57,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     hash). Profitable shorts among 8B-misses ≈ zero; inserts hotter than assumed.
     See log).
 15. **Suffix array for Neutron** `[R +2-4% on repetitive]` — exact longest match,
-    no chain-depth cutoff. Status: `TODO`.
+    no chain-depth cutoff. Status: `WONT` (2026-10-10: exact-vs-chain prize probe —
+    +38% match bytes rep / +17% text at sampled positions, but extensions code
+    sublinearly and overlap, ceiling ≈ hundreds of bytes vs 27 KB / 3.2 KB gaps;
+    multi-salt already recovers ~nothing. Discovery is not binding, coding is.
+    See log).
 16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
     as an option for Balanced and measure vs hash-chain. Status: `TODO`.
 17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
