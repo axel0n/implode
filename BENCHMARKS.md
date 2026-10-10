@@ -8,6 +8,30 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: C6/C7 medians + fast-rep profile (no code change)
+
+**Medians of 5** (`bench --corpus . --modes fast --modes balanced --level 0`):
+fast text 25.12 vs zstd/3 12.99 = **1.93× ✅ C6-text GREEN**; fast rep
+30.33 vs 10.93 = **2.64× ❌** (needs ≤21.9 ms, short −8 ms); balanced text
+35.87 vs 12.99 = **2.76× ❌** (needs ≤32.5 ms, short −3.4 ms). Box variance
+±20% run-to-run — medians only, never singles.
+
+**Fast-rep parse profile** (2.9 MB filtered, 8 windows × 393 KB, 12 threads):
+per span walk ~2.3 ms, consume ~2.7 ms, `other` (uninstrumented) ~4.3 ms;
+101K iters ≈ 287 ns/iter. `catch_up` inserts ~every covered byte (~2.9M
+inserts into a 32K-entry table). Numbers-filter expansion only +61 KB (+2%) —
+not the driver. No single hot phase: needs structural work (#61 sharding,
+#63 pipelining) or proper flamegraph profiling, not timer buckets.
+
+**Decode spot**: balanced text 177–212 MB/s single-chunk (C8 still red).
+
+**Ranked next**: #28 probes only touch DP paths (neutron/balanced-L≥4), NOT
+L0 greedy/lazy — no C6/C7 effect at pinned levels. Speed levers that reach
+L0: #61 sharded finder, #63 parse+encode pipelining, fast-mode insert
+skipping (zstd-lazySkipping analog, ratio-risky vs +157 B C2 budget on rep).
+
+---
+
 ## 2026-10-04: idea 30 per-level nice-length, balanced-only — KEPT (−6% time)
 
 **Built**: `nice_len` 64 → `48 + 2*level` for Balanced (L0 exits the chain walk

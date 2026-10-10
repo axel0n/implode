@@ -46,15 +46,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `perf(matcher): per-level nice-length, balanced-only (idea 30)` (this commit).
-  Balanced 64→48+2L: −6.4% engine time at +0.12% bytes (221,467 new balanced-text
-  mark, inside C2); fast flat (L0→16 cost +0.62%, reverted); 138+5 green.
+- **HEAD**: `docs: C6/C7 medians + fast-rep profile` (this commit).
+  C6-text ✅ 1.93× (median of 5); C6-rep 2.64×, C7 2.76× still red; no hot phase.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ fast text
-  ✅~1.97× but rep 2.67×; C7 ⚠️ ~2.4-2.6× (noisy box, needs quiet re-measure);
-  C8 ❌ (0.56x vs zstd/3); **C10 ✅**.
-- **Next 3 actions**: 1) quiet-box C6/C7 re-measure (medians) to confirm #30's C7 flip;
-  2) #28 adaptive probe set (speed + small ratio); 3) #39 COVER trainer (dict path).
+  **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ text ✅
+  1.93×, rep ❌ 2.64×; C7 ❌ 2.76× (need ≤2.5×); C8 ❌ (~200 MB/s decode);
+  **C10 ✅**.
+- **Next 3 actions**: 1) #61 sharded parallel finder (C6-rep/C7 structural);
+  2) #63 parse+encode pipelining; 3) #39 COVER trainer (dict path).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
