@@ -8,6 +8,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: dictionary ceiling probe — up to −63 KB on text (no code change)
+
+**Probe**: crafted VDXD files with payload = the text corpus's own prefix
+(perfect-content dictionaries; custom Python xxh64 verified vector-equal to
+`checksum::xxh64` on 5 inputs first), compressed with `--dict <path>`:
+balanced+128K → 191,003 (0.1061, −30 KB/−13.6%); balanced+512K → 158,144
+(0.0878, −63 KB/−28.5%, beats xz −9e 0.0949); neutron+128K → 175,546
+(0.0975, beats zstd/19 0.0982); fast+128K → 212,048 (0.1178, beats zstd/3).
+
+**Today's auto-select for comparison**: text/balanced picks id 3 → 215,836
+(−5.4 KB, C10-grade); rep correctly picks none. Built-in quality captures
+<20% of the ceiling — the gap is dictionary CONTENT (#39), not selection.
+
+**Implication**: dictionary work is the highest-EV representation lever left
+(C3/C5 reachable via neutron+128K-quality and balanced+512K-quality dicts).
+Open product question (not decided): whether `--dict auto` becomes the
+default so the pinned bench reflects real-world behavior — trials cost speed
+(C6/C7 already red), so it needs a cheaper trial or it trades red criteria.
+
+---
+
 ## 2026-10-10: idea 15 suffix-array prize probe — WONT (hundreds of bytes)
 
 **Probe**: brute-force exact-longest vs finder best_match at every 97th position
