@@ -97,7 +97,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     with fewer candidates; measure time/ratio vs lazy. Status: `DOING` (level-gated:
     optimal at level ≥ 4, lazy below).
 26. **Bidirectional DP** `[R +0.5-1%]` — forward-backward pass to fix horizon effects
-    at `DP_BLOCK` boundaries. Status: `TODO`.
+    at `DP_BLOCK` boundaries. Status: `WONT` (2026-10-10: single-block DP probe —
+    strictly more optimal than bidir could be — moved rep +7 B / text −4 B, pure
+    noise. The restart loses nothing: reps carry, crossings are rare. See log).
 27. **Learned price corrections** `[R +1-2%]` — calibrate `price_*` against actual rANS
     output sizes offline; store correction table. Status: `WONT` (2026-10-04:
     measured predicted-vs-actual per stream on text/neutron — flag +0.02%, lit

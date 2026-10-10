@@ -46,14 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: C6/C7 medians + fast-rep profile` (this commit).
-  C6-text ✅ 1.93× (median of 5); C6-rep 2.64×, C7 2.76× still red; no hot phase.
+- **HEAD**: `docs: log idea-26 WONT (horizon prize ±7B)` (this commit).
+  Single-block DP probe moved nothing; bidir machinery would chase noise.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ text ✅
   1.93×, rep ❌ 2.64×; C7 ❌ 2.76× (need ≤2.5×); C8 ❌ (~200 MB/s decode);
   **C10 ✅**.
-- **Next 3 actions**: 1) #61 sharded parallel finder (C6-rep/C7 structural);
-  2) #63 parse+encode pipelining; 3) #39 COVER trainer (dict path).
+- **Next 3 actions**: 1) #61 sharded finder vs #63 pipelining — pick one structural
+  speed build (C6-rep/C7); 2) #39 COVER trainer (dict path); 3) #14 short-key
+  discovery gated by idea-33 pricing.
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

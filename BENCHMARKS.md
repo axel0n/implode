@@ -8,6 +8,19 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: idea 26 horizon probe — WONT (prize ±7 B)
+
+**Probe**: temporary `DP_BLOCK = usize::MAX` (whole chunk one DP block —
+strictly more optimal than any bidirectional pass could be): neutron rep
+32,418→32,425 (+7 B), text 204,208→204,204 (−4 B). Both pure noise. Reverted.
+
+**Why**: the 1 MB restart loses nothing measurable — `dp_reps` carries across
+the boundary, matches crossing one of 2–3 boundaries per file are rare, and
+the DP re-syncs within bytes. Bidirectional machinery would chase ±7 B. Same
+verdict class as #23/#24/#32 (exact-enough already).
+
+---
+
 ## 2026-10-10: C6/C7 medians + fast-rep profile (no code change)
 
 **Medians of 5** (`bench --corpus . --modes fast --modes balanced --level 0`):
