@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: skip covered inserts (fast-only) — REVERTED (+5% text, slower)
+
+**Probe**: `skip_covered` in `ParseParams` (fast-only): skip `catch_up` hash
+inserts for match-covered positions, zstd-lazySkipping analog. Tables are
+hints, so round-trip safe by construction; expected −insert cost for some
+missed in-span matches.
+
+**Measured**: fast text 244,398→256,558 (+12,160 B, +5.0%), fast rep
+31,377→32,053 (+676 B, +2.2%) — both far over the C2 line — AND rep got
+*slower* (30→36 ms). Balanced/neutron byte-identical by design. Reverted.
+
+**Why it backfired twice**: sparser tables find fewer matches; literals advance
+1 B while matches skip dozens — so *fewer matches means more loop iterations*,
+i.e. slower AND bigger. Speed comes from match coverage (byte-skipping), not
+insert frugality. Same direction as the fast depth-1→2 note in the matcher
+config. Insert cost was never the bottleneck; coverage is.
+
+---
+
 ## 2026-10-10: idea 26 horizon probe — WONT (prize ±7 B)
 
 **Probe**: temporary `DP_BLOCK = usize::MAX` (whole chunk one DP block —
