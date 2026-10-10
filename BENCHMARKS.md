@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: chain3-at-L0 probe — identical bytes, pure cost (gate correct)
+
+**Probe**: temporary `chain3: true` at balanced L0 (was `level >= 3`).
+
+**Measured**: rep 29,859 and text 221,467 byte-identical; only slower. Reverted.
+
+**Attribution**: the L3-on-rep −852 B (29,859→29,007) belongs to the lazier
+lookahead (`lazy_ahead/min_gain` 2 at ≥3, idea 29's measured gate) and/or
+depth 17 — not chain3. The ≥3 gate for all three stays correct.
+
+**C4 diagnosis update**: balanced-rep's 49K literals are mostly varying digits
+(counters differ per line in the last digit); padded alignment already captures
+everything matchable, and shorter takes / deeper search / optimal parse all
+lose or draw. The untried direction is a digit-COLUMN transpose (column-major
+numbers: high-order columns are near-constant across lines) — a new filter,
+i.e. chunk v6 + golden. Queued as the C4 build.
+
+---
+
 ## 2026-10-10: optimal-DP contraindicated on periodic data (no code change)
 
 **Measured**: balanced rep L9 (optimal DP) = 31,101 vs L0 (lazy) = 29,859
