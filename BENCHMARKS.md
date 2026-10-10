@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: idea 14 short-key rescue + idea-33 pricing — REVERTED (dead combo)
+
+**Built**: head-only 4B table in `MatchFinder` (+128 KiB), rescue probe firing
+only on 8B miss, takes through idea-33 pricing. Mechanism unit-proven
+(`rescue_table_links_what_8b_keys_miss`). This combination (M2 discovery +
+idea-33 takes) was never measured — M2 predates idea 33.
+
+**Measured**: rep all-modes byte-identical (no profitable shorts among
+8B-misses on periodic data); text fast/neutron identical, balanced
+221,193→221,510 (+317 B); speed TANKED (fast rep 30→60 ms, fast text 25→38 ms,
+balanced 32→42 ms). Reverted per §4.
+
+**Why**: profitable shorts among 8B-misses are ~zero — the few takes idea 33
+approves still lose end-to-end (model-shift second order). And the per-insert
+second hash ~doubled parse time: inserts are hotter than assumed (3 stores +
+2 hashes × 3M positions). Lesson for #61: table-maintenance cost dominates;
+sharding must cut per-insert work, not just parallelize it.
+
+---
+
 ## 2026-10-10: skip covered inserts (fast-only) — REVERTED (+5% text, slower)
 
 **Probe**: `skip_covered` in `ParseParams` (fast-only): skip `catch_up` hash

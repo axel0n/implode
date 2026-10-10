@@ -51,7 +51,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     *coverage*, diverting to fewer bytes. See log. May return as DP edges (#23)
     where coverage is exact).
 14. **Multiple key lengths (4B + 8B tables)** `[R +2-5%]` — short table catches short
-    matches the 8-byte key misses; standard zstd technique. Status: `TODO`.
+    matches the 8-byte key misses; standard zstd technique. Status: `WONT`
+    (2026-10-10: rebuilt M2-shape rescue + idea-33 takes — the untested combo —
+    rep byte-identical, balanced text +317 B, speed ~2× worse (per-insert second
+    hash). Profitable shorts among 8B-misses ≈ zero; inserts hotter than assumed.
+    See log).
 15. **Suffix array for Neutron** `[R +2-4% on repetitive]` — exact longest match,
     no chain-depth cutoff. Status: `TODO`.
 16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
