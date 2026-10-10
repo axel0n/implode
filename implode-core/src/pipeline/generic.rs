@@ -3188,6 +3188,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn windowed_parse_replays_through_global_rep_state() {
+        // Windowed workers parse with fresh-local rep states, but the decoder
+        // holds ONE global state: the stitched sequence list must replay
+        // cleanly through it. Slot 0 converges (every explicit New sets it in
+        // both), deeper slots converge once in-window New depth exceeds them —
+        // this test pins the invariant on rep-heavy input where Rep1/2/3
+        // tokens actually cross window boundaries.
+        let mut data = Vec::new();
+        for i in 0..20000 {
+            data.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+        }
+        for threads in [0usize, 8] {
+            let mut params = parse_params(Mode::Balanced, 0, data.len());
+            params.threads = threads;
+            let buf = data.clone();
+            let models = Models::build(&estimate_hist(&buf, 0, &params), &[]);
+            let seqs = parse(&buf, 0, &params, Mode::Balanced, Some(&models));
+            assert!(seqs.iter().any(|s| matches!(s, Seq::Rep(1..=3, _))), "threads={threads}: need Rep1+ traffic to test composition");
+            let mut out: Vec<u8> = Vec::new();
+            let mut reps = Reps::new();
+            for (i, s) in seqs.iter().enumerate() {
+                match *s {
+                    Seq::Lit(b) => out.push(b),
+                    Seq::New(len, off) => {
+                        copy_match(&mut out, off as usize, len);
+                        reps.update(off);
+                    }
+                    Seq::Rep0(len) | Seq::Rep0Short(len) => {
+                        copy_match(&mut out, reps.v[0] as usize, len);
+                    }
+                    Seq::Rep(k, len) => {
+                        reps.move_to_front(k as usize);
+                        copy_match(&mut out, reps.v[0] as usize, len);
+                    }
+                    Seq::Ldm(len, off) => {
+                        copy_match(&mut out, off as usize, len);
+                    }
+                }
+                assert_eq!(&out[..], &buf[..out.len()], "threads={threads} diverges at seq {i} = {s:?}");
+            }
+            assert_eq!(out, buf, "threads={threads} did not cover input");
+        }
+    }
+
     fn round_trip(data: &[u8], mode: Mode) {
         let p = GenericTextBinaryPipeline::new(0);
         let empty = Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 };

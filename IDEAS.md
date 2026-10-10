@@ -65,7 +65,12 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
     as an option for Balanced and measure vs hash-chain. Status: `TODO`.
 17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
-    runs only on hard windows. Status: `TODO`.
+    runs only on hard windows. Status: `WONT` (2026-10-10: Pareto argument —
+    hybrid sits between lazy and full-optimal on both axes, and full-optimal
+    balanced (204,480) still misses C3's balanced clause (≤193,553), so no
+    hybrid point flips anything while any DP fraction deepens red C7. Splice
+    safety proven along the way: windowed parses replay through global rep
+    state via slot-0 convergence — pinned by a new regression test. See log).
 18. **Rep-aware candidate boosting** `[S]` — test rep distances *before* the chain walk;
     early exit when a rep covers the position. Status: `TODO` (2026-09-30: tried
     exit at rep ≥ 4*min_match — REVERTED uncommitted: balanced rep −13% but fast

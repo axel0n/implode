@@ -8,6 +8,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: #17 triage + min_match probe + windowed-rep test (no behavior change)
+
+**#17 hybrid triage (no build)**: lazy+DP-per-hard-window sits strictly between
+lazy and full-optimal on both axes, and full-optimal balanced (204,480) still
+misses C3's balanced clause (≤193,553) — a hybrid flips nothing while deepening
+red C7. Not built. Side finding that unblocks future splices: windowed parses
+replay cleanly through ONE global rep state (proven by new test below), via
+slot-0 convergence (every explicit New sets slot 0 in both local and global
+state) plus in-window depth for deeper slots.
+
+**min_match 4→3 probe (balanced)**: rep 29,859→29,936 (+77 B), text
+221,467→221,388 (−79 B) — noise both ways, speed worse. Reverted. Len-3
+rep/LDM takes dilute the rep table for no gain (E8-bimodal family); min_match
+4 stays.
+
+**Test added**: `windowed_parse_replays_through_global_rep_state` (threads 0
+and 8 on rep-heavy input, asserts Rep1+ traffic exists and global replay is
+byte-exact). The suite previously replayed serial parses only. 139+5 green.
+
+---
+
 ## 2026-10-10: idea 50 closed fully — stream-split collapses (no build)
 
 **Argument**: the as-written variant (separate word/separator streams+models)
