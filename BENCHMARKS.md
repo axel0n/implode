@@ -8,6 +8,17 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: idea 50 closed fully — stream-split collapses (no build)
+
+**Argument**: the as-written variant (separate word/separator streams+models)
+has no third mechanism. Splitting literals by CURRENT-byte class is unknowable
+to the decoder before it decodes the byte — recovering it needs ~1 selector
+bit per literal (~13 KB on text, kills the idea). Splitting by PREV-byte
+class is exactly the order-1 class partition idea 81 shipped (chunk v4).
+Token-substitution already measured and reverted (+8–13%). No build; WONT.
+
+---
+
 ## 2026-10-10: weak-hash paradox — REVERTED (−2% ratio, −20% speed)
 
 **Probe**: single-multiply hash fold instead of splitmix64 finaliser in
