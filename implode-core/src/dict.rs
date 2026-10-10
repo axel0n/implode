@@ -12,12 +12,17 @@
 //!
 //! # v0.1 dictionaries
 //!
-//! Two are shipped, both trained by `implode dict-train` from open-licensed corpora:
+//! Four are shipped, all trained by `implode dict-train` from open-licensed corpora:
 //!
 //! | id | name | trained on |
 //! |----|------|-----------|
 //! | 1 | `text` | structured text + source code: JSON, XML/HTML, Rust, Python, TOML, YAML |
 //! | 2 | `prose`| English prose: documentation and narrative text |
+//! | 3 | `code` | documentation with embedded code samples (128 KiB) |
+//! | 4 | `rust` | Rust sources + TOML, fresh-majority gate (128 KiB) |
+//!
+//! Ids are append-only: built-in bytes are fingerprint-frozen (old containers
+//! name them), so improved dictionaries ship as NEW ids, never refreshes.
 //!
 //! The trainer is a greedy frequent-ngram packer (see [`train`]) — a deliberate
 //! simplification of COVER. `TODO(vNext)`: proper COVER with a suffix-array candidate set,
@@ -43,6 +48,14 @@ pub const DICT_PROSE: u32 = 2;
 /// dictionary bytes are free on the wire (decoder holds its own copy) and only
 /// cost finder memory, so coverage wins over compactness here.
 pub const DICT_CODE: u32 = 3;
+
+/// Id of the built-in Rust-source dictionary (idea 39 follow-up).
+///
+/// Trained by `implode dict-train` on `_dictsrc/text` (496 Rust sources + 17
+/// TOML files) with the fresh-majority coverage gate. 128 KiB. Shipped as a
+/// NEW id because built-ins 1–3 are fingerprint-frozen: changing their bytes
+/// would break decoding of every `.vdx` that names them.
+pub const DICT_RUST: u32 = 4;
 
 /// Magic + version header of a dictionary file, as produced by `implode dict-train`.
 ///
@@ -102,6 +115,12 @@ impl Dictionary {
                 fingerprint: crate::checksum::xxh64(BUILTIN_CODE),
                 corpus_bytes: 0,
             },
+            DICT_RUST => Dictionary {
+                id,
+                payload: BUILTIN_RUST.to_vec(),
+                fingerprint: crate::checksum::xxh64(BUILTIN_RUST),
+                corpus_bytes: 0,
+            },
             other => {
                 // Unknown id: an empty dictionary still decodes correctly, it just does
                 // not help. `load` reports the miss; here we stay total.
@@ -127,7 +146,7 @@ impl Dictionary {
             });
         }
         match id {
-            DICT_TEXT | DICT_PROSE | DICT_CODE => Ok(Dictionary::builtin(id)),
+            DICT_TEXT | DICT_PROSE | DICT_CODE | DICT_RUST => Ok(Dictionary::builtin(id)),
             other => Err(Error::UnknownDictionary(other)),
         }
     }
@@ -422,12 +441,20 @@ pub const BUILTIN_PROSE: &[u8] = include_bytes!("../dict/implode_prose.dict");
 /// C10 (≥3% on text vs no-dict at equal mode).
 pub const BUILTIN_CODE: &[u8] = include_bytes!("../dict/implode_code.dict");
 
+/// Rust-source dictionary, `dict_id = 4`.
+///
+/// Trained by `implode dict-train` on `_dictsrc/text` (496 Rust sources + 17
+/// TOML files) with the fresh-majority coverage gate (idea 39). 128 KiB. See
+/// [`DICT_RUST`] for why this is a new id rather than a refreshed id 3.
+pub const BUILTIN_RUST: &[u8] = include_bytes!("../dict/implode_rust.dict");
+
 /// Every dictionary this build can resolve by id, for `implode dict list`.
 pub fn builtins() -> Vec<(u32, &'static str, usize, &'static str)> {
     vec![
         (DICT_TEXT, "text", BUILTIN_TEXT.len(), "structured text + source code"),
         (DICT_PROSE, "prose", BUILTIN_PROSE.len(), "English prose"),
         (DICT_CODE, "code", BUILTIN_CODE.len(), "documentation + embedded code (128 KiB)"),
+        (DICT_RUST, "rust", BUILTIN_RUST.len(), "Rust source + TOML (128 KiB, fresh-gate trained)"),
     ]
 }
 
@@ -440,12 +467,15 @@ mod tests {
         assert!(BUILTIN_TEXT.len() >= 16 * 1024, "text dict too small: {}", BUILTIN_TEXT.len());
         assert!(BUILTIN_PROSE.len() >= 16 * 1024, "prose dict too small: {}", BUILTIN_PROSE.len());
         assert!(BUILTIN_CODE.len() >= 64 * 1024, "code dict too small: {}", BUILTIN_CODE.len());
+        assert!(BUILTIN_RUST.len() >= 64 * 1024, "rust dict too small: {}", BUILTIN_RUST.len());
         for (id, name, len, _) in builtins() {
             let d = Dictionary::builtin(id);
             assert_eq!(d.payload.len(), len);
             assert_eq!(d.fingerprint, crate::checksum::xxh64(&d.payload));
             assert!(!name.is_empty());
         }
+        // New ids resolve; unknown ids stay errors (back-compat gate).
+        assert!(Dictionary::load(DICT_RUST, &[]).is_ok());
     }
 
     #[test]

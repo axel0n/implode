@@ -256,7 +256,7 @@ pub const DICT_TRIAL_PREFIX: usize = 64 << 10;
 /// Round-trip safe: the winner's id rides the container header like any dict,
 /// and decoders already resolve built-in ids.
 pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
-    use crate::dict::{DICT_CODE, DICT_PROSE, DICT_TEXT};
+    use crate::dict::{DICT_CODE, DICT_PROSE, DICT_RUST, DICT_TEXT};
     let prefix = &data[..data.len().min(DICT_TRIAL_PREFIX)];
     let mut trial = base.clone();
     trial.verify = false;
@@ -266,7 +266,7 @@ pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
     let mut best_size = compress(prefix, &trial)
         .map(|(_, rep)| rep.file_size)
         .unwrap_or(usize::MAX);
-    for id in [DICT_TEXT, DICT_PROSE, DICT_CODE] {
+    for id in [DICT_TEXT, DICT_PROSE, DICT_CODE, DICT_RUST] {
         trial.dict = Dictionary::builtin(id);
         // A failing trial is a bug, not a verdict — but selection must never
         // fail a compression that would otherwise succeed, so skip, don't abort.

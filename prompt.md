@@ -46,16 +46,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(dict): fresh-majority coverage gate (#39)` (this commit).
-  Retrained 128K dict −2.5% on text/balanced (210,649); 138+5 green.
+- **HEAD**: `feat(dict): ship built-in id 4 rust (#39)` (this commit).
+  Fresh-gate 128K dict; auto picks it on text (C10 → 4.9%), none on rep;
+  pinned bench byte-identical; 138+5 green.
 - **Criteria**: C1 ✅ (138+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ text ✅
   1.93×, rep ❌ 2.64×; C7 ❌ 2.76× (need ≤2.5×); C8 ❌ (~200 MB/s decode);
   **C10 ✅**.
-- **Next 3 actions**: 1) ship new-dict-id plumbing (built-in id 4 from fresh
-  trainer + auto-select trial + golden round-trip);
-  2) #61 sharded finder (C6-rep/C7 structural);
-  3) C4 lit/flag coding: model-table cost audit on small alphabets.
+- **Next 3 actions**: 1) #61 sharded finder (C6-rep/C7 structural, cut
+  per-insert cost per the #14 lesson);
+  2) C4 lit/flag coding: model-table cost audit on small alphabets;
+  3) suffix-array COVER proper (diminishing after fresh-gate; needs burst
+  discount proof first).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

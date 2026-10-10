@@ -122,7 +122,7 @@ struct CompressArgs {
     /// Lossy quality, 1..=100. Implies --lossy.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: Option<u8>,
-    /// Dictionary: `text`, `prose`, `code`, `auto` (trial-select), `none`, or a path to a .dict file.
+    /// Dictionary: `text`, `prose`, `code`, `rust`, `auto` (trial-select), `none`, or a path to a .dict file.
     #[arg(long, default_value = "none")]
     dict: String,
     /// Worker threads. 0 (the default) means "decide for me".
@@ -340,6 +340,7 @@ fn cmd_bench(a: BenchArgs) -> anyhow::Result<()> {
         dicts.push(Dictionary::builtin(dict::DICT_TEXT));
         dicts.push(Dictionary::builtin(dict::DICT_PROSE));
         dicts.push(Dictionary::builtin(dict::DICT_CODE));
+        dicts.push(Dictionary::builtin(dict::DICT_RUST));
     }
 
     let cfg = BenchConfig {
@@ -473,6 +474,7 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
         "text" => Ok(Dictionary::builtin(dict::DICT_TEXT)),
         "prose" => Ok(Dictionary::builtin(dict::DICT_PROSE)),
         "code" => Ok(Dictionary::builtin(dict::DICT_CODE)),
+        "rust" => Ok(Dictionary::builtin(dict::DICT_RUST)),
         other => {
             let p = PathBuf::from(other);
             if !p.is_file() {

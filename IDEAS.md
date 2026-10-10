@@ -166,8 +166,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 39. **Real COVER trainer (suffix-array)** `[R +5-10% with dict]` — proper COVER with
     segment-growth accounting instead of greedy n-gram packing. Status: `DOING`
     (2026-10-10: tf-proxy tried and REVERTED — burst overfit; majority-fresh
-    gate KEPT — retrained 128K dict −2.5% on text/balanced. Full suffix-array
-    pass + new-id shipment still open. See log).
+    gate KEPT — retrained 128K dict −2.5% on text/balanced; shipped as built-in
+    id 4 `rust`, auto-selects on text. Full suffix-array pass still open.
+    See log).
 40. **Per-content-type dictionaries** `[R]` — ship `code`, `prose`, `binary`, `csv`
     dicts; router picks by content type. Status: `PARTIAL` (2026-10-01: 128 KiB
     `code` dict (id 3, `_dictsrc/text`-trained) shipped and registered; router

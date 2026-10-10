@@ -8,6 +8,21 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: ship built-in dict id 4 `rust` (#39) — auto picks it, C10 → 4.9%
+
+**Built**: `DICT_RUST = 4` (`implode_rust.dict`, 128 KiB, trained on
+`_dictsrc/text` with the fresh-majority gate) wired through `builtin()`,
+`load()`, `builtins()`, `select_dict` trials, CLI `--dict rust`, and bench
+`--dicts`. Pinned default bench byte-identical (default `--dict none`
+unchanged); built-ins 1–3 bytes untouched (fingerprint-frozen).
+
+**Measured**: text/balanced `--dict rust` → 210,588 round-trip verified
+(−10.6 KB vs no-dict 221,467); `--dict auto` picks id 4 on text (C10:
+4.9% ≥ 3%, was 2.4% via id 3), id 0 on repetitive (29,862, no regress);
+bench `--dicts` text+dict4 = 210,585 best dict row. 138+5 green.
+
+---
+
 ## 2026-10-10: trainer fresh-coverage gate (#39 sub-step) — KEPT (−2.5% dict)
 
 **Built**: replace the binary covered-reject (ANY shared 8-gram drops the
