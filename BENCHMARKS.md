@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: #39 tf-scoring trainer variant — REVERTED (burst overfit)
+
+**Built**: rank trainer candidates by total occurrences × (len − cost) instead
+of documents × (len − cost), keeping `min_docs` as gate (segment-growth
+accounting per the code's own TODO). Same pool/coverage machinery.
+
+**Measured**: retrained 128K dict on `_dictsrc/text` (513 docs): old-df dict
+→ 215,944 on text/balanced, new-tf dict → 217,477 (+1,533 B, +0.7%).
+Reverted per §4.
+
+**Why**: total occurrences overfits to bursty n-grams (1000× in 2 files
+outranks broadly-useful patterns) that don't generalize to unseen text;
+document frequency was already the better generalization signal. Inverts the
+code comment's hypothesis. Lesson for a real suffix-array COVER: it must
+discount burst concentration too, not just count covered bytes. Shipped
+built-ins (ids 1–3) untouched regardless — their bytes are load-bearing
+(fingerprint-gated back-compat), so better dicts ship as NEW ids.
+
+---
+
 ## 2026-10-10: dictionary ceiling probe — up to −63 KB on text (no code change)
 
 **Probe**: crafted VDXD files with payload = the text corpus's own prefix

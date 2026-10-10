@@ -164,7 +164,12 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 ## E. Dictionaries (39–46)
 
 39. **Real COVER trainer (suffix-array)** `[R +5-10% with dict]` — proper COVER with
-    segment-growth accounting instead of greedy n-gram packing. Status: `TODO`.
+    segment-growth accounting instead of greedy n-gram packing. Status: `TODO`
+    (2026-10-10: cheap tf-proxy tried and REVERTED — total occurrences overfit
+    to bursty n-grams (+0.7% vs df scoring); df generalizes better. A real
+    suffix-array COVER remains untried but must discount burst concentration,
+    and better dicts ship as NEW ids — built-ins 1–3 are fingerprint-frozen.
+    See log).
 40. **Per-content-type dictionaries** `[R]` — ship `code`, `prose`, `binary`, `csv`
     dicts; router picks by content type. Status: `PARTIAL` (2026-10-01: 128 KiB
     `code` dict (id 3, `_dictsrc/text`-trained) shipped and registered; router
