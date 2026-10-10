@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: weak-hash paradox — REVERTED (−2% ratio, −20% speed)
+
+**Probe**: single-multiply hash fold instead of splitmix64 finaliser in
+`MatchFinder::hash` (1 mult vs 2, theory: cheaper inserts).
+
+**Measured** (deterministic, corroborated ×2, harness-verified round-trips):
+fast text 244,398→239,419 (−2.0%), balanced text 221,467→217,140 (−2.0%),
+fast rep −1.4%, balanced rep flat, neutron byte-identical (MultiHash
+untouched). Speed TANKED: fast rep 30→34 ms, balanced text 32→45 ms.
+Reverted per §4 (speed criteria already red; −20% time for −2% bytes is the
+wrong trade while C6/C7 bleed).
+
+**Mechanism (the valuable part)**: the weak hash keys effectively on ~2–3
+prefix bytes (low-bit triangularity), so buckets pile up and depth-capped
+walks examine MORE candidates every position — accidental search widening.
+Denser chains = wider search = better matches + slower walks. The honest knob
+for this trade is chain depth, not hash quality (never tune hashes to bench
+numbers — collision pairings are corpus luck). Depth bumps now have a measured
+motive, but they spend the same speed both modes can't afford; parked behind
+C6/C7 structural work.
+
+---
+
 ## 2026-10-10: ship built-in dict id 4 `rust` (#39) — auto picks it, C10 → 4.9%
 
 **Built**: `DICT_RUST = 4` (`implode_rust.dict`, 128 KiB, trained on
