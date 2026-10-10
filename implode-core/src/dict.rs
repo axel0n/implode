@@ -346,10 +346,13 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
     // than a minimum byte share) belongs in a real COVER pass.
     let mut payload: Vec<u8> = Vec::with_capacity(cfg.target_size);
     let mut selected = 0usize;
-    // The "already covered" test: every 8-gram in the payload as we build it. An n-gram is
-    // rejected if *any* of its 8-grams is already present, which is what makes the output
-    // COVER-like — two picks never share 8 bytes of context, so no byte of the budget is
-    // spent twice.
+    // Fresh-coverage gate (real-COVER-lite): an n-gram is admitted when at
+    // least half of its 8-grams are new. The old binary rule (reject on ANY
+    // shared 8-gram) dropped 40-byte candidates sharing a single window even
+    // though ~32 fresh bytes remained — pure waste of high-value tail picks.
+    // Two picks may now share context, but every admitted pick is still
+    // majority-fresh, so no byte of the budget is spent twice *without* new
+    // coverage riding along.
     const COVER_KEY: usize = 8;
     let mut covered: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let hash8 = |k: &[u8]| -> u64 {
@@ -359,17 +362,8 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
         }
         h
     };
-    let is_covered = |payload: &[u8], w: &[u8], covered: &std::collections::HashSet<u64>| -> bool {
-        if w.is_empty() {
-            return true;
-        }
-        if w.len() < COVER_KEY {
-            // Too short to index by 8-gram: fall back to a direct substring search. Only
-            // n-grams of length 4..=7 reach here, and the payload is bounded by
-            // `target_size`, so this is cheap.
-            return payload.windows(w.len()).any(|x| x == w);
-        }
-        w.windows(COVER_KEY).any(|k| covered.contains(&hash8(k)))
+    let fresh_windows = |w: &[u8], covered: &std::collections::HashSet<u64>| -> usize {
+        w.windows(COVER_KEY).filter(|k| !covered.contains(&hash8(k))).count()
     };
 
     for (w, _) in picks {
@@ -378,8 +372,21 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
         if payload.len() + w.len() > cfg.target_size {
             continue;
         }
-        if is_covered(&payload, &w, &covered) {
+        if w.is_empty() {
             continue;
+        }
+        if w.len() < COVER_KEY {
+            // Too short to index by 8-gram: fall back to a direct substring search. Only
+            // n-grams of length 4..=7 reach here, and the payload is bounded by
+            // `target_size`, so this is cheap.
+            if payload.windows(w.len()).any(|x| x == w) {
+                continue;
+            }
+        } else {
+            let total = w.len() - COVER_KEY + 1;
+            if fresh_windows(&w, &covered) * 2 < total {
+                continue;
+            }
         }
         for k in w.windows(COVER_KEY.min(w.len())) {
             covered.insert(hash8(k));

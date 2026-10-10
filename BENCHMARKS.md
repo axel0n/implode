@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: trainer fresh-coverage gate (#39 sub-step) — KEPT (−2.5% dict)
+
+**Built**: replace the binary covered-reject (ANY shared 8-gram drops the
+candidate) with a majority-fresh gate (admit when ≥50% of 8-grams are new).
+Short n-grams keep the exact-substring rule. Decoder/encoder untouched —
+trainer output only.
+
+**Measured**: retrained 128K dict on `_dictsrc/text` (513 docs): old 215,944
+→ new 210,649 on text/balanced (−5,295 B, −2.5%; −10.6 KB vs no-dict).
+Selections 13,472 → 6,307 (fewer, longer, higher-value). 138+5 green;
+pinned no-dict bytes byte-identical (trainer not on the compress path).
+Rep forced-dict +233 B (auto-select would reject; C10 no-regress structural).
+
+**Not yet shipment**: CLI custom-id dicts can't verify/decode by id
+(pre-existing: `--id 0` default collides with NO_DICT; unknown ids unloadable
+at decompress). Better dicts ship as NEW built-in ids — follow-up plumbing.
+
+---
+
 ## 2026-10-10: #39 tf-scoring trainer variant — REVERTED (burst overfit)
 
 **Built**: rank trainer candidates by total occurrences × (len − cost) instead
