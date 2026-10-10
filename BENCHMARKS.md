@@ -8,6 +8,22 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: matrix-transpose prize probe — 3.25× on rep (v6 build queued)
+
+**Probe** (offline, no code change): rep corpus lines are 57/56/55/54/53 B;
+full 57 B lines (45K of ~50K, 2.565 MB) transposed column-major: 47/57
+columns have ≤2 distinct bytes. Compressed with stock balanced-L0:
+**9,177 B** vs current 29,859 — 3.25× smaller. Extrapolated full-file
+~9–12 KB beats zstd/19 (26,700) and nears xz (21,988).
+
+**Design emerging**: Numbers-pad first (equalizes line lengths AND marks
+fields at fixed strides), then matrix-transpose; undo is transpose-back +
+numbers-undo. Markers land in constant columns, harmless. Needs chunk v6
+(tag 4: W + Ll), stride gate (dominant \n-gap share), strict undo, golden.
+Queued as the C4 build — first lever with headroom past zstd/19 on rep.
+
+---
+
 ## 2026-10-10: chain3-at-L0 probe — identical bytes, pure cost (gate correct)
 
 **Probe**: temporary `chain3: true` at balanced L0 (was `level >= 3`).
