@@ -8,6 +8,22 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-10: optimal-DP contraindicated on periodic data (no code change)
+
+**Measured**: balanced rep L9 (optimal DP) = 31,101 vs L0 (lazy) = 29,859
+(+1,242 B worse). L9 takes 63,766 matches with 11,302 literals; its
+rep-length stream costs 8,249 B vs L0's 1,119 B — the same model-spread
+disease as neutron-rep (idea 83 family): exact pricing against spread models
+systematically overvalues far/short takes, and the rep table pays for the
+diversity.
+
+**Verdict**: better parsing will not fix C4 — the gap is models/pricing, not
+decisions. Extends the level-≤3-for-periodic rule: optimal parsing is
+contraindicated on periodic data at ANY level. The remaining C4 lever is the
+rep-length table externality (penalize novel rep lengths in DP pricing).
+
+---
+
 ## 2026-10-10: #17 triage + min_match probe + windowed-rep test (no behavior change)
 
 **#17 hybrid triage (no build)**: lazy+DP-per-hard-window sits strictly between
