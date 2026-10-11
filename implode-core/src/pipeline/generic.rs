@@ -114,14 +114,17 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 10;
+const CHUNK_VERSION: u8 = 11;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
 /// Version written when a modes byte is present and literals are not adaptive (v9).
 const CHUNK_VERSION_MODES: u8 = 9;
-/// Version written when literals use the adaptive range coder (v10).
+/// Version written when literals use the adaptive range coder (v10, no matched context;
+/// v11 adds the LZMA-style matched-literal context).
 const CHUNK_VERSION_ADAPT: u8 = 10;
+/// Version written when adaptive literals also use the matched-literal context (v11).
+const CHUNK_VERSION_MATCHED: u8 = 11;
 const CHUNK_VERSION_RANS_LIT: u8 = 7;
 
 /// Stream-coding mode bits in the v9/v10 modes byte.
@@ -2664,6 +2667,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
+    // Per-literal "matched byte": the byte a preceding explicit match would have produced
+    // (LZMA-style). `-1` means none. Used only by the adaptive literal coder.
+    let mut lit_pred: Vec<i16> = Vec::with_capacity(seqs.len());
     // Lengths split by kind (idea E8): explicit-distance matches here, repeat
     // lengths in `rep_lens` (second adaptive table, own stream — see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
@@ -2673,6 +2679,11 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
 
     let mut prev_was_lit = false;
     let mut prev_off = 1u32;
+    // Rep state replicated so a matched literal can use the true last-match distance
+    // (including repeat matches), exactly as the decoder will.
+    let mut reps = Reps::new();
+    let mut last_match_off = 0u32;
+    let mut has_match = false;
     // Output position in `buf` (absolute, dict prefix included): literal contexts
     // read the two bytes before each token straight from the buffer.
     let mut pos = start;
@@ -2685,7 +2696,15 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 let ctx = lit_ctx(bits, prev_was_lit, b1, b2);
                 flags.push(flags::LIT as u8);
                 lits.push(pack_ctx(ctx, b as u16));
+                // Matched literal: the byte a just-finished match predicts.
+                let pred = if has_match && (last_match_off as usize) <= pos {
+                    buf[pos - last_match_off as usize] as i16
+                } else {
+                    -1
+                };
+                lit_pred.push(pred);
                 prev_was_lit = true;
+                has_match = false;
                 pos += 1;
             }
             Seq::New(len, off) => {
@@ -2693,18 +2712,25 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut bit_enc, prev_off, off);
                 prev_off = off;
+                reps.update(off);
+                last_match_off = off;
+                has_match = true;
                 prev_was_lit = false;
                 pos += len as usize;
             }
             Seq::Rep0(len) => {
                 flags.push(flags::MATCH_REP0 as u8);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
+                last_match_off = reps.v[0];
+                has_match = true;
                 prev_was_lit = false;
                 pos += len as usize;
             }
             Seq::Rep0Short(len) => {
                 flags.push(flags::MATCH_REP0_SHORT as u8);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
+                last_match_off = reps.v[0];
+                has_match = true;
                 prev_was_lit = false;
                 pos += len as usize;
             }
@@ -2717,6 +2743,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 // No distance, so `prev_off` is deliberately *not* advanced: the order-1
                 // offset context only tracks distances that actually went into the offset
                 // stream. The decoder must not advance it either.
+                reps.move_to_front(k as usize);
+                last_match_off = reps.v[0];
+                has_match = true;
                 prev_was_lit = false;
                 pos += len as usize;
             }
@@ -2725,6 +2754,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut bit_enc, prev_off, off);
                 prev_off = off;
+                last_match_off = off;
+                has_match = true;
                 prev_was_lit = false;
                 pos += len as usize;
             }
@@ -2825,8 +2856,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             let n_ctx = 1usize << bits;
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut model = crate::entropy::rc::LitModel::new(n_ctx);
-            for &v in &lits {
-                model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8);
+            for (i, &v) in lits.iter().enumerate() {
+                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8, matched);
             }
             rc.finish()
         };
@@ -2951,7 +2983,7 @@ fn assemble(
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
     let version = if streams.lit_adaptive {
-        CHUNK_VERSION_ADAPT
+        CHUNK_VERSION_MATCHED
     } else if streams.flag_order1 {
         CHUNK_VERSION_MODES
     } else if streams.lit_huffman {
@@ -3090,6 +3122,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // v8 replaces the literal-model section with Huffman code tables.
     let lit_huffman = modes & MODE_LIT_HUFF != 0;
     let lit_adaptive = modes & MODE_LIT_ADAPT != 0;
+    // The matched-literal context (LZMA-style) is only present from v11.
+    let lit_matched_ok = version >= CHUNK_VERSION_MATCHED;
     let flag_order1 = modes & MODE_FLAG_ORDER1 != 0;
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
         return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
@@ -3269,6 +3303,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     out.extend_from_slice(&dict.payload);
     let mut reps = Reps::new();
     let mut prev_was_lit = false;
+    let mut last_match_off = 0u32;
+    let mut has_match = false;
     let mut prev_off = 1u32;
     let mut stats = Stats::default();
     let mut lit_i = 0usize;
@@ -3294,6 +3330,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                     lit_ctx_legacy(bits, prev_was_lit, b1, b2)
                 };
                 let b = if lit_adaptive {
+                    let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
+                        Some(out[out.len() - last_match_off as usize])
+                    } else {
+                        None
+                    };
                     lit_adapt_model
                         .as_mut()
                         .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
@@ -3302,6 +3343,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                                 .as_mut()
                                 .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
                             ctx,
+                            matched,
                         )
                 } else if lit_huffman {
                     let r = lit_bits
@@ -3316,6 +3358,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 };
                 out.push(b);
                 prev_was_lit = true;
+                has_match = false;
                 lit_i += 1;
                 stats.literals += 1;
                 stats.literal_bytes += 1;
@@ -3344,6 +3387,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 }
                 prev_off = off;
                 prev_was_lit = false;
+                last_match_off = off;
+                has_match = true;
                 copy_match(&mut out, off as usize, len);
                 stats.matches += 1;
                 stats.match_len_sum += len as u64;
@@ -3373,6 +3418,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 let off = reps.v[0];
                 copy_match(&mut out, off as usize, len);
                 prev_was_lit = false;
+                last_match_off = off;
+                has_match = true;
                 stats.matches += 1;
                 stats.rep_matches += 1;
                 stats.matched_bytes += len as u64;
@@ -3396,6 +3443,8 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 // distance, so advancing it here would desynchronise this decoder from
                 // the encoder and corrupt every following offset symbol.
                 prev_was_lit = false;
+                last_match_off = off;
+                has_match = true;
                 copy_match(&mut out, off as usize, len);
                 stats.matches += 1;
                 stats.rep_matches += 1;

@@ -136,8 +136,11 @@ impl<'a> RangeDecoder<'a> {
     }
 }
 
-/// Adaptive bit-tree model over `n_ctx` literal contexts: `256` probability nodes per
-/// context (index `1..=255` used, MSB-first).
+/// Adaptive bit-tree model over `n_ctx` literal contexts.
+///
+/// Each context has `0x300` nodes: `0..0x100` for plain literals, and `0x100`/`0x200`
+/// for the LZMA "matched literal" case (the high bits match the byte the pending match
+/// would have produced), which is where most of the text gain comes from.
 #[derive(Debug, Clone)]
 pub struct LitModel {
     probs: Vec<u16>,
@@ -147,7 +150,7 @@ pub struct LitModel {
 impl LitModel {
     /// A fresh model, every node at p=0.5.
     pub fn new(n_ctx: usize) -> LitModel {
-        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 256], n_ctx }
+        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 0x300], n_ctx }
     }
 
     /// Context count.
@@ -155,28 +158,59 @@ impl LitModel {
         self.n_ctx
     }
 
-    /// Code the 8 bits of `byte` (MSB first) under context `ctx`.
+    /// Code the 8 bits of `byte` (MSB first) under context `ctx`. `matched` is the byte
+    /// the pending match predicts, when one is available.
     #[inline]
-    pub fn encode(&mut self, rc: &mut RangeEncoder, ctx: usize, byte: u8) {
-        let base = ctx * 256;
-        let mut node = 1usize;
-        for i in (0..8).rev() {
-            let bit = ((byte >> i) & 1) as u32;
-            rc.encode_bit(&mut self.probs[base + node], bit);
-            node = (node << 1) | bit as usize;
+    pub fn encode(&mut self, rc: &mut RangeEncoder, ctx: usize, byte: u8, matched: Option<u8>) {
+        let base = ctx * 0x300;
+        let mut symbol = 1usize;
+        let mut b = byte;
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let bit = (b >> 7) & 1;
+                b <<= 1;
+                let idx = base + ((1 + match_bit as usize) << 8) + symbol;
+                rc.encode_bit(&mut self.probs[idx], bit as u32);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let bit = (b >> 7) & 1;
+            b <<= 1;
+            rc.encode_bit(&mut self.probs[base + symbol], bit as u32);
+            symbol = (symbol << 1) | bit as usize;
         }
     }
 
     /// Decode one byte under context `ctx`.
     #[inline]
-    pub fn decode(&mut self, rc: &mut RangeDecoder, ctx: usize) -> u8 {
-        let base = ctx * 256;
-        let mut node = 1usize;
-        for _ in 0..8 {
-            let bit = rc.decode_bit(&mut self.probs[base + node]);
-            node = (node << 1) | bit as usize;
+    pub fn decode(&mut self, rc: &mut RangeDecoder, ctx: usize, matched: Option<u8>) -> u8 {
+        let base = ctx * 0x300;
+        let mut symbol = 1usize;
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let idx = base + ((1 + match_bit as usize) << 8) + symbol;
+                let bit = rc.decode_bit(&mut self.probs[idx]);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit as u32 != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
         }
-        (node & 0xFF) as u8
+        while symbol < 0x100 {
+            let bit = rc.decode_bit(&mut self.probs[base + symbol]);
+            symbol = (symbol << 1) | bit as usize;
+        }
+        (symbol & 0xFF) as u8
     }
 }
 
@@ -231,7 +265,7 @@ mod tests {
         let mut prev = 0usize;
         for &b in &data {
             let ctx = (prev >> 4) & 0xF;
-            em.encode(&mut enc, ctx, b);
+            em.encode(&mut enc, ctx, b, None);
             prev = b as usize;
         }
         let payload = enc.finish();
@@ -241,11 +275,40 @@ mod tests {
         let mut prev = 0usize;
         for &b in &data {
             let ctx = (prev >> 4) & 0xF;
-            assert_eq!(dm.decode(&mut dec, ctx), b, "literal mismatch");
+            assert_eq!(dm.decode(&mut dec, ctx, None), b, "literal mismatch");
             prev = b as usize;
         }
 
         // Sanity: 30k symbols from a small alphabet should code to well under 3 bytes/sym.
         assert!(payload.len() < data.len(), "adaptive coder did not compress: {} vs {}", payload.len(), data.len());
+    }
+
+    #[test]
+    fn matched_literal_coder_round_trips() {
+        let n_ctx = 16usize;
+        // Half the literals are "predicted" by a match byte; the coder must exploit it.
+        let mut data = Vec::new();
+        let mut x: u32 = 7;
+        for i in 0..40_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            data.push(if i % 2 == 0 { (x >> 24) as u8 } else { (i % 11) as u8 });
+        }
+        let matched: Vec<Option<u8>> = (0..data.len())
+            .map(|i| if i % 2 == 1 { Some((i % 11) as u8) } else { None })
+            .collect();
+
+        let mut enc = RangeEncoder::new();
+        let mut em = LitModel::new(n_ctx);
+        for (i, &b) in data.iter().enumerate() {
+            em.encode(&mut enc, i % n_ctx, b, matched[i]);
+        }
+        let payload = enc.finish();
+
+        let mut dm = LitModel::new(n_ctx);
+        let mut dec = RangeDecoder::new(&payload);
+        for (i, &b) in data.iter().enumerate() {
+            assert_eq!(dm.decode(&mut dec, i % n_ctx, matched[i]), b, "matched literal mismatch");
+        }
+        assert!(payload.len() < data.len(), "matched literals should compress: {}", payload.len());
     }
 }

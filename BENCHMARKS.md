@@ -8,6 +8,24 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: matched-literal context, chunk v11 (LZMA-style) — KEPT (small text, rep −4%)
+
+**Built**: the adaptive literal coder now uses the LZMA **matched-literal** context: when a
+literal follows a match, the byte that match predicts is used to bias the bit tree
+(`0x300` nodes/context: plain + match-bit-0 + match-bit-1). Applies after *any* match
+(the rep state is replicated in the encoder so both sides agree). v11 (v10 = adaptive
+without matched, kept for the pushed v10 golden).
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 228,918→227,747, balanced 201,280→**200,397**, neutron 183,978→**183,221
+  (0.1022→0.1018)**.
+- repetitive: balanced 2,006→**1,920 (−4.3%)** (rep matches feed matched literals);
+  fast/neutron unchanged.
+- incompressible unchanged; 164 lib + 10 golden green both profiles.
+- **Session text: 0.1126 → 0.1018 (−9.6% relative)**; C3 gap ~3.7%.
+
+---
+
 ## 2026-10-11: adaptive binary literal coder, chunk v10 (LZMA-style) — KEPT (text −1.7%)
 
 **Built**: `entropy::rc` — a binary range coder (LZMA constants: 11-bit models, move-bits 5,
