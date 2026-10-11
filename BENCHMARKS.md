@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: dictionary + table + bucket saturation (text modelling) — analysis
+
+**Dictionaries (option 1)**: retrained on `_dictsrc/text` at 128 KiB (matches id 4:
+0.1137), 256 KiB (0.1133, −0.35%), min_docs 1 (0.1137). **Plateau** — the auto-dict's
+−4.9% was the bulk of the dictionary value; a bigger/better n-gram dict adds ~0.35%.
+The match window (8 MiB balanced) already reaches the whole dict, so size is not the limit.
+
+**Table compression**: total table overhead is 2.04% (lit Huffman tables 2,402 B, rest
+~1,640 B). Order-2 literals are a net loss **on the streams alone** (+961 B) before tables,
+so compressing tables cannot make richer static contexts win. Available gain < 1%.
+
+**Bucket floors** (neutron text, 186,644 B payload): flag 8.9% (now order-1), lit 28.6%,
+len 13.1%, rep 1.8%, off 19.0%, bits 26.4%. Probes: offset code flat (6.65 bits), offset-low
+nibbles **3.9997/4.0** (uniform), literal contexts optimal at order-1. Every *static-tuned*
+lever is exhausted.
+
+**Conclusion for C3/C5**: the remaining ~5.6% is the **literal stream (28.6%, 5.06
+bits/literal)**. A static per-chunk model cannot beat ~5 bits here; closing the gap needs an
+**adaptive context model** (LZMA-style binary literal coder: bit-by-bit, context-indexed
+adaptive probabilities). That is a new coder + wire change — the next big build.
+
+---
+
 ## 2026-10-11: text modelling floors (probes) — analysis
 
 Session-start learning, then probes that bound what is left:

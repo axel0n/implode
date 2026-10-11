@@ -27,6 +27,21 @@ fn main() {
     println!("  rep   {:>9} ({:4.1}%)", s.stream_rep, pct(s.stream_rep));
     println!("  off   {:>9} ({:4.1}%)", s.stream_off, pct(s.stream_off));
     println!("  bits  {:>9} ({:4.1}%)", s.stream_bits, pct(s.stream_bits));
+    // Entropy of the offset low nibbles (OFF_LOW_BITS = 4 raw bits per match), to see how
+    // far from the 4-bit floor the raw bits stream is.
+    let tot: u64 = s.off_low_hist.iter().sum();
+    if tot > 0 {
+        let h: f64 = s
+            .off_low_hist
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| {
+                let p = c as f64 / tot as f64;
+                -p * p.log2()
+            })
+            .sum();
+        println!("  off_low entropy {h:.4} bits/sym (raw 4.0; n={tot})");
+    }
     println!(
         "  seqs={} lits={} matches={}",
         s.literals + s.matches,
