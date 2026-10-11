@@ -13,25 +13,19 @@
 //! * **Length-limited to [`MAX_CODE_LEN`] bits** using the zlib overflow-repair loop, so
 //!   a pathological histogram can never produce a code wider than a `u32` can hold (and
 //!   the fast table stays small).
-//! * **Fast decode table**: a `1 << FAST_BITS` direct lookup resolves every code up to
-//!   [`FAST_BITS`] in one indexed load; longer codes fall back to a canonical
-//!   length-by-length scan (rare, and bounded by [`MAX_CODE_LEN`]).
+//! * **Fast decode table**: a `1 << min(max_len, 12)` direct lookup resolves codes up to
+//!   the table width in one indexed load; longer codes fall back to a canonical scan.
 //!
 //! Everything here is deterministic: the same histogram always yields byte-identical
 //! output.
 
 use crate::entropy::rans::BitWriter;
 use crate::{Error, Result};
-use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 /// Maximum code length in bits. Both a hard upper bound for the repair loop and the
 /// width the fast table is allowed to leave unresolved.
 pub const MAX_CODE_LEN: u32 = 16;
-
-/// Bits resolved in a single fast-table lookup. Codes longer than this miss the table
-/// and take the canonical fallback path.
-const FAST_BITS: u32 = 11;
 
 /// A canonical Huffman code: `len` low bits of `code` (LSB-first on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,37 +34,39 @@ pub struct HuffmanCode {
     pub len: u32,
 }
 
-/// Node in the Huffman tree, ordered as a min-heap by frequency.
-#[derive(Debug, Clone)]
-struct HuffmanNode {
+/// Arena node for Huffman tree construction: no per-node heap allocation, which matters
+/// because a chunk builds one tree per literal context (up to 256) plus offset contexts.
+#[derive(Clone, Copy)]
+struct ArenaNode {
     freq: u64,
-    sym: Option<u8>,
-    left: Option<Box<HuffmanNode>>,
-    right: Option<Box<HuffmanNode>>,
+    /// Symbol for a leaf, `-1` for an internal node.
+    sym: i32,
+    left: i32,
+    right: i32,
 }
 
-impl Ord for HuffmanNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap: reverse the natural order *and* use the symbol as a deterministic
-        // tie-break so equal frequencies never depend on heap internals.
-        other
-            .freq
-            .cmp(&self.freq)
-            .then_with(|| other.sym.cmp(&self.sym))
+/// Min-heap item over arena indices: smallest frequency first, ties broken by the arena
+/// index so equal frequencies never depend on heap internals (determinism).
+#[derive(Clone, Copy)]
+struct HeapItem {
+    freq: u64,
+    idx: usize,
+}
+
+impl Ord for HeapItem {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.freq.cmp(&self.freq).then_with(|| other.idx.cmp(&self.idx))
     }
 }
-
-impl PartialOrd for HuffmanNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+impl PartialOrd for HeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
-
-impl Eq for HuffmanNode {}
-
-impl PartialEq for HuffmanNode {
+impl Eq for HeapItem {}
+impl PartialEq for HeapItem {
     fn eq(&self, other: &Self) -> bool {
-        self.freq == other.freq && self.sym == other.sym
+        self.freq == other.freq && self.idx == other.idx
     }
 }
 
@@ -78,59 +74,47 @@ impl PartialEq for HuffmanNode {
 ///
 /// Symbols with zero frequency get length 0.
 fn raw_code_lengths(freqs: &[u32; 256]) -> [u32; 256] {
-    let mut heap = BinaryHeap::new();
+    let mut nodes: Vec<ArenaNode> = Vec::with_capacity(512);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(256);
+
     for (sym, &freq) in freqs.iter().enumerate() {
         if freq > 0 {
-            heap.push(HuffmanNode {
-                freq: freq as u64,
-                sym: Some(sym as u8),
-                left: None,
-                right: None,
-            });
+            nodes.push(ArenaNode { freq: freq as u64, sym: sym as i32, left: -1, right: -1 });
+            heap.push(HeapItem { freq: freq as u64, idx: nodes.len() - 1 });
         }
     }
 
     let mut lengths = [0u32; 256];
 
     // Zero used symbols: nothing to code.
-    if heap.is_empty() {
+    if nodes.is_empty() {
         return lengths;
     }
     // A single used symbol gets a 1-bit code so the stream stays unambiguous.
-    if heap.len() == 1 {
-        let node = heap.pop().unwrap();
-        if let Some(sym) = node.sym {
-            lengths[sym as usize] = 1;
-        }
+    if nodes.len() == 1 {
+        lengths[nodes[0].sym as usize] = 1;
         return lengths;
     }
 
     while heap.len() > 1 {
-        let left = heap.pop().unwrap();
-        let right = heap.pop().unwrap();
-        heap.push(HuffmanNode {
-            freq: left.freq + right.freq,
-            sym: None,
-            left: Some(Box::new(left)),
-            right: Some(Box::new(right)),
-        });
+        let a = heap.pop().unwrap();
+        let b = heap.pop().unwrap();
+        let freq = nodes[a.idx].freq + nodes[b.idx].freq;
+        nodes.push(ArenaNode { freq, sym: -1, left: a.idx as i32, right: b.idx as i32 });
+        heap.push(HeapItem { freq, idx: nodes.len() - 1 });
     }
 
-    let root = heap.pop().unwrap();
-
+    let root = heap.pop().unwrap().idx;
     // Iterative depth walk; a 256-leaf tree cannot recurse dangerously, but an explicit
     // stack keeps this panic-free on adversarial input.
-    let mut stack: Vec<(&HuffmanNode, u32)> = vec![(&root, 0)];
-    while let Some((node, depth)) = stack.pop() {
-        if let Some(sym) = node.sym {
-            lengths[sym as usize] = depth.max(1);
+    let mut stack: Vec<(usize, u32)> = vec![(root, 0)];
+    while let Some((idx, depth)) = stack.pop() {
+        let node = nodes[idx];
+        if node.sym >= 0 {
+            lengths[node.sym as usize] = depth.max(1);
         } else {
-            if let Some(l) = &node.left {
-                stack.push((l, depth + 1));
-            }
-            if let Some(r) = &node.right {
-                stack.push((r, depth + 1));
-            }
+            stack.push((node.left as usize, depth + 1));
+            stack.push((node.right as usize, depth + 1));
         }
     }
 
@@ -306,11 +290,37 @@ fn reverse_bits(mut x: u32, n: u32) -> u32 {
 pub struct HuffmanCodec {
     /// Bit-reversed canonical code per symbol, ready for LSB-first writing.
     enc: [(u32, u32); 256],
-    /// Fast decode table: `fast[bits] = (symbol, len)` for codes up to `FAST_BITS`.
-    fast: Vec<Option<(u8, u32)>>,
+    /// Fast decode table indexed by `fast_bits` low bits. Entry `0` = miss; otherwise
+    /// `(symbol << 8) | len`, so a whole entry is one `u16` (cache-friendly).
+    fast: Vec<u16>,
+    /// Width of the fast table: `min(max_len, MAX_FAST_BITS)`. Codes up to this length
+    /// resolve in one lookup; anything longer takes the canonical slow path.
+    fast_bits: u32,
     max_len: u32,
     /// Number of symbols with a non-zero code.
     used: u32,
+}
+
+/// Largest fast-table width. 12 bits = 4 KiB per context as `u16`, which fits L1 and
+/// resolves all but pathologically long codes in a single lookup.
+const MAX_FAST_BITS: u32 = 12;
+
+/// Build the fast lookup table for canonical codes. Returns the table and its width.
+fn build_fast_table(enc: &[(u32, u32); 256], codes: &[(u32, u32); 256], max_len: u32) -> (Vec<u16>, u32) {
+    let fb = max_len.min(MAX_FAST_BITS);
+    let mut fast = vec![0u16; 1usize << fb];
+    for sym in 0..256 {
+        let (_, len) = codes[sym];
+        if len > 0 && len <= fb {
+            let rev = enc[sym].0;
+            let entry = ((sym as u16) << 8) | (len as u16);
+            let fill = 1u32 << (fb - len);
+            for i in 0..fill {
+                fast[(rev | (i << len)) as usize] = entry;
+            }
+        }
+    }
+    (fast, fb)
 }
 
 impl HuffmanCodec {
@@ -324,24 +334,9 @@ impl HuffmanCodec {
                 enc[sym] = (reverse_bits(code, len), len);
             }
         }
-
-        // Fast table: for every short code, fill all `1 << (FAST_BITS - len)` slots that
-        // share its reversed prefix.
-        let mut fast: Vec<Option<(u8, u32)>> = vec![None; 1 << FAST_BITS];
-        for sym in 0..256 {
-            let (_, len) = codes[sym];
-            if len > 0 && len <= FAST_BITS {
-                let rev = enc[sym].0;
-                let fill = 1u32 << (FAST_BITS - len);
-                for i in 0..fill {
-                    let idx = (rev | (i << len)) as usize;
-                    fast[idx] = Some((sym as u8, len));
-                }
-            }
-        }
-
+        let (fast, fast_bits) = build_fast_table(&enc, &codes, max_len);
         let used = codes.iter().filter(|(_, len)| *len > 0).count() as u32;
-        Self { enc, fast, max_len, used }
+        Self { enc, fast, fast_bits, max_len, used }
     }
 
     /// Number of symbols present in the alphabet.
@@ -398,21 +393,10 @@ impl HuffmanCodec {
                 enc[sym] = (reverse_bits(c, len), len);
             }
         }
-        let mut fast: Vec<Option<(u8, u32)>> = vec![None; 1 << FAST_BITS];
-        for sym in 0..256 {
-            let (_, len) = codes[sym];
-            if len > 0 && len <= FAST_BITS {
-                let rev = enc[sym].0;
-                let fill = 1u32 << (FAST_BITS - len);
-                for i in 0..fill {
-                    let idx = (rev | (i << len)) as usize;
-                    fast[idx] = Some((sym as u8, len));
-                }
-            }
-        }
         let max_len = lengths.iter().copied().max().unwrap_or(0);
+        let (fast, fast_bits) = build_fast_table(&enc, &codes, max_len);
         let used = codes.iter().filter(|(_, len)| *len > 0).count() as u32;
-        Self { enc, fast, max_len, used }
+        Self { enc, fast, fast_bits, max_len, used }
     }
 
     /// Write one symbol into an in-progress bit stream. Errors if the symbol is absent
@@ -432,14 +416,17 @@ impl HuffmanCodec {
     /// Decode one symbol from a Huffman bit stream.
     #[inline]
     pub fn decode_one(&self, r: &mut HuffmanBitReader) -> Result<u8> {
-        r.ensure(FAST_BITS);
-        let bits = r.peek(FAST_BITS);
-        if let Some((sym, len)) = self.fast[bits as usize] {
+        r.ensure(self.fast_bits);
+        let entry = self.fast[r.peek(self.fast_bits) as usize];
+        if entry != 0 {
+            let sym = (entry >> 8) as u8;
+            let len = (entry & 0xFF) as u32;
             r.drop_bits(len);
             return Ok(sym);
         }
-        // Slow path: an LSB-first canonical code longer than FAST_BITS.
-        for len in (FAST_BITS + 1)..=self.max_len {
+        // Slow path: a canonical code longer than `fast_bits` (rare; requires a very
+        // skewed histogram to occur at all).
+        for len in (self.fast_bits + 1)..=self.max_len {
             r.ensure(len);
             let v = r.peek(len);
             for sym in 0..256usize {
@@ -519,6 +506,24 @@ impl<'a> HuffmanBitReader<'a> {
         self.buf >>= n;
         self.nbits -= n;
     }
+}
+
+/// Exact Huffman stream length in bytes for the given codecs and per-context histograms:
+/// `ceil(Σ count·len / 8)`. Lets the encoder decide rANS-vs-Huffman by size *without*
+/// encoding the Huffman stream first (only the winner is encoded), which keeps encode
+/// time near neutral.
+pub fn huffman_stream_len(codecs: &[HuffmanCodec], hists: &[[u32; 256]]) -> usize {
+    let mut bits: u64 = 0;
+    for (c, h) in codecs.iter().zip(hists.iter()) {
+        let l = c.lengths();
+        for s in 0..256 {
+            let cnt = h[s] as u64;
+            if cnt != 0 {
+                bits += cnt * l[s] as u64;
+            }
+        }
+    }
+    ((bits + 7) / 8) as usize
 }
 
 /// Serialize a per-context codec list: per context, `varint(n_used)` followed by

@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: Huffman build: arena tree + dynamic packed fast table (idea 86) — KEPT
+
+**Built**: replaced the Box-allocating Huffman tree with an index arena and a fixed
+`FAST_BITS` table with a per-codec packed `u16` table of width `min(max_len, 12)`, so
+all-but-pathological codes resolve in one lookup. Added `huffman_stream_len` (exact
+byte estimate, unblocks size-based trials without a second encode). Also reverted an
+experimental flag/offset Huffman trial: it was measured to *slow* decode (Huffman is
+not faster than this rANS decoder) and cost encode time for ~0.1% ratio.
+
+**Measured** (bench, level 0): text fast 242,678→242,089 (−589 B); balanced 218,964 /
+0.1216, neutron 201,665 / 0.1120 (unchanged); repetitive 2,695 / 2,073 / 1,678
+(unchanged); 156 lib + 8 golden green both profiles.
+
+**Finding**: Huffman literals are a **ratio** tool here, not a decode tool — the rANS
+decoder is already division-free and one-lookup. Decode on text is per-sequence bound
+(~50 ns/sequence, 171k sequences/chunk), so C8 needs Phase 2 (interleaved/SIMD decode),
+not more Huffman.
+
+---
+
 ## 2026-10-11: Huffman literals, chunk v8 (idea 86) — KEPT (ratio win, decode neutral)
 
 **Built**: `entropy::huffman` — canonical LSB-first codes, zlib length-limit repair with a
