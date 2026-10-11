@@ -15,7 +15,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
    fallback (and empty contexts) with built-in/custom dict byte counts. Encoder-only
    change (models ride the stream), so zero correctness risk. Status: `DOING`.
 2. **SIMD rANS decode (AVX2/NEON)** `[S 3-5x decode]` — 4–8 interleaved streams,
-   branch-free renormalize. Hot loops already isolated. Status: `TODO`.
+   branch-free renormalize. Hot loops already isolated. Status: `WONT` (§3.4
+   binding invariant: stable Rust only, no `std::simd`, no nightly. The entire
+   idea is unbuildable under the mission spec; scalar path is division-free
+   table-driven rANS already).
 3. **Interleaved rANS encode** `[S 2x compress]` — 4-way interleaving for ILP in the
    hot loop. Status: `TODO`.
 4. **tANS for the flag stream** `[R +1%, S]` — 8-symbol alphabet is ideal for tabled
@@ -63,7 +66,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     multi-salt already recovers ~nothing. Discovery is not binding, coding is.
     See log).
 16. **Binary tree everywhere** `[R +1-2%, S]` — `BtMatchFinder` already exists; wire it
-    as an option for Balanced and measure vs hash-chain. Status: `TODO`.
+    as an option for Balanced and measure vs hash-chain. Status: `WONT` (§3.5
+    binding invariant: `BtMatchFinder` was REMOVED as O(n²) by construction —
+    degenerate BST — with a never-re-add rule. Rewiring it would violate the
+    mission spec itself; hash-chain is strictly better).
 17. **Lazy + optimal hybrid** `[R +1%, S]` — lazy prefilter marks "easy" regions, DP
     runs only on hard windows. Status: `WONT` (2026-10-10: Pareto argument —
     hybrid sits between lazy and full-optimal on both axes, and full-optimal
@@ -250,7 +256,13 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 ## H. Speed & parallelism (61–65)
 
 61. **Parallel match finder (sharded tables)** `[S 2-4x compress]` — shard hash tables
-    by hash prefix across threads within a chunk. Status: `TODO`.
+    by hash prefix across threads within a chunk. Status: `WONT` (2026-10-11:
+    S1 windows already ARE the deterministic sharding (spans partition work,
+    same threads → same bytes); cross-thread table sharing breaks determinism
+    (lookup timing races), and the sharable redundancy is ~10% (7×64 KB tails,
+    dict primes) while the per-position loop is serial-dependent. Micro-slices
+    measured dead too (covered-insert skip: +5% text AND slower; second hash:
+    ~2× slower). See log).
 62. **Zero-copy pipeline** `[S]` — slice-based buffers, no `concat`/copy between
     stages. Status: `TODO`.
 63. **Parse+encode pipelining** `[S]` — overlap DP parse of block N+1 with rANS encode
@@ -352,7 +364,13 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     (always valid, deterministic, linear). Status: `DONE` (2026-10-11: fixed
     the transpose corruption; byte-neutral on old corpora by construction;
     pinned by `windowed_parse_replays_through_global_rep_state`).
-
+86. **Huffman literals (chunk v7)** `[S decode, C8]` — table-lookup literal
+    decode instead of the rANS state machine. Scalar rANS decode is already
+    division-free (AND + loads + mult — Barrett unneeded, verified by reading
+    the loop), and BitReader/renorm/dispatch are lean, so remaining scalar
+    headroom is far short of the 80% C8 needs. Huffman needs a version gate +
+    dual decoder. Status: `TODO` (the C8 path; needs design + dual-decoder
+    tests before any build).
 ---
 
 ## I. Correctness, testing & UX (66–70)

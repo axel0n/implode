@@ -8,6 +8,23 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: tracker hygiene — #2/#16/#61 WONT, #86 opened (no code change)
+
+**#2 SIMD rANS**: unbuildable under §3.4 (stable-only, no `std::simd`) — WONT
+by binding invariant, not measurement. Scalar path is division-free
+table-driven rANS anyway (read the loop: AND + loads + mult; Barrett
+premise dead on arrival — checked before building anything).
+**#16 BtFinder**: unbuildable under §3.5 (removed as O(n²), never-re-add
+rule) — WONT by invariant.
+**#61 sharded finder**: windows already ARE the deterministic sharding;
+cross-thread table sharing breaks determinism; sharable redundancy ~10%;
+micro-slices measured dead (skip: +5% AND slower; 2nd hash: ~2× slower).
+WONT with the full argument.
+**#86 opened**: Huffman literals (v7) as the documented C8 path.
+148+6 green, tree otherwise untouched.
+
+---
+
 ## 2026-10-11: default-auto verdict — stays opt-in (no harness change)
 
 **Measured**: auto-trial costs ~+1 ms on balanced text (prefix trials are
