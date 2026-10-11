@@ -8,6 +8,31 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: PGO release builds adopted (idea 65) — C7 GREEN
+
+**Built**: `scripts/pgo.ps1` (instrument → train every corpus × mode + decode
+→ per-file merge → optimized build) + committed `pgo/merged.profdata`
+(2.7 MB, 17 profiles). `Cargo.toml` untouched — PGO is RUSTFLAGS-driven so
+default builds stay reproducible; the script + profile make the optimized
+binary reproducible on any machine with `llvm-tools-preview`. Two script bugs
+fixed along the way (PowerShell `$ErrorActionPreference` vs cargo chatter;
+`LLVM_PROFILE_FILE` per-PID — without it 16 training runs overwrite one
+`default.profraw` and only the last survives).
+
+**Measured** (5-run medians; bytes byte-identical everywhere — PGO never
+changes semantics; 148+6 green):
+
+| cell | plain median | PGO median | ratio |
+|---|---|---|---|
+| fast text / zstd/3 | 25.12 / 12.99 = 1.93× | 22.38 / 14.72 = 1.52× | C6-text safer |
+| fast rep / zstd/3 | 30.33 / 11.48 = 2.64× | 32.74 / 13.12 = 2.50× | still red, better |
+| balanced text / zstd/3 | 35.87 / 12.99 = 2.76× | 33.24 / 14.72 = **2.26×** | **C7 GREEN** (≤2.5×) |
+
+C7 flips green with headroom (2.26 vs 2.50 bar). C6-rep improves 2.64→2.50
+but stays red. Neutron ~15% faster too (no criterion, faster iteration).
+
+---
+
 ## 2026-10-11: pad-then-transpose v6 filter (ideas 84+85) — C4 AND C5-rep GREEN
 
 **Built**: `Filter::Transpose{width,stride,head}` (chunk tag 3, v6):

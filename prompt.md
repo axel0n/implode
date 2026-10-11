@@ -46,16 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(filter): pad-then-transpose v6 + windowed-rep repair` (this commit).
-  Rep 29,859→10,146 (C4 ✅, C5-rep ✅); text/incomp identical; 148+6 green.
+- **HEAD**: `feat(build): PGO release process (idea 65)` (this commit).
+  Script + 2.7MB profdata; C7 2.76→2.26 GREEN; bytes identical; 148+6 green.
 - **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
-  C6 ⚠️ text ✅ 1.93×, rep ❌ ~3.4×; C7 ❌ ~2.6×; C8 ❌ (~200 MB/s decode);
-  **C10 ✅** (4.9% via id 4).
-- **Next 3 actions**: 1) #61 sharded finder (C6-rep/C7 structural — transpose
-  added parse cost, gap widened);
+  C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
+  C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
+- **Next 3 actions**: 1) #61 sharded finder (C6-rep last structural path);
   2) default-auto product decision (dict quality justifies it; trial cost first);
-  3) C3: lit/bits/off representation (27KB gap stands; parse exact-enough).
+  3) C3/C5-text: lit/bits/off representation (27KB gap stands).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

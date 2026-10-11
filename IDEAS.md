@@ -258,7 +258,11 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 64. **Tiny-input fast path (fixed tables)** `[S]` — skip model estimation under ~4 KiB;
     use fixed tables. Status: `TODO`.
 65. **PGO + LTO release builds** `[S 10-20%]` — profile-guided optimization on the
-    benchmark corpus. Status: `TODO`.
+    benchmark corpus. Status: `DONE` (2026-10-11: `scripts/pgo.ps1` + committed
+    `pgo/merged.profdata` (17 profiles); medians — C7 2.76×→**2.26× GREEN**,
+    C6-rep 2.64→2.50, C6-text 1.93→1.52; bytes identical everywhere, 148+6
+    green. `Cargo.toml` untouched — RUSTFLAGS-driven, default builds stay
+    reproducible).
 
 ---
 
