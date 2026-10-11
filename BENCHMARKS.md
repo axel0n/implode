@@ -8,6 +8,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: 64-bit rANS coder (Phase 2) — BUILT, NOT WIRED (latency-bound)
+
+**Built**: `entropy::rans64` — a 64-bit-state rANS with **16-bit renorm units** (state in
+`[2^31, 2^47)`, so renorm fires ~every 4 symbols instead of ~every 1). Same model, same
+arithmetic, coded size identical within bytes; 4 round-trip tests, extensive property
+data. `entropy_bench` gains an `rANS64` row.
+
+**Measured (micro, same process)**: rANS **4.10 ns/symbol**, rANS64 **4.01 ns/symbol** —
+~2%, *not* the 3–4× a branch-bounded model predicted.
+
+**Finding**: single-stream rANS decode is **latency-bound**, not branch-bound. The critical
+path is `state → slot → sym → freq/start → state`; widening the state does not shorten it.
+This also explains why Huffman is faster (shorter dependency chain), and why the earlier
+table-packing and unchecked-loop experiments were neutral. **The 64-bit coder is kept as
+infrastructure but not wired** (it would change the wire for no ratio-neutral gain).
+
+**Real decode is ~17.5 ns/symbol total** (6.8 ms / 388k symbols) while the coder is ~4 ns —
+so ~13 ns/symbol is loop overhead (Result, branches, Vec push, context, match copy), and
+*that* is the target for 1 GB/s, not the coder.
+
+---
+
 ## 2026-10-11: multi-symbol Huffman flag decode (Phase 2, step 1) — REVERTED (ratio)
 
 **Built**: `HuffmanDual` — a `u16`/`u32` table that decodes **up to two symbols per
