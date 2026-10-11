@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: content-aware compression survey (SET groundwork)
+
+**Tool**: `examples/filter_trial.rs` — trials every candidate filter (none/delta/transpose)
+on a file and prints the resulting chunk size, and a case-fold experiment.
+
+**Measured on `corpus/text/all.bin`** (balanced, 1.80 MB):
+- `None` = 218,815 (0.1215) — **best by far**.
+- Delta(1/2/4/8/12/16): 269k–539k (all far worse).
+- Transpose: does not fire (no uniform line structure).
+- **Case-fold** (lowercase A-Z + packed case bits appended): **251,349 (+15%)** — the
+  lowercase merge does not recover the case-stream cost and breaks case-sensitive matches.
+
+**Note**: automatic dictionary selection already exists (`parallel::select_dict`, idea #41:
+trial-compresses a prefix against each built-in dict, no-dict as incumbent). So the
+"content-aware engine" already has its dictionary axis.
+
+**Conclusion**: on the pinned text corpus *no existing transform helps* — the C3/C5 gap is
+modelling (offsets 41%, literals 33% of output), not transform selection. A per-file
+selector has real product value for structured/heterogeneous data but will not by itself
+close the xz gap. Recorded so future work targets modelling, not selection, for C3/C5.
+
+---
+
 ## 2026-10-11: 64-bit rANS coder (Phase 2) — BUILT, NOT WIRED (latency-bound)
 
 **Built**: `entropy::rans64` — a 64-bit-state rANS with **16-bit renorm units** (state in
