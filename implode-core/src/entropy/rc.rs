@@ -75,6 +75,23 @@ impl RangeEncoder {
         }
     }
 
+    /// Encode one bit under an **external** probability `p` (not updated here). Used by the
+/// mixed-order literal model, which combines several model probabilities itself.
+#[inline]
+pub fn encode_bit_raw(&mut self, p: u16, bit: u32) {
+        let bound = (self.range >> PROB_BITS) * (p as u32);
+        if bit == 0 {
+            self.range = bound;
+        } else {
+            self.low += bound as u64;
+            self.range -= bound;
+        }
+        while self.range < TOP {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
     /// Flush and return the payload.
     pub fn finish(mut self) -> Vec<u8> {
         for _ in 0..5 {
@@ -113,6 +130,26 @@ impl<'a> RangeDecoder<'a> {
         b
     }
 
+    /// Decode one bit under an external probability `p` (not updated here).
+#[inline]
+pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
+        let bound = (self.range >> PROB_BITS) * (p as u32);
+        let bit;
+        if self.code < bound {
+            self.range = bound;
+            bit = 0;
+        } else {
+            self.code -= bound;
+            self.range -= bound;
+            bit = 1;
+        }
+        if self.range < TOP {
+            self.range <<= 8;
+            self.code = (self.code << 8) | self.next_byte();
+        }
+        bit
+    }
+
     /// Decode one bit under `prob`, updating `prob` identically to the encoder.
     #[inline]
     pub fn decode_bit(&mut self, prob: &mut u16) -> u32 {
@@ -133,6 +170,113 @@ impl<'a> RangeDecoder<'a> {
             self.code = (self.code << 8) | self.next_byte();
         }
         bit
+    }
+}
+
+/// Two-model mixed-order literal coder: blends a class-based context model and an
+/// exact-previous-byte context model per bit (simple linear average), updating both.
+/// Both models share the same bit-tree *shape* (including the matched-literal nodes), so
+/// their node indices line up and only the probabilities are combined.
+#[derive(Debug, Clone)]
+pub struct MixedLitModel {
+    m1: Vec<u16>,
+    m2: Vec<u16>,
+}
+
+impl MixedLitModel {
+    /// `c1`/`c2` are the two context counts.
+    pub fn new(c1: usize, c2: usize) -> MixedLitModel {
+        MixedLitModel {
+            m1: vec![PROB_TOTAL as u16 / 2; c1 * 0x300],
+            m2: vec![PROB_TOTAL as u16 / 2; c2 * 0x300],
+        }
+    }
+
+    #[inline]
+    fn update(prob: &mut u16, bit: u32) {
+        if bit == 0 {
+            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+        } else {
+            *prob -= *prob >> MOVE_BITS;
+        }
+    }
+
+    /// Code `byte` under the two contexts.
+    pub fn encode(
+        &mut self,
+        rc: &mut RangeEncoder,
+        ctx1: usize,
+        ctx2: usize,
+        byte: u8,
+        matched: Option<u8>,
+    ) {
+        let b1 = ctx1 * 0x300;
+        let b2 = ctx2 * 0x300;
+        let mut symbol = 1usize;
+        let mut b = byte;
+        let step = |idx: usize, bit: u32, m1: &mut Vec<u16>, m2: &mut Vec<u16>, rc: &mut RangeEncoder| {
+            let p = ((m1[b1 + idx] as u32 + m2[b2 + idx] as u32) / 2) as u16;
+            rc.encode_bit_raw(p, bit);
+            Self::update(&mut m1[b1 + idx], bit);
+            Self::update(&mut m2[b2 + idx], bit);
+        };
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let bit = (b >> 7) & 1;
+                b <<= 1;
+                step(((1 + match_bit as usize) << 8) + symbol, bit as u32, &mut self.m1, &mut self.m2, rc);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let bit = (b >> 7) & 1;
+            b <<= 1;
+            step(symbol, bit as u32, &mut self.m1, &mut self.m2, rc);
+            symbol = (symbol << 1) | bit as usize;
+        }
+    }
+
+    /// Decode one byte under the two contexts.
+    pub fn decode(
+        &mut self,
+        rc: &mut RangeDecoder,
+        ctx1: usize,
+        ctx2: usize,
+        matched: Option<u8>,
+    ) -> u8 {
+        let b1 = ctx1 * 0x300;
+        let b2 = ctx2 * 0x300;
+        let mut symbol = 1usize;
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let idx = ((1 + match_bit as usize) << 8) + symbol;
+                let p = ((self.m1[b1 + idx] as u32 + self.m2[b2 + idx] as u32) / 2) as u16;
+                let bit = rc.decode_bit_raw(p);
+                Self::update(&mut self.m1[b1 + idx], bit);
+                Self::update(&mut self.m2[b2 + idx], bit);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit as u32 != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let p = ((self.m1[b1 + symbol] as u32 + self.m2[b2 + symbol] as u32) / 2) as u16;
+            let bit = rc.decode_bit_raw(p);
+            Self::update(&mut self.m1[b1 + symbol], bit);
+            Self::update(&mut self.m2[b2 + symbol], bit);
+            symbol = (symbol << 1) | bit as usize;
+        }
+        (symbol & 0xFF) as u8
     }
 }
 
@@ -333,7 +477,6 @@ mod tests {
     #[test]
     fn matched_literal_coder_round_trips() {
         let n_ctx = 16usize;
-        // Half the literals are "predicted" by a match byte; the coder must exploit it.
         let mut data = Vec::new();
         let mut x: u32 = 7;
         for i in 0..40_000 {
@@ -357,5 +500,47 @@ mod tests {
             assert_eq!(dm.decode(&mut dec, i % n_ctx, matched[i]), b, "matched literal mismatch");
         }
         assert!(payload.len() < data.len(), "matched literals should compress: {}", payload.len());
+    }
+
+    #[test]
+    fn mixed_lit_round_trips() {
+        let c1 = 16usize;
+        let c2 = 512usize;
+        let mut data = Vec::new();
+        let mut x: u32 = 11;
+        let mut prev = 0u8;
+        for _ in 0..50_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let b = if (x >> 27) < 6 {
+                b'a' + ((x >> 8) % 26) as u8
+            } else if (x >> 27) < 9 {
+                prev
+            } else {
+                (x >> 24) as u8
+            };
+            data.push(b);
+            prev = b;
+        }
+
+        let mut enc = RangeEncoder::new();
+        let mut em = MixedLitModel::new(c1, c2);
+        let mut prev = 0u8;
+        for &b in &data {
+            let ctx1 = (prev as usize) % c1;
+            let ctx2 = prev as usize;
+            em.encode(&mut enc, ctx1, ctx2, b, None);
+            prev = b;
+        }
+        let payload = enc.finish();
+
+        let mut dm = MixedLitModel::new(c1, c2);
+        let mut dec = RangeDecoder::new(&payload);
+        let mut prev = 0u8;
+        for &b in &data {
+            let ctx1 = (prev as usize) % c1;
+            let ctx2 = prev as usize;
+            assert_eq!(dm.decode(&mut dec, ctx1, ctx2, None), b, "mixed literal mismatch");
+            prev = b;
+        }
     }
 }

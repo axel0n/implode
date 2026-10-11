@@ -19,6 +19,7 @@
 //! - v10: v9 + adaptive binary literal coder (LZMA-style range coder, no tables).
 //! - v11: v10 + matched-literal context. v12: v11 + adaptive length/offset streams.
 //! - v13: v12 + richer exact-previous-byte adaptive literal context (mode bit 5).
+//! - v14: v13 + mixed-order adaptive literal model (class+exact blended, mode bit 6).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -153,4 +154,15 @@ fn version_13_exact_literal_context_still_decode() {
     let want = include_bytes!("data/fixture_text512k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v13 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v13 round trip diverged");
+}
+
+/// v14balanced_text512k.vdx exercises the mixed-order adaptive literal model (chunk
+/// version 14, mode bit 6): the class and exact contexts are blended per bit. Generated
+/// with verify-on by the v14 encoder on a 512 KiB text prefix.
+#[test]
+fn version_14_mixed_literals_still_decode() {
+    let file = include_bytes!("data/v14balanced_text512k.vdx");
+    let want = include_bytes!("data/fixture_text512k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v14 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v14 round trip diverged");
 }

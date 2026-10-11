@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: mixed-order adaptive literals, chunk v14 — KEPT (C3 MET)
+
+**Built**: `MixedLitModel` — blends the class-based and exact-previous-byte adaptive models
+**per bit** (linear average, both updated), including the matched-literal nodes. `rc` gains
+raw-probability `encode_bit_raw`/`decode_bit_raw`. Trialed against every other literal
+coder; mode bit 6 selects it. v14.
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 214,317 (unchanged), balanced 192,264→**191,953 (0.1068→0.1066)**,
+  neutron 177,087→**176,217 (0.0984→0.0979)**.
+- repetitive unchanged (1,576 / 1,666 / 1,312); incompressible unchanged.
+- 512 KiB text fixture: v13 60,983 → v14 **60,173 (−1.3%)**. 165 lib + 13 golden green.
+
+**Criteria**: **C3 ✅** — best mode **0.0979 ≤ 0.0982** *and* balanced **0.1066 ≤ 0.1075**.
+**Session text: 0.1126 → 0.0979 (−13.1% relative)**, past zstd/19. C5 (xz 0.0949) is ~3%
+further.
+
+---
+
 ## 2026-10-11: richer adaptive literal context, chunk v13 — KEPT (text fast −4.4%)
 
 **Built**: an alternative adaptive literal context — **exact previous byte + flag** (512
