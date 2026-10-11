@@ -46,15 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: close #2/#16/#61, open #86` (this commit).
-  Invariant-blocked WONTs + sharding verdict; Huffman-v7 is the C8 path.
+- **HEAD**: `IDEAS #87 extra-bits probe spec + Tier-B text priorities` (this commit).
 - **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
   C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
   C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
-- **Next 3 actions**: 1) #86 Huffman-v7 design (dual decoder + tests) for C8;
-  2) Breakthrough-scale C3/C5-text idea (new transform/model family);
-  3) #39 suffix-array COVER proper (diminishing; needs burst-discount proof).
+- **Next 3 actions**: 1) **run the #87 extra-bits probe** (encoder-only stats; decides
+  whether the raw `bits` stream — 24% of text output — is compressible, before any text
+  coding change); 2) #86 Huffman-v7 (C8 path; needs dual-decoder design); 3) text
+  representation change per Tier B (offset model/ladder + literal residuals).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
@@ -223,20 +223,24 @@ lever is **exact DP pricing**:
   recover matches killed at arbitrary cuts.
 
 ### Tier B — text ratio (C3, C5)
-- **Dictionaries are under-exploited (audit's "exhausted" was about priming, not training).**
-  Priming (#1) is done/neutral-at-scale and #43 is E5-risky, but the trainer itself is still
-  greedy n-gram, so **#39 real COVER trainer** and **#41 auto-dictionary selection** remain
-  open and carry the real upside. Note the pinned corpora are single-chunk, so **#46
-  self-dictionary** won't show up on them — measure it on a large multi-chunk file. Also
-  **#45 word-level dictionary tokens**. Low risk, real payoff (C10).
-- **#40 per-content-type dicts**, **#43 dict-primed offset/length models** (measure carefully
-  — same dilution family as the reverted E5 prior).
-- **#10/#56 compress/share model tables** to make richer context models affordable; only
-  then re-enable **#5 order-2 contexts, 6–8 bits** (machinery already exists, default reverted
-  for table cost).
-- **#50/#45 word-tokenizing transform** for prose.
+Measured stream share of text/neutron (204,211 B): **offsets (`off`+`bits`) 41%**,
+**literals 33%**, length 12%, flag 11%. Attack in that order — not by guessing.
+- **First action: run the #87 extra-bits probe** (cheap, encoder-only). It measures the
+  24%-of-output raw `bits` stream by category and returns a build/no-build verdict. Then
+  target the offset model/ladder — the single largest bucket. (Idea 8's 14-row split failed;
+  a 2–3 row split with backoff, or a denser small-offset ladder, is untried.)
+- **Literals (33%):** the context family is spent (order-2 measured worse, #50 word-tokenizing
+  reverted +8–13%, E5 mixing negative). Change representation, don't retune: literal
+  residual/prediction from match history, case-folded identifiers, or **#45 word-level dict
+  tokens**.
+- **Dictionaries are already green (C10, 4.9% via id 4)** and are real product value:
+  #39 COVER, #41 auto-select, #45. #43 is E5-risky; #46 self-dict needs a multi-chunk file
+  (the pinned corpora are single-chunk, so it won't show there). Consider whether C3's
+  headline should be measured at the engine's default **auto-dict** routing, not pinned no-dict.
+- **#10/#56 model-table compression** only as a last resort to afford richer contexts
+  (re-enable **#5 order-2** then); E4 measured order-2 worse, so don't lead with it.
 - **#49 BCJ filter** for executables and **#48 stride delta** for smooth data (new content
-  classes, not just the pinned corpus).
+  classes, not the pinned corpus).
 
 ### Tier C — speed, the thin margin (C6, C7, C8)
 - **Estimated depth is a solved problem:** the histogram estimate is ~2ms after the

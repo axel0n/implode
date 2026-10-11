@@ -371,6 +371,26 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     headroom is far short of the 80% C8 needs. Huffman needs a version gate +
     dual decoder. Status: `TODO` (the C8 path; needs design + dual-decoder
     tests before any build).
+87. **Extra-bits entropy probe → modeled extra bits (chunk v7)** `[R, C3/C5-text]` —
+    the raw `bits` stream is **48,575 B = 24% of text/neutron (204,211 B)**: ~20.7 KB
+    offset low nibbles (near-uniform, floor) + offset-slot and length-slot extra bits.
+    Probe before building; only ship v7 if the measured net win justifies the bump.
+    **Probe (encoder-only stats, zero wire risk — extend idea 72 like #68):**
+    in `collect_len`/`collect_off` (`pipeline/generic.rs`) accumulate per category —
+    (A) offset low nibble `0..15`, raw `OFF_LOW_BITS`; (B) offset slot extra grouped
+    by `code`, raw `off_extra_bits(code)`; (C) length slot extra grouped by `code`,
+    raw `len_extra_bits(code)`. Each bucket: occurrences, raw bits, value histogram.
+    Print under `-v`: per category `{occ, raw_bits, entropy_bits, gap_bits,
+    gap_bytes}` where entropy = Σ_codes Σ_v −n·log2(n/N).
+    **Run:** `implode compress corpus/text/all.bin -m neutron -v --no-verify` (and
+    `-m balanced`; repetitive for regression sanity). Log the numbers in BENCHMARKS.
+    **Go/no-go:** max recoverable = Σ gap_bytes; net = gap − table/stream overhead
+    (~tens–hundreds of B/chunk). BUILD v7 only if net ≥ 0.5% of chunk output
+    (≥ ~1,000 B on text/neutron) AND some category's entropy is ≥10% below its raw
+    width; else WONT with the measured cap. Expect category A ≈ 4.0 bits (exclude).
+    **If build:** v7 chunk, extra bits as rANS symbol streams (one per category or
+    context), legacy raw path frozen for ≤v6 decode, golden pair, dual-decoder tests.
+    Status: `TODO` (probe first; low risk, hours).
 ---
 
 ## I. Correctness, testing & UX (66–70)
