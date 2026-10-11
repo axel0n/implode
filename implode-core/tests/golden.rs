@@ -15,6 +15,7 @@
 //! - v6: v5 streams + pad-then-transpose line filter (tag 3: width/stride/head).
 //! - v7: v6 streams + direct long lengths (codes 70..=116 for 227..=273).
 //! - v8: v7 streams + per-context Huffman literal tables (when smaller than rANS).
+//! - v9: v8 + modes byte; flag stream may use an order-1 (previous-flag) context.
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -101,4 +102,16 @@ fn version_8_huffman_literals_still_decode() {
     let want = include_bytes!("data/fixture_rep.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v8 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v8 round trip diverged");
+}
+
+/// v9balanced_text256k.vdx exercises the order-1 flag context (chunk version 9):
+/// flags are coded under a per-previous-flag model, so decode must read the flag
+/// model set and track the previous flag. Generated with verify-on by the v9
+/// encoder on a 256 KiB text prefix.
+#[test]
+fn version_9_order1_flags_still_decode() {
+    let file = include_bytes!("data/v9balanced_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v9 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v9 round trip diverged");
 }

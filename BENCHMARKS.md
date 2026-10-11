@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: order-1 flag context, chunk v9 (modelling) — KEPT (text −1.8%, rep −11..−20%)
+
+**Built**: the flag stream (one symbol per sequence, order-0) is now trial-coded under an
+**order-1** context — one model per previous flag. Pure coding win: the sequence list is
+unchanged, only the flag bits shrink. Probe measured order-0 1.214 → order-1 **1.006
+bits/sym** on text. Chunk v9 (modes byte: bit0 lit-Huffman, bit1 order-1 flags); order-0
+remains the incumbent so a chunk can never grow. v9 golden (`fixture_text256k.bin`).
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 237,494→**233,163**, balanced 208,191→**204,664 (0.1156→0.1137)**,
+  neutron 190,182→**186,779 (0.1056→0.1037)**.
+- repetitive: fast 2,695→**2,161 (−20%)**, balanced 2,073, neutron 1,678→**1,492 (−11%)**
+  (flags cluster heavily on repetitive data).
+- incompressible: unchanged. Deterministic; 161 lib + 9 golden green both profiles.
+
+**Progress on C3**: text best mode now **0.1037** vs target 0.0982 — gap shrank from ~7.5%
+to **~5.6%** relative.
+
+---
+
 ## 2026-10-11: content-aware auto-dictionary by default (idea #41) — KEPT (text −5%)
 
 **Built**: `CompressOptions.auto_dict` defaults **on**. When no dictionary is supplied the

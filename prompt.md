@@ -46,16 +46,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(parallel): content-aware auto-dictionary by default (idea 41)`.
-  Text balanced 0.1216→**0.1156**, neutron 0.1120→**0.1056**; repetitive/incompressible
-  unchanged; deterministic; 161+8 green.
-- **Criteria**: C1 ✅ (161 lib + 8 golden both profiles); C2 ✅ (no regression; text better);
-  **C3 ⚠️** text neutron **0.1056** vs 0.0982 (gap 0.74%); **C4 ✅** rep 0.0007;
-  **C5 ⚠️** rep ✅, text 0.1156/0.1056 vs 0.0949; **C6/C7** text compress ~unchanged with
-  auto-dict (faster on CLI); **C8 ❌** ~250 MB/s decode; **C10 ✅** (now default).
-- **Next 3 actions**: 1) text modelling (offsets 41% / literals 33%) to close C3/C5 —
-  selection is largely spent; 2) extend the content-aware engine to transform + mode
-  selection; 3) ILP decode rewrite for C8 (see MASTER_PLAN TODO).
+- **HEAD**: `feat(generic): order-1 flag context, chunk v9 (modelling)`.
+  Text best 0.1056→**0.1037**; rep fast −20%, neutron −11%; deterministic; 161+9 green.
+- **Criteria**: C1 ✅ (161 lib + 9 golden both profiles); C2 ✅ (no regression; text/rep better);
+  **C3 ⚠️** text neutron **0.1037** vs 0.0982 (gap 5.6%); **C4 ✅** rep 0.0007→0.0005;
+  **C5 ⚠️** rep ok, text 0.1137/0.1037 vs 0.0949; **C6/C7** ok; **C8 ❌** ~250 MB/s;
+  **C10 ✅** (auto-dict default).
+- **Modelling levers left** (measured buckets, neutron text payload): flag 10.5% (now
+  order-1), lit 28%, len 12.8%, off 18.6%, bits 26% (raw, mostly irreducible:
+  offset low nibbles uniform). Literal contexts are at their optimum (order-1 better than
+  order-2/3). Next: offset code contexts / model-table compression / literal model.
+- **Next 3 actions**: 1) offset-code context (18.6%); 2) model-table compression to afford
+  richer contexts (#10/#56); 3) ILP decode rewrite for C8 (MASTER_PLAN TODO).
 - **In-flight**: none (tree clean).
 - **Blockers**: parallel sessions may commit — `git pull --rebase`; never force-push.
 <!-- HANDOFF:END -->
