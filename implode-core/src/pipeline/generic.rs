@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 11;
+const CHUNK_VERSION: u8 = 12;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -135,6 +135,12 @@ const MODE_FLAG_ORDER1: u8 = 1 << 1;
 /// Literals are coded with the adaptive binary range coder (LZMA-style). No literal
 /// tables are transmitted; the model is rebuilt identically by both sides.
 const MODE_LIT_ADAPT: u8 = 1 << 2;
+/// The length streams are coded with the adaptive range coder (v12). No length tables.
+const MODE_LEN_ADAPT: u8 = 1 << 3;
+/// The offset stream is coded with the adaptive range coder (v12). No offset tables.
+const MODE_OFF_ADAPT: u8 = 1 << 4;
+/// Version written when adaptive length/offset streams are used (v12).
+const CHUNK_VERSION_ADAPT2: u8 = 12;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -2654,6 +2660,8 @@ struct EncodedStreams {
     lit_huffman: bool,
     huff_tables: Vec<u8>,
     lit_adaptive: bool,
+    len_adapt: bool,
+    off_adapt: bool,
     flag_order1: bool,
     flag_models: Vec<u8>,
 }
@@ -2772,6 +2780,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lit_huffman = false;
     let mut huff_tables: Vec<u8> = Vec::new();
     let mut lit_adaptive = false;
+    let mut len_adapt = false;
+    let mut off_adapt = false;
     let mut flag_order1 = false;
     let mut flag_models: Vec<u8> = Vec::new();
 
@@ -2887,32 +2897,99 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     }
 
     let len_syms: Vec<usize> = lens.iter().map(|&c| c as usize).collect();
-    if !len_syms.is_empty() {
-        let mut enc = RansEncoder::default();
-        enc.put_run(&len_syms, |_| &models.len_new);
-        stats.stream_len += put_stream(&mut out, &enc.finish()?) as u64;
-    } else {
-        put_stream(&mut out, &[]);
-    }
-
-    if !offs.is_empty() {
-        let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
-        let mut enc = RansEncoder::default();
-        enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
-        stats.stream_off += put_stream(&mut out, &enc.finish()?) as u64;
-    } else {
-        put_stream(&mut out, &[]);
-    }
-
-    // Repeat lengths: own stream under the second adaptive table (chunk v2).
     let rep_syms: Vec<usize> = rep_lens.iter().map(|&c| c as usize).collect();
-    if !rep_syms.is_empty() {
-        let mut enc = RansEncoder::default();
-        enc.put_run(&rep_syms, |_| &models.len_rep);
-        stats.stream_rep += put_stream(&mut out, &enc.finish()?) as u64;
-    } else {
-        put_stream(&mut out, &[]);
+    // The repeat-length stream is written after the offset stream (wire order:
+    // flag, lit, len, off, rep, bits); keep it here and emit it later.
+    let rep_out: Vec<u8>;
+    // Length streams: rANS (with tables) vs adaptive range coding (no tables). Trial by
+    // total footprint; never enlarges.
+    {
+        let rans_len = if !len_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&len_syms, |_| &models.len_new);
+            enc.finish()?
+        } else {
+            Vec::new()
+        };
+        let rans_rep = if !rep_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&rep_syms, |_| &models.len_rep);
+            enc.finish()?
+        } else {
+            Vec::new()
+        };
+        let mut len_tables = 0usize;
+        if !len_syms.is_empty() {
+            let mut t = Vec::new();
+            models.len_new.write(&mut t);
+            len_tables += t.len();
+        }
+        if !rep_syms.is_empty() {
+            let mut t = Vec::new();
+            models.len_rep.write(&mut t);
+            len_tables += t.len();
+        }
+        let (adapt_len, adapt_rep) = {
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut m = crate::entropy::rc::BitTreeModel::new(1, 7);
+            for &s in &len_syms {
+                m.encode(&mut rc, 0, s);
+            }
+            let a = rc.finish();
+            let mut rc2 = crate::entropy::rc::RangeEncoder::new();
+            let mut m2 = crate::entropy::rc::BitTreeModel::new(1, 7);
+            for &s in &rep_syms {
+                m2.encode(&mut rc2, 0, s);
+            }
+            (a, rc2.finish())
+        };
+        let rans_total = rans_len.len() + rans_rep.len() + len_tables;
+        let adapt_total = adapt_len.len() + adapt_rep.len();
+        if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
+            len_adapt = true;
+            stats.stream_len += put_stream(&mut out, &adapt_len) as u64;
+            rep_out = adapt_rep;
+        } else {
+            stats.stream_len += put_stream(&mut out, &rans_len) as u64;
+            rep_out = rans_rep;
+        }
     }
+
+    {
+        let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
+        let rans_off = if !off_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
+            enc.finish()?
+        } else {
+            Vec::new()
+        };
+        let mut off_tables = 0usize;
+        if !off_syms.is_empty() {
+            for m in &models.off {
+                let mut t = Vec::new();
+                m.write(&mut t);
+                off_tables += t.len();
+            }
+        }
+        let adapt_off = {
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut m = crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8);
+            for &v in &offs {
+                m.encode(&mut rc, ctx_of(v), (v & 0xFF) as usize);
+            }
+            rc.finish()
+        };
+        if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
+            off_adapt = true;
+            stats.stream_off += put_stream(&mut out, &adapt_off) as u64;
+        } else {
+            stats.stream_off += put_stream(&mut out, &rans_off) as u64;
+        }
+    }
+
+    // Repeat-length stream (written after the offset stream).
+    stats.stream_rep += put_stream(&mut out, &rep_out) as u64;
 
     stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
     Ok(EncodedStreams {
@@ -2920,6 +2997,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         lit_huffman,
         huff_tables,
         lit_adaptive,
+        len_adapt,
+        off_adapt,
         flag_order1,
         flag_models,
     })
@@ -2982,7 +3061,9 @@ fn assemble(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    let version = if streams.lit_adaptive {
+    let version = if streams.len_adapt || streams.off_adapt {
+        CHUNK_VERSION_ADAPT2
+    } else if streams.lit_adaptive {
         CHUNK_VERSION_MATCHED
     } else if streams.flag_order1 {
         CHUNK_VERSION_MODES
@@ -2995,7 +3076,9 @@ fn assemble(
     if version >= CHUNK_VERSION_MODES {
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
             | (if streams.flag_order1 { MODE_FLAG_ORDER1 } else { 0 })
-            | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 });
+            | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 })
+            | (if streams.len_adapt { MODE_LEN_ADAPT } else { 0 })
+            | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
         out.push(modes);
     }
     put_varint(&mut out, orig_len as u64);
@@ -3022,10 +3105,14 @@ fn assemble(
         } else {
             models.flag.write(&mut out);
         }
-        models.len_new.write(&mut out);
-        models.len_rep.write(&mut out);
-        for m in &models.off {
-            m.write(&mut out);
+        if !streams.len_adapt {
+            models.len_new.write(&mut out);
+            models.len_rep.write(&mut out);
+        }
+        if !streams.off_adapt {
+            for m in &models.off {
+                m.write(&mut out);
+            }
         }
     } else if streams.lit_huffman {
         // v8: the literal section is `varint(n_ctx)` + Huffman code tables, then the
@@ -3122,11 +3209,16 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // v8 replaces the literal-model section with Huffman code tables.
     let lit_huffman = modes & MODE_LIT_HUFF != 0;
     let lit_adaptive = modes & MODE_LIT_ADAPT != 0;
+    let len_adapt = modes & MODE_LEN_ADAPT != 0;
+    let off_adapt = modes & MODE_OFF_ADAPT != 0;
     // The matched-literal context (LZMA-style) is only present from v11.
     let lit_matched_ok = version >= CHUNK_VERSION_MATCHED;
     let flag_order1 = modes & MODE_FLAG_ORDER1 != 0;
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
         return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
+    }
+    if (len_adapt || off_adapt) && version < CHUNK_VERSION_ADAPT2 {
+        return Err(Error::CorruptStream("adaptive length/offset streams need chunk version 12".into()));
     }
     if lit_adaptive {
         // No literal tables: the adaptive model is rebuilt from scratch.
@@ -3167,23 +3259,35 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let is_v2 = version >= 2;
     let is_v3 = version >= 3;
     let is_v7 = version >= 7;
-    let (len_new_model, rest) = Model::read_split(p)?;
-    p = rest;
-    let len_rep_model: Model = if is_v2 {
-        let (m, rest2) = Model::read_split(p)?;
-        p = rest2;
-        m
+    let (len_new_model, len_rep_model): (Model, Model) = if len_adapt {
+        // Adaptive length streams: no tables (the model is rebuilt).
+        (
+            Model::from_histogram(LEN_ALPHABET, &[1u32; LEN_ALPHABET]),
+            Model::from_histogram(LEN_ALPHABET, &[1u32; LEN_ALPHABET]),
+        )
     } else {
-        // Never consulted when !is_v2 (n_rep_stream == 0 gates every use);
-        // built only to keep one decode path shape.
-        Model::from_histogram(LEN_ALPHABET, &[1u32; LEN_ALPHABET])
-    };
-    let mut off_models = Vec::with_capacity(OFF_CTX_ROWS);
-    for _ in 0..OFF_CTX_ROWS {
         let (m, rest) = Model::read_split(p)?;
-        off_models.push(m);
         p = rest;
-    }
+        let rep = if is_v2 {
+            let (m2, rest2) = Model::read_split(p)?;
+            p = rest2;
+            m2
+        } else {
+            Model::from_histogram(LEN_ALPHABET, &[1u32; LEN_ALPHABET])
+        };
+        (m, rep)
+    };
+    let off_models = if off_adapt {
+        Vec::new()
+    } else {
+        let mut v = Vec::with_capacity(OFF_CTX_ROWS);
+        for _ in 0..OFF_CTX_ROWS {
+            let (m, rest) = Model::read_split(p)?;
+            v.push(m);
+            p = rest;
+        }
+        v
+    };
 
     // Streams: version 1 carries five (flag/lit/len/off/bits) with one merged
     // length model; version 2 carries six, splitting repeat lengths into their
@@ -3272,30 +3376,46 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         if lit_adaptive { Some(crate::entropy::rc::LitModel::new(n_ctx)) } else { None };
     let mut lit_adapt_rc =
         if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
-    let mut len_dec = if n_len > 0 {
+    let mut len_dec = if !len_adapt && n_len > 0 {
         Some(RansDecoder::new(len_bytes)?)
     } else {
-        if !len_bytes.is_empty() {
+        if !len_adapt && !len_bytes.is_empty() {
             return Err(Error::CorruptStream("unexpected length stream bytes".into()));
         }
         None
     };
-    let mut off_dec = if n_off > 0 {
+    let mut off_dec = if !off_adapt && n_off > 0 {
         Some(RansDecoder::new(off_bytes)?)
     } else {
-        if !off_bytes.is_empty() {
+        if !off_adapt && !off_bytes.is_empty() {
             return Err(Error::CorruptStream("unexpected offset stream bytes".into()));
         }
         None
     };
-    let mut rep_dec = if n_rep_stream > 0 {
+    let mut rep_dec = if !len_adapt && n_rep_stream > 0 {
         Some(RansDecoder::new(rep_bytes)?)
     } else {
-        if !rep_bytes.is_empty() {
+        if !len_adapt && !rep_bytes.is_empty() {
             return Err(Error::CorruptStream("unexpected repeat-length stream bytes".into()));
         }
         None
     };
+    // v12: adaptive length/offset decoders (models rebuilt from scratch).
+    let mut len_adapt_model =
+        if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None };
+    let mut len_adapt_rc =
+        if len_adapt { Some(crate::entropy::rc::RangeDecoder::new(len_bytes)) } else { None };
+    let mut rep_adapt_model =
+        if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None };
+    let mut rep_adapt_rc =
+        if len_adapt { Some(crate::entropy::rc::RangeDecoder::new(rep_bytes)) } else { None };
+    let mut off_adapt_model = if off_adapt {
+        Some(crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8))
+    } else {
+        None
+    };
+    let mut off_adapt_rc =
+        if off_adapt { Some(crate::entropy::rc::RangeDecoder::new(off_bytes)) } else { None };
     let mut bit_dec = BitReader::new(bit_bytes);
 
     // Pass 2: expand.
@@ -3364,12 +3484,25 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 stats.literal_bytes += 1;
             }
             f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
-                let len = get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3, is_v7)?;
+                let len = get_len(
+                    len_adapt,
+                    &mut len_adapt_model,
+                    &mut len_adapt_rc,
+                    &mut len_dec,
+                    &mut bit_dec,
+                    &len_new_model,
+                    is_v3,
+                    is_v7,
+                )?;
                 let ctx = off_ctx(prev_off);
-                let ocode = off_dec
-                    .as_mut()
-                    .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?
-                    .decode(&off_models[ctx])? as usize;
+                let ocode = get_off_code(
+                    off_adapt,
+                    &mut off_adapt_model,
+                    &mut off_adapt_rc,
+                    &mut off_dec,
+                    &off_models,
+                    ctx,
+                )?;
                 let low = bit_dec.get(OFF_LOW_BITS)?;
                 let eb = off_extra_bits(ocode);
                 let extra = if eb > 0 { bit_dec.get(eb)? } else { 0 };
@@ -3410,10 +3543,28 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 // table); v1 funnels everything through the merged length stream.
                 let len = if is_v2 {
                     rep_i += 1;
-                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model, is_v3, is_v7)?
+                    get_len(
+                        len_adapt,
+                        &mut rep_adapt_model,
+                        &mut rep_adapt_rc,
+                        &mut rep_dec,
+                        &mut bit_dec,
+                        &len_rep_model,
+                        is_v3,
+                        is_v7,
+                    )?
                 } else {
                     len_i += 1;
-                    get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3, is_v7)?
+                    get_len(
+                        len_adapt,
+                        &mut len_adapt_model,
+                        &mut len_adapt_rc,
+                        &mut len_dec,
+                        &mut bit_dec,
+                        &len_new_model,
+                        is_v3,
+                        is_v7,
+                    )?
                 };
                 let off = reps.v[0];
                 copy_match(&mut out, off as usize, len);
@@ -3431,10 +3582,28 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 debug_assert!((1..REP_COUNT).contains(&k));
                 let len = if is_v2 {
                     rep_i += 1;
-                    get_len(&mut rep_dec, &mut bit_dec, &len_rep_model, is_v3, is_v7)?
+                    get_len(
+                        len_adapt,
+                        &mut rep_adapt_model,
+                        &mut rep_adapt_rc,
+                        &mut rep_dec,
+                        &mut bit_dec,
+                        &len_rep_model,
+                        is_v3,
+                        is_v7,
+                    )?
                 } else {
                     len_i += 1;
-                    get_len(&mut len_dec, &mut bit_dec, &len_new_model, is_v3, is_v7)?
+                    get_len(
+                        len_adapt,
+                        &mut len_adapt_model,
+                        &mut len_adapt_rc,
+                        &mut len_dec,
+                        &mut bit_dec,
+                        &len_new_model,
+                        is_v3,
+                        is_v7,
+                    )?
                 };
                 reps.move_to_front(k);
                 let off = reps.v[0];
@@ -3518,21 +3687,32 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     Ok((out, stats))
 }
 
-/// Decode one match length: the rANS symbol picks the code, the raw extra bits
-/// the offset inside the slot. `v3`/`v7` select the length ladder (v7 chunks
-/// use direct longs, v3..v6 the frozen ladder, older chunks the legacy one —
-/// same flags as [`len_decode_v`]).
+/// Decode one match length: the code comes from rANS or the adaptive range coder, the raw
+/// extra bits from the bit stream. `v3`/`v7` select the length ladder.
+#[allow(clippy::too_many_arguments)]
 fn get_len(
+    adapt: bool,
+    am: &mut Option<crate::entropy::rc::BitTreeModel>,
+    arc: &mut Option<crate::entropy::rc::RangeDecoder<'_>>,
     dec: &mut Option<RansDecoder<'_>>,
     bits: &mut BitReader<'_>,
     model: &Model,
     v3: bool,
     v7: bool,
 ) -> Result<u32> {
-    let c = dec
-        .as_mut()
-        .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?
-        .decode(model)? as usize;
+    let c = if adapt {
+        am.as_mut()
+            .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?
+            .decode(
+                arc.as_mut()
+                    .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?,
+                0,
+            )
+    } else {
+        dec.as_mut()
+            .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?
+            .decode(model)? as usize
+    };
     let eb = if v7 {
         len_extra_bits(c)
     } else if v3 {
@@ -3542,6 +3722,34 @@ fn get_len(
     };
     let extra = if eb > 0 { bits.get(eb)? } else { 0 };
     len_decode_v(c, extra, v3, v7)
+}
+
+/// Decode one offset code: rANS or adaptive range coder, by stream mode.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn get_off_code(
+    adapt: bool,
+    am: &mut Option<crate::entropy::rc::BitTreeModel>,
+    arc: &mut Option<crate::entropy::rc::RangeDecoder<'_>>,
+    dec: &mut Option<RansDecoder<'_>>,
+    models: &[Model],
+    ctx: usize,
+) -> Result<usize> {
+    if adapt {
+        Ok(am
+            .as_mut()
+            .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?
+            .decode(
+                arc.as_mut()
+                    .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?,
+                ctx,
+            ))
+    } else {
+        Ok(dec
+            .as_mut()
+            .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?
+            .decode(&models[ctx])? as usize)
+    }
 }
 
 fn take_stream<'a>(p: &mut &'a [u8]) -> Result<&'a [u8]> {

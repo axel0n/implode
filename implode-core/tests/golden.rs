@@ -17,6 +17,7 @@
 //! - v8: v7 streams + per-context Huffman literal tables (when smaller than rANS).
 //! - v9: v8 + modes byte; flag stream may use an order-1 (previous-flag) context.
 //! - v10: v9 + adaptive binary literal coder (LZMA-style range coder, no tables).
+//! - v11: v10 + matched-literal context. v12: v11 + adaptive length/offset streams.
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -128,4 +129,16 @@ fn version_10_adaptive_literals_still_decode() {
     let want = include_bytes!("data/fixture_text256k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v10 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v10 round trip diverged");
+}
+
+/// v12balanced_text256k.vdx exercises the adaptive length and offset streams
+/// (chunk version 12): those streams are range-coded under adaptive bit-tree models
+/// (no tables), alongside adaptive literals and order-1 flags. Generated with
+/// verify-on by the v12 encoder on a 256 KiB text prefix.
+#[test]
+fn version_12_adaptive_len_off_still_decode() {
+    let file = include_bytes!("data/v12balanced_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v12 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v12 round trip diverged");
 }

@@ -214,6 +214,53 @@ impl LitModel {
     }
 }
 
+/// Adaptive bit-tree model over `n_ctx` contexts, for symbols of up to `tree_bits` bits
+/// (`1 << tree_bits` nodes per context). Used for the offset and length code streams,
+/// which have no matched-literal subtlety — just a plain adaptive tree with no tables.
+#[derive(Debug, Clone)]
+pub struct BitTreeModel {
+    probs: Vec<u16>,
+    n_ctx: usize,
+    tree_bits: u32,
+}
+
+impl BitTreeModel {
+    /// A fresh model over `n_ctx` contexts, each a `tree_bits`-bit tree.
+    pub fn new(n_ctx: usize, tree_bits: u32) -> BitTreeModel {
+        let size = 1usize << tree_bits;
+        BitTreeModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * size], n_ctx, tree_bits }
+    }
+
+    /// Context count.
+    pub fn n_ctx(&self) -> usize {
+        self.n_ctx
+    }
+
+    /// Code `sym` under context `ctx`.
+    #[inline]
+    pub fn encode(&mut self, rc: &mut RangeEncoder, ctx: usize, sym: usize) {
+        let base = ctx << self.tree_bits;
+        let mut node = 1usize;
+        for i in (0..self.tree_bits).rev() {
+            let bit = ((sym >> i) & 1) as u32;
+            rc.encode_bit(&mut self.probs[base + node], bit);
+            node = (node << 1) | bit as usize;
+        }
+    }
+
+    /// Decode one symbol under context `ctx`.
+    #[inline]
+    pub fn decode(&mut self, rc: &mut RangeDecoder, ctx: usize) -> usize {
+        let base = ctx << self.tree_bits;
+        let mut node = 1usize;
+        for _ in 0..self.tree_bits {
+            let bit = rc.decode_bit(&mut self.probs[base + node]);
+            node = (node << 1) | bit as usize;
+        }
+        node - (1usize << self.tree_bits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

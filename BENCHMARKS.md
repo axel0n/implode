@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: adaptive length + offset streams, chunk v12 — KEPT (text −2.3..−2.8%)
+
+**Built**: the length (`len`+`rep`) and offset streams are now trial-coded with the
+adaptive range coder too (`BitTreeModel`: 7-bit tree for length codes, 8-bit × 7 contexts
+for offset codes), with **no tables** transmitted. Chunk v12 (modes byte bits 3/4).
+Wire order kept `flag, lit, len, off, rep, bits`. v12 golden.
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 227,747→**224,199**, balanced 200,397→**195,761 (0.1113→0.1087)**,
+  neutron 183,221→**178,139 (0.1018→0.0989)**.
+- repetitive: fast 2,077→**1,576 (−24%)**, balanced 1,920→**1,666 (−13%)**,
+  neutron 1,400→1,312.
+- incompressible unchanged; 164 lib + 11 golden green both profiles; deterministic.
+- 256 KiB text fixture: v11 46,860 → v12 **45,613 (−2.7%)**.
+
+**Session text: 0.1126 → 0.0989 (−12.1% relative)**; **C3 best-mode gap now ~0.7%**
+(0.0989 vs 0.0982), balanced 0.1087 vs 0.1075.
+
+---
+
 ## 2026-10-11: matched-literal context, chunk v11 (LZMA-style) — KEPT (small text, rep −4%)
 
 **Built**: the adaptive literal coder now uses the LZMA **matched-literal** context: when a
