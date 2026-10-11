@@ -29,7 +29,7 @@
 //! predecessor to difference against.
 
 /// Which pre-filter (if any) a pipeline applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Filter {
     /// No transform. The default everywhere in v0.1.
     #[default]
@@ -53,10 +53,18 @@ pub enum Filter {
     /// turns slow-varying digit columns (counters) into long constant runs
     /// and scatters static text into constant columns. `width` is the digit
     /// pad width, `stride` the padded line length in bytes (including `\n`),
-    /// `head` the raw bytes before the first newline (mid-line chunk starts
-    /// pass through verbatim); the ragged tail is derivable as
+    /// `head` the leading bytes before the first full row (mid-line chunk
+    /// starts; padded like everything else and rejoined before unpadding, so
+    /// fields never straddle the split); the ragged tail is derivable as
     /// `(len - head) % stride` and needs no storage.
-    Transpose { width: u32, stride: u32, head: u32 },
+    ///
+    /// `padded` is the numbers-padded input the gate already materialized to
+    /// decide the layout: `apply` reuses it instead of padding twice (the
+    /// dominant filter cost on large chunks). Shared (`Arc`) so the few
+    /// `Filter` moves stay pointer-sized; never serialized (the header
+    /// carries width/stride/head only) and never consulted on decode (the
+    /// decoder rebuilds from columns). Empty on filters read back from disk.
+    Transpose { width: u32, stride: u32, head: u32, padded: std::sync::Arc<Vec<u8>> },
 }
 
 impl Filter {
@@ -113,12 +121,13 @@ impl Filter {
     ///
     /// The contract is `undo(apply(x)) == x` for every input `x` and every distance.
     pub fn apply(&self, data: &[u8]) -> Vec<u8> {
-        match *self {
+        match self {
             Filter::None => data.to_vec(),
-            Filter::Delta(d) => apply_delta(data, d as usize),
-            Filter::Numbers(w) => apply_numbers(data, w as usize),
-            Filter::Transpose { width, stride, head } => {
-                apply_transpose(data, width as usize, stride as usize, head as usize)
+            Filter::Delta(d) => apply_delta(data, *d as usize),
+            Filter::Numbers(w) => apply_numbers(data, *w as usize),
+            Filter::Transpose { width, stride, head, padded } => {
+                let cached = if padded.is_empty() { None } else { Some(&padded[..]) };
+                apply_transpose(data, *width as usize, *stride as usize, *head as usize, cached)
             }
         }
     }
@@ -129,37 +138,38 @@ impl Filter {
     /// (numbers/transpose filter) must be an error, never silent garbage. Delta undo is
     /// total (wrapping arithmetic) and only fails on programmer error.
     pub fn undo(&self, data: &[u8]) -> crate::Result<Vec<u8>> {
-        match *self {
+        match self {
             Filter::None => Ok(data.to_vec()),
-            Filter::Delta(d) => Ok(undo_delta(data, d as usize)),
-            Filter::Numbers(w) => undo_numbers(data, w as usize),
-            Filter::Transpose { width, stride, head } => {
-                undo_transpose(data, width as usize, stride as usize, head as usize)
+            Filter::Delta(d) => Ok(undo_delta(data, *d as usize)),
+            Filter::Numbers(w) => undo_numbers(data, *w as usize),
+            Filter::Transpose { width, stride, head, .. } => {
+                undo_transpose(data, *width as usize, *stride as usize, *head as usize)
             }
         }
     }
 }
 
 /// Serialise the filter's own parameters (currently just the delta distance) as a varint.
-pub fn write_filter_header(f: Filter, out: &mut Vec<u8>) {
+pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
     match f {
         Filter::None => out.push(0),
         Filter::Delta(d) => {
             out.push(1);
-            put_u32_varint(out, d);
+            put_u32_varint(out, *d);
         }
         Filter::Numbers(w) => {
             out.push(2);
-            put_u32_varint(out, w);
+            put_u32_varint(out, *w);
         }
-        Filter::Transpose { width, stride, head } => {
+        Filter::Transpose { width, stride, head, .. } => {
             out.push(3);
-            put_u32_varint(out, width);
-            put_u32_varint(out, stride);
+            put_u32_varint(out, *width);
+            put_u32_varint(out, *stride);
             // Head length rides the header so mid-line chunk starts stay
             // exact (see apply_transpose); the ragged tail is derivable as
-            // (len - head) % stride and needs no storage.
-            put_u32_varint(out, head);
+            // (len - head) % stride and needs no storage. The padded cache
+            // never serializes (matched by `..` above).
+            put_u32_varint(out, *head);
         }
     }
 }
@@ -232,7 +242,10 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
             if h >= s {
                 return Err(crate::format_err("transpose head not inside first row"));
             }
-            Ok((Filter::Transpose { width: w, stride: s, head: h }, &b[i..]))
+            // Decoded filters carry no padded cache (decode rebuilds from
+            // columns); the empty Arc routes apply() to recompute.
+            let empty: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(Vec::new());
+            Ok((Filter::Transpose { width: w, stride: s, head: h, padded: empty }, &b[i..]))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
@@ -359,27 +372,50 @@ pub const MAX_TRANSPOSE_STRIDE: usize = 4096;
 
 /// Pad digit runs, then matrix-transpose the fixed-stride rows.
 ///
-/// Layout: `[head][col_0]...[col_{stride-1}][tail]`, where `head` is the raw
-/// prefix before the first newline (mid-line chunk starts), each column holds
-/// one byte per full row, and `tail` is the ragged remainder. Totality: zero
-/// width, stride < 2, or empty input are identity (the gate never emits them,
-/// but the transform must not panic on anything).
-fn apply_transpose(data: &[u8], width: usize, stride: usize, head: usize) -> Vec<u8> {
+/// Layout: `[head][col_0]...[col_{stride-1}][tail]`, where the whole input is
+/// padded first (including the head region) and `head` splits PADDED
+/// coordinates on both sides; each column holds one byte per full row, and
+/// `tail` is the ragged remainder. Padding everything (rather than skipping
+/// the head) is what lets `apply` reuse the gate's full padded buffer instead
+/// of padding twice; undo rejoins before unpadding, so marker fields can
+/// never straddle the split. Totality: zero width, stride < 2, or empty input
+/// are identity (the gate never emits them, but the transform must not panic
+/// on anything).
+fn apply_transpose(
+    data: &[u8],
+    width: usize,
+    stride: usize,
+    head: usize,
+    cached: Option<&[u8]>,
+) -> Vec<u8> {
     if width == 0 || stride < 2 || data.is_empty() {
         return data.to_vec();
     }
-    let head = head.min(data.len());
-    let padded = apply_numbers(&data[head..], width);
-    let matrix_len = padded.len() - padded.len() % stride;
+    // The gate already materialized the FULL padded stream to decide the
+    // layout; reuse it instead of padding twice (the dominant cost of this
+    // filter on large chunks). A missing cache (a filter read back from disk,
+    // or unit tests calling apply directly) recomputes — same bytes either
+    // way, since padding is a pure function of (data, width).
+    let padded: Vec<u8>;
+    let full: &[u8] = match cached {
+        Some(p) if !p.is_empty() || data.is_empty() => p,
+        _ => {
+            padded = apply_numbers(data, width);
+            &padded
+        }
+    };
+    let head = head.min(full.len());
+    let rest = &full[head..];
+    let matrix_len = rest.len() - rest.len() % stride;
     let n_rows = matrix_len / stride;
     let mut out = Vec::with_capacity(data.len());
-    out.extend_from_slice(&data[..head]);
+    out.extend_from_slice(&full[..head]);
     for j in 0..stride {
         for k in 0..n_rows {
-            out.push(padded[k * stride + j]);
+            out.push(rest[k * stride + j]);
         }
     }
-    out.extend_from_slice(&padded[matrix_len..]);
+    out.extend_from_slice(&rest[matrix_len..]);
     out
 }
 
@@ -387,8 +423,10 @@ fn apply_transpose(data: &[u8], width: usize, stride: usize, head: usize) -> Vec
 ///
 /// Splits `[head][columns][tail]` using the header lengths (tail derived as
 /// `(len - head) % stride`), rebuilds the rows, then runs the numbers undo
-/// over the rebuilt stream — whose strict marker validation also guards the
-/// column structure. A corrupt file errors; it never decodes to garbage.
+/// over the WHOLE rebuilt stream — head included, since apply pads the full
+/// input. Rejoin-then-unpad keeps marker fields intact across the split, and
+/// strict marker validation also guards the column structure. A corrupt file
+/// errors; it never decodes to garbage.
 fn undo_transpose(data: &[u8], width: usize, stride: usize, head: usize) -> crate::Result<Vec<u8>> {
     // Empty input is the fixed point of every degenerate apply (identity for
     // width 0, stride < 2, or empty data), so it decodes to itself regardless
@@ -412,17 +450,15 @@ fn undo_transpose(data: &[u8], width: usize, stride: usize, head: usize) -> crat
     let tail_len = rest.len() % stride;
     let matrix_len = rest.len() - tail_len;
     let n_rows = matrix_len / stride;
-    let mut rebuilt = Vec::with_capacity(matrix_len + tail_len);
+    let mut rebuilt = Vec::with_capacity(data.len());
+    rebuilt.extend_from_slice(&data[..head]);
     for k in 0..n_rows {
         for j in 0..stride {
             rebuilt.push(rest[j * n_rows + k]);
         }
     }
     rebuilt.extend_from_slice(&rest[matrix_len..]);
-    let mut out = Vec::with_capacity(data.len());
-    out.extend_from_slice(&data[..head]);
-    out.extend_from_slice(&undo_numbers(&rebuilt, width)?);
-    Ok(out)
+    undo_numbers(&rebuilt, width)
 }
 
 /// Minimum full rows for the transpose gate: fewer rows barely move the
@@ -433,11 +469,12 @@ pub const MIN_TRANSPOSE_ROWS: usize = 8;
 /// Decide the transpose layout for already-padded data, if it is uniform.
 ///
 /// Returns `(stride, head)` where `stride` is the common `\n`-terminated row
-/// length and `head` the leading partial line (mid-line chunk starts pass
-/// through verbatim; 0 when the chunk starts at a line boundary). Anchored on
-/// the first complete line: a single ragged opener is absorbed as head, any
-/// other ragged line declines to `None` and the caller falls back to plain
-/// numbers padding.
+/// length and `head` the leading partial line (mid-line chunk starts; 0 when
+/// the chunk starts at a line boundary). Head coordinates are PADDED
+/// coordinates (apply pads the full input, so positions match on both
+/// sides). Anchored on the first complete line: a single ragged opener is
+/// absorbed as head, any other ragged line declines to `None` and the caller
+/// falls back to plain numbers padding.
 /// Uniformity is verified on the PADDED stream (padding equalizes digit-run
 /// lengths, so raw raggedness from counters does not reach this check), and a
 /// row count below [`MIN_TRANSPOSE_ROWS`] also declines.
@@ -490,8 +527,9 @@ pub fn transpose_layout(padded: &[u8]) -> Option<(u32, u32)> {
 ///
 /// Pads digit runs to `width` (same as [`Filter::Numbers`]), then requires a
 /// uniform line layout via [`transpose_layout`]. Returns the full variant
-/// (width, stride, head) or `None` to fall back to plain numbers padding.
-/// The numbers-density gate itself lives with the caller (it owns the sample
+/// (width, stride, head, padded) or `None` to fall back to plain numbers
+/// padding. The padded buffer rides along so `apply` never pads twice; the
+/// numbers-density gate itself lives with the caller (it owns the sample
 /// policy); this function assumes density already fired.
 pub fn transpose_filter(data: &[u8], width: u32) -> Option<Filter> {
     if data.is_empty() {
@@ -499,7 +537,7 @@ pub fn transpose_filter(data: &[u8], width: u32) -> Option<Filter> {
     }
     let padded = apply_numbers(data, width as usize);
     let (stride, head) = transpose_layout(&padded)?;
-    Some(Filter::Transpose { width, stride, head })
+    Some(Filter::Transpose { width, stride, head, padded: std::sync::Arc::new(padded) })
 }
 
 /// Inverse of [`apply_delta`].
@@ -574,6 +612,18 @@ pub fn best_delta_distance(data: &[u8], candidates: &[usize]) -> usize {
 mod tests {
     use super::*;
 
+    /// Transpose filter without a padded cache (unit tests exercise apply's
+    /// recompute path; the gate-built cache path is covered by pipeline
+    /// round-trip tests on real data).
+    fn tw(width: u32, stride: u32, head: u32) -> Filter {
+        Filter::Transpose {
+            width,
+            stride,
+            head,
+            padded: std::sync::Arc::new(Vec::new()),
+        }
+    }
+
     #[test]
     fn delta_round_trips_for_all_distances() {
         let data: Vec<u8> = (0..1000u32).map(|i| ((i * 7) % 256) as u8).collect();
@@ -619,7 +669,7 @@ mod tests {
     fn filter_header_round_trips() {
         for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8)] {
             let mut buf = Vec::new();
-            write_filter_header(f, &mut buf);
+            write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
             assert_eq!(back, f);
             assert!(rest.is_empty());
@@ -720,7 +770,7 @@ mod tests {
             data.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
         }
         for (w, s, h) in [(5u32, 32u32, 0u32), (8, 40, 0), (5, 32, 7)] {
-            let f = Filter::Transpose { width: w, stride: s, head: h };
+            let f = tw(w, s, h);
             let t = f.apply(&data);
             assert_eq!(f.undo(&t).unwrap(), data, "w={w} s={s} h={h}");
         }
@@ -744,16 +794,16 @@ mod tests {
         ];
         for data in &cases {
             for (w, s, h) in [(4u32, 16u32, 0u32), (8, 24, 3)] {
-                let f = Filter::Transpose { width: w, stride: s, head: h };
+                let f = tw(w, s, h);
                 assert_eq!(f.undo(&f.apply(data)).unwrap(), *data, "w={w} s={s} h={h}");
             }
         }
         // Degenerate params are identity on apply, errors on undo.
-        assert_eq!(Filter::Transpose { width: 0, stride: 16, head: 0 }.apply(b"abc"), b"abc");
-        assert_eq!(Filter::Transpose { width: 4, stride: 1, head: 0 }.apply(b"abc"), b"abc");
-        assert!(Filter::Transpose { width: 0, stride: 16, head: 0 }.undo(b"abc").is_err());
-        assert!(Filter::Transpose { width: 4, stride: 1, head: 0 }.undo(b"abc").is_err());
-        assert!(Filter::Transpose { width: 4, stride: 16, head: 16 }.undo(b"abc").is_err());
+        assert_eq!(tw(0, 16, 0).apply(b"abc"), b"abc");
+        assert_eq!(tw(4, 1, 0).apply(b"abc"), b"abc");
+        assert!(tw(0, 16, 0).undo(b"abc").is_err());
+        assert!(tw(4, 1, 0).undo(b"abc").is_err());
+        assert!(tw(4, 16, 16).undo(b"abc").is_err());
     }
 
     #[test]
@@ -761,7 +811,7 @@ mod tests {
         // Layout shape: head passthrough, then stride columns, then tail.
         // No digits here, so padding is a no-op and lengths are preserved.
         let data = b"HEAD\nabcdefghijABCDEFGHIJklmnopqrstuvwxyz0123456789\ntail!";
-        let f = Filter::Transpose { width: 4, stride: 8, head: 5 };
+        let f = tw(4, 8, 5);
         let t = f.apply(data);
         assert_eq!(&t[..5], b"HEAD\n", "head must pass through verbatim");
         assert_eq!(t.len(), data.len(), "no digits: transpose preserves length");
@@ -779,16 +829,16 @@ mod tests {
 
     #[test]
     fn transpose_undo_rejects_corrupt_input() {
-        let f = Filter::Transpose { width: 4, stride: 8, head: 0 };
+        let f = tw(4, 8, 0);
         // Truncated column data still parses structurally (transpose is a
         // permutation) — corruption surfaces in the numbers layer or length
         // checks; direct structural violations must error here.
-        assert!(Filter::Transpose { width: 4, stride: 8, head: 99 }.undo(b"abc").is_err());
+        assert!(tw(4, 8, 99).undo(b"abc").is_err());
         // Marker garbage inside the rebuilt stream fails in numbers undo:
         // craft filtered bytes whose columns decode to a bad marker field.
         // [FF][8 spaces] is never emitted (zero-length run) — route bytes so
         // a rebuilt row starts with it: single row "FF........" needs stride 9.
-        let g = Filter::Transpose { width: 8, stride: 9, head: 0 };
+        let g = tw(8, 9, 0);
         let mut bad = vec![0xFF];
         bad.extend_from_slice(b"        "); // 8 spaces, no digits
         assert!(g.undo(&bad).is_err());
@@ -796,9 +846,9 @@ mod tests {
 
     #[test]
     fn transpose_header_round_trips() {
-        let f = Filter::Transpose { width: 5, stride: 57, head: 3 };
+        let f = tw(5, 57, 3);
         let mut buf = Vec::new();
-        write_filter_header(f, &mut buf);
+        write_filter_header(&f, &mut buf);
         let (back, rest) = read_filter_header(&buf).unwrap();
         assert_eq!(back, f);
         assert!(rest.is_empty());

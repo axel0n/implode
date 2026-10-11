@@ -356,7 +356,8 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     undo, transpose-first gate with numbers fallback. Status: `DONE`
     (2026-10-11: rep 29,859→10,146 balanced (−66%, beats xz −6 21,988);
     text/incomp byte-identical; required an S1 rep-composition repair below;
-    148+6 green).
+    148+6 green. Follow-up: padded-cache carried in the variant (Arc) so the
+    encoder never pads twice — −20–25% rep engine time, byte-identical.)
 85. **Windowed-rep repair (S1 correctness)** — window-local rep tokens are
     only valid against global decoder state by slot-0 convergence luck;
     transposed periodic content breaks it (silent corruption ≥512 KB,

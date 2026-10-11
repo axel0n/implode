@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: transpose padded-cache (idea 84 follow-up) — KEPT (−25% rep time)
+
+**Built**: `Filter::Transpose` carries the gate-materialized padded buffer
+(`Arc<Vec<u8>>`; header still width/stride/head only, decoder rebuilds from
+columns) so `apply` reuses it instead of padding twice. Design B semantics:
+the WHOLE input is padded (head region too), head splits padded coordinates
+on both sides, undo rejoins before unpadding — marker fields can never
+straddle the split. `Copy` removed from `Filter`/`ParseParams`; moves are
+pointer-sized via the `Arc`.
+
+**Measured** (worktree A/B vs HEAD, interleaved engine ms, timestamp-verified
+fresh binaries): fast rep 38.7/49.1/42.5/41.9 → 34.3/32.4/30.9/30.5;
+balanced rep 44.0/42.3/41.9 → 32.0/30.9/32.4 — consistent **−20–25%** on
+transpose paths. Bytes byte-identical everywhere (cache is provably the same
+content: padding is pure). 148+6 green both profiles. C6-rep moves right
+(2.50×→~2.1× est.), still red; C7 unaffected (text never transposes).
+
+---
+
 ## 2026-10-11: idea 87 extra-bits probe — GO (v7 ladder extension queued)
 
 **Probe**: temporary env-gated per-category histograms in `collect_*`

@@ -345,7 +345,7 @@ pub fn off_ctx(off: u32) -> usize {
 // =======================================================================================
 
 /// Everything the parse and encode stages need to know about how hard to work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseParams {
     /// Match finder configuration.
     pub mz: MatchConfig,
@@ -981,7 +981,7 @@ impl GenericTextBinaryPipeline {
 
         let t_enc = std::time::Instant::now();
         let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats)?;
-        let payload = assemble(&streams, &models, params, seqs.len(), data.len(), dict.payload.len());
+        let payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
         let dt_enc = t_enc.elapsed();
         if std::env::var("IMPLODE_PROFILE").is_ok() {
             eprintln!(
@@ -1263,7 +1263,9 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
             ..params.mz
         },
         ldm: LdmConfig::OFF,
-        filter: params.filter,
+        // Cloning the filter here is pointer-sized when it carries the
+        // transpose cache (Arc) and trivial otherwise.
+        filter: params.filter.clone(),
         lit_ctx_bits: params.lit_ctx_bits,
         two_pass: params.two_pass,
         level: params.level,
@@ -1438,7 +1440,7 @@ fn parse_greedy(
             // LDM stays off inside windows: its table is a forward sweep over
             // history the worker never built. Sub-threshold inputs (the only ones
             // that reach windows single-chunked) wouldn't enable it anyway.
-            let mut wp = *params;
+            let mut wp = params.clone();
             wp.ldm = LdmConfig::OFF;
             // Read-only history tail before the span: matches may reach across
             // the boundary, but emission stays inside [ws, we), so stitching is
@@ -2717,7 +2719,7 @@ fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
 fn assemble(
     payload: &[u8],
     models: &Models,
-    params: ParseParams,
+    params: &ParseParams,
     n_seq: usize,
     orig_len: usize,
     dict_len: usize,
@@ -2731,7 +2733,7 @@ fn assemble(
     put_varint(&mut out, params.lit_ctx_bits as u64);
     put_varint(&mut out, n_seq as u64);
     put_varint(&mut out, dict_len as u64);
-    write_filter_header(params.filter, &mut out);
+    write_filter_header(&params.filter, &mut out);
     models.write(&mut out);
     out.extend_from_slice(payload);
     out
@@ -3605,7 +3607,7 @@ mod tests {
         match p.prefilter(&lined) {
             // Uniform line structure upgrades to Transpose (pad-then-transpose
             // strictly extends numbers padding); the width clamp still holds.
-            Filter::Transpose { width, stride, head: _ } => {
+            Filter::Transpose { width, stride, head: _, .. } => {
                 assert!((2..=32).contains(&width), "width {width} outside clamp");
                 assert!(stride >= 2, "stride {stride} degenerate");
             }
@@ -3671,7 +3673,12 @@ mod tests {
         let dict = Dictionary::default();
         for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
             let p = GenericTextBinaryPipeline::new(0);
-            let f = Filter::Transpose { width: 8, stride: 64, head: 0 };
+            let f = Filter::Transpose {
+                width: 8,
+                stride: 64,
+                head: 0,
+                padded: std::sync::Arc::new(Vec::new()),
+            };
             let r = p
                 .compress_chunk_with(&lined, &dict, mode, lined.len(), f)
                 .unwrap();
@@ -3689,7 +3696,7 @@ mod tests {
             lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
         }
         match p.prefilter(&lined) {
-            Filter::Transpose { width, stride, head } => {
+            Filter::Transpose { width, stride, head, .. } => {
                 assert!((2..=32).contains(&width));
                 assert!(stride >= 2 && stride <= crate::filters::MAX_TRANSPOSE_STRIDE as u32);
                 assert!(head < stride);

@@ -46,8 +46,8 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: #87 GO with numbers + stale-binary lesson` (this commit).
-  C-rep70 50–99% below raw → v7 ladder queued; always rebuild after restarts.
+- **HEAD**: `perf(filter): transpose padded-cache (idea 84)` (this commit).
+  No double-pad: −20–25% rep engine time, bytes identical; 148+6 green.
 - **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
   C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
