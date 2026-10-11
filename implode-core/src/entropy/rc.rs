@@ -1,0 +1,251 @@
+//! Adaptive binary range coder (LZMA-style) + a bit-tree literal model.
+//!
+//! This is the coder that lets xz beat static models on text: literals are coded
+//! **bit-by-bit** under context-indexed **adaptive** probabilities, so the model sharpens
+//! as the chunk is coded and no per-chunk tables are transmitted at all. It is offered as
+//! an alternative to the static rANS/Huffman literal coder, chosen per chunk by size.
+//!
+//! Range coder constants match the LZMA reference (`kNumBitModelTotalBits = 11`,
+//! `kNumMoveBits = 5`, `kTopValue = 1 << 24`).
+
+/// Total for a binary probability model.
+pub const PROB_BITS: u32 = 11;
+/// `1 << PROB_BITS`.
+pub const PROB_TOTAL: u32 = 1 << PROB_BITS;
+/// Adaptation rate.
+pub const MOVE_BITS: u32 = 5;
+/// Range-coder top value.
+const TOP: u32 = 1 << 24;
+
+/// Binary range encoder.
+#[derive(Debug, Clone)]
+pub struct RangeEncoder {
+    low: u64,
+    range: u32,
+    cache: u8,
+    cache_size: u64,
+    out: Vec<u8>,
+}
+
+impl Default for RangeEncoder {
+    fn default() -> Self {
+        RangeEncoder { low: 0, range: 0xFFFF_FFFF, cache: 0, cache_size: 1, out: Vec::new() }
+    }
+}
+
+impl RangeEncoder {
+    /// A fresh encoder.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn shift_low(&mut self) {
+        if (self.low as u32) < 0xFF00_0000 || (self.low >> 32) != 0 {
+            let carry = (self.low >> 32) as u8;
+            let mut temp = self.cache;
+            loop {
+                self.out.push(temp.wrapping_add(carry));
+                temp = 0xFF;
+                self.cache_size -= 1;
+                if self.cache_size == 0 {
+                    break;
+                }
+            }
+            self.cache = ((self.low as u32) >> 24) as u8;
+        }
+        self.cache_size += 1;
+        self.low = ((self.low as u32) << 8) as u64;
+    }
+
+    /// Encode one bit under `prob`, updating `prob` adaptively.
+    #[inline]
+    pub fn encode_bit(&mut self, prob: &mut u16, bit: u32) {
+        let bound = (self.range >> PROB_BITS) * (*prob as u32);
+        if bit == 0 {
+            self.range = bound;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+        } else {
+            self.low += bound as u64;
+            self.range -= bound;
+            *prob -= *prob >> MOVE_BITS;
+        }
+        while self.range < TOP {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
+    /// Flush and return the payload.
+    pub fn finish(mut self) -> Vec<u8> {
+        for _ in 0..5 {
+            self.shift_low();
+        }
+        self.out
+    }
+}
+
+/// Binary range decoder (inverse of [`RangeEncoder`]).
+#[derive(Debug, Clone)]
+pub struct RangeDecoder<'a> {
+    range: u32,
+    code: u32,
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RangeDecoder<'a> {
+    /// Wrap a payload. The first byte is ignored (LZMA convention); the next four seed the
+    /// code. Missing bytes read as zero so corrupt input cannot panic.
+    pub fn new(data: &'a [u8]) -> RangeDecoder<'a> {
+        let mut pos = 1;
+        let mut code: u32 = 0;
+        for _ in 0..4 {
+            code = (code << 8) | data.get(pos).copied().unwrap_or(0) as u32;
+            pos += 1;
+        }
+        RangeDecoder { range: 0xFFFF_FFFF, code, data, pos }
+    }
+
+    #[inline]
+    fn next_byte(&mut self) -> u32 {
+        let b = self.data.get(self.pos).copied().unwrap_or(0) as u32;
+        self.pos += 1;
+        b
+    }
+
+    /// Decode one bit under `prob`, updating `prob` identically to the encoder.
+    #[inline]
+    pub fn decode_bit(&mut self, prob: &mut u16) -> u32 {
+        let bound = (self.range >> PROB_BITS) * (*prob as u32);
+        let bit;
+        if self.code < bound {
+            self.range = bound;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+            bit = 0;
+        } else {
+            self.code -= bound;
+            self.range -= bound;
+            *prob -= *prob >> MOVE_BITS;
+            bit = 1;
+        }
+        if self.range < TOP {
+            self.range <<= 8;
+            self.code = (self.code << 8) | self.next_byte();
+        }
+        bit
+    }
+}
+
+/// Adaptive bit-tree model over `n_ctx` literal contexts: `256` probability nodes per
+/// context (index `1..=255` used, MSB-first).
+#[derive(Debug, Clone)]
+pub struct LitModel {
+    probs: Vec<u16>,
+    n_ctx: usize,
+}
+
+impl LitModel {
+    /// A fresh model, every node at p=0.5.
+    pub fn new(n_ctx: usize) -> LitModel {
+        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 256], n_ctx }
+    }
+
+    /// Context count.
+    pub fn n_ctx(&self) -> usize {
+        self.n_ctx
+    }
+
+    /// Code the 8 bits of `byte` (MSB first) under context `ctx`.
+    #[inline]
+    pub fn encode(&mut self, rc: &mut RangeEncoder, ctx: usize, byte: u8) {
+        let base = ctx * 256;
+        let mut node = 1usize;
+        for i in (0..8).rev() {
+            let bit = ((byte >> i) & 1) as u32;
+            rc.encode_bit(&mut self.probs[base + node], bit);
+            node = (node << 1) | bit as usize;
+        }
+    }
+
+    /// Decode one byte under context `ctx`.
+    #[inline]
+    pub fn decode(&mut self, rc: &mut RangeDecoder, ctx: usize) -> u8 {
+        let base = ctx * 256;
+        let mut node = 1usize;
+        for _ in 0..8 {
+            let bit = rc.decode_bit(&mut self.probs[base + node]);
+            node = (node << 1) | bit as usize;
+        }
+        (node & 0xFF) as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_coder_round_trips_random_bits() {
+        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut bits = Vec::new();
+        let mut x: u32 = 0x1234_5678;
+        for _ in 0..20_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            bits.push((x >> 31) & 1);
+        }
+        let mut enc = RangeEncoder::new();
+        for (i, &b) in bits.iter().enumerate() {
+            enc.encode_bit(&mut probs[(i * 7) % 8], b);
+        }
+        let payload = enc.finish();
+        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut dec = RangeDecoder::new(&payload);
+        for (i, &b) in bits.iter().enumerate() {
+            assert_eq!(dec.decode_bit(&mut probs[(i * 7) % 8]), b);
+        }
+    }
+
+    #[test]
+    fn adaptive_literal_model_round_trips_text_like_data() {
+        let n_ctx = 16usize;
+        // Skewed byte distribution with context structure.
+        let mut data = Vec::new();
+        let mut x: u32 = 99;
+        let mut prev = 0usize;
+        for _ in 0..30_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let ctx = (prev >> 4) & 0xF;
+            let b = if (x >> 28) < 10 {
+                b'a' + ((x >> 8) % 26) as u8
+            } else if (x >> 28) < 14 {
+                b' '
+            } else {
+                (ctx as u8) + b'0'
+            };
+            data.push(b);
+            prev = b as usize;
+        }
+
+        let mut enc = RangeEncoder::new();
+        let mut em = LitModel::new(n_ctx);
+        let mut prev = 0usize;
+        for &b in &data {
+            let ctx = (prev >> 4) & 0xF;
+            em.encode(&mut enc, ctx, b);
+            prev = b as usize;
+        }
+        let payload = enc.finish();
+
+        let mut dm = LitModel::new(n_ctx);
+        let mut dec = RangeDecoder::new(&payload);
+        let mut prev = 0usize;
+        for &b in &data {
+            let ctx = (prev >> 4) & 0xF;
+            assert_eq!(dm.decode(&mut dec, ctx), b, "literal mismatch");
+            prev = b as usize;
+        }
+
+        // Sanity: 30k symbols from a small alphabet should code to well under 3 bytes/sym.
+        assert!(payload.len() < data.len(), "adaptive coder did not compress: {} vs {}", payload.len(), data.len());
+    }
+}

@@ -46,18 +46,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(generic): order-1 flag context, chunk v9 (modelling)`.
-  Text best 0.1056→**0.1037**; rep fast −20%, neutron −11%; deterministic; 161+9 green.
-- **Criteria**: C1 ✅ (161 lib + 9 golden both profiles); C2 ✅ (no regression; text/rep better);
-  **C3 ⚠️** text neutron **0.1037** vs 0.0982 (gap 5.6%); **C4 ✅** rep 0.0007→0.0005;
-  **C5 ⚠️** rep ok, text 0.1137/0.1037 vs 0.0949; **C6/C7** ok; **C8 ❌** ~250 MB/s;
+- **HEAD**: `feat(entropy): adaptive binary literal coder, chunk v10 (LZMA-style)`.
+  Text best 0.1037→**0.1022**; rep also down; deterministic; 163+10 green.
+- **Criteria**: C1 ✅ (163 lib + 10 golden both profiles); C2 ✅ (no regression);
+  **C3 ⚠️** text neutron **0.1022** vs 0.0982 (gap ~4.1%); **C4 ✅** rep 0.0005;
+  **C5 ⚠️** rep ok, text 0.1118/0.1022 vs 0.0949; **C6/C7** ok; **C8 ❌** ~250 MB/s;
   **C10 ✅** (auto-dict default).
-- **Modelling levers left** (measured buckets, neutron text payload): flag 10.5% (now
-  order-1), lit 28%, len 12.8%, off 18.6%, bits 26% (raw, mostly irreducible:
-  offset low nibbles uniform). Literal contexts are at their optimum (order-1 better than
-  order-2/3). Next: offset code contexts / model-table compression / literal model.
-- **Next 3 actions**: 1) offset-code context (18.6%); 2) model-table compression to afford
-  richer contexts (#10/#56); 3) ILP decode rewrite for C8 (MASTER_PLAN TODO).
+- **Text pipeline now**: auto-dict + Huffman/adaptive literals (trial) + order-1 flags.
+  Lit contexts optimal at order-1 even with adaptive (6-bit worse). Remaining gap is
+  literals; next ideas: richer *adaptive* context (exact prev byte, match-byte context),
+  mixed-order adaptive model, or apply the same adaptive coder to other streams.
+- **Next 3 actions**: 1) try exact-byte / match-aware adaptive literal context; 2) adaptive
+  offsets/lengths; 3) ILP decode rewrite for C8 (MASTER_PLAN TODO).
 - **In-flight**: none (tree clean).
 - **Blockers**: parallel sessions may commit — `git pull --rebase`; never force-push.
 <!-- HANDOFF:END -->

@@ -7,6 +7,7 @@
 pub mod huffman;
 pub mod rans;
 pub mod rans64;
+pub mod rc;
 
 pub use huffman::{build_huffman_codes, HuffmanCode, HuffmanCodec, HuffmanDual, MAX_CODE_LEN};
 pub use rans::{

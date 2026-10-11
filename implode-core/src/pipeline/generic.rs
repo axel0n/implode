@@ -111,25 +111,27 @@ const LEN_DIRECT_MAX: u32 = 66;
 /// Number of v3 direct length codes (`3..=LEN_DIRECT_MAX`).
 const LEN_DIRECT: usize = 64;
 
-/// Chunk payload version this encoder writes: 7, for direct long lengths
-/// (227..273 as codes 70..116) on top of v6 transpose, v5 numbers, v4 class
-/// contexts, v3 length codes, v2 streams. Version 8 swaps the literal stream for
-/// per-context Huffman tables when smaller. Version 9 adds a stream-coding modes
-/// byte; the flag stream may be coded under an order-1 (previous-flag) context.
-/// Versions 1-8 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 9;
+/// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
+/// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
+/// 1-9 still decode via the version gates in `decode_chunk`.
+const CHUNK_VERSION: u8 = 10;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
-/// Version written when a modes byte is present (v9).
+/// Version written when a modes byte is present and literals are not adaptive (v9).
 const CHUNK_VERSION_MODES: u8 = 9;
+/// Version written when literals use the adaptive range coder (v10).
+const CHUNK_VERSION_ADAPT: u8 = 10;
 const CHUNK_VERSION_RANS_LIT: u8 = 7;
 
-/// Stream-coding mode bits in the v9 modes byte.
+/// Stream-coding mode bits in the v9/v10 modes byte.
 const MODE_LIT_HUFF: u8 = 1 << 0;
 /// The flag stream is coded under an order-1 (previous-flag) context. A pure coding win:
 /// the sequence list is unchanged, only the flag bits shrink (measured ~1.8% on text).
 const MODE_FLAG_ORDER1: u8 = 1 << 1;
+/// Literals are coded with the adaptive binary range coder (LZMA-style). No literal
+/// tables are transmitted; the model is rebuilt identically by both sides.
+const MODE_LIT_ADAPT: u8 = 1 << 2;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -2648,6 +2650,7 @@ struct EncodedStreams {
     bytes: Vec<u8>,
     lit_huffman: bool,
     huff_tables: Vec<u8>,
+    lit_adaptive: bool,
     flag_order1: bool,
     flag_models: Vec<u8>,
 }
@@ -2737,6 +2740,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut out = Vec::with_capacity(seqs.len() * 2);
     let mut lit_huffman = false;
     let mut huff_tables: Vec<u8> = Vec::new();
+    let mut lit_adaptive = false;
     let mut flag_order1 = false;
     let mut flag_models: Vec<u8> = Vec::new();
 
@@ -2814,16 +2818,32 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             (lit_bytes, tables)
         };
 
+        // Alternative: adaptive binary range coder (chunk v10, LZMA-style). No tables are
+        // transmitted — the model is rebuilt identically by the decoder — so it competes
+        // on the stream bytes alone.
+        let adaptive_lit = {
+            let n_ctx = 1usize << bits;
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut model = crate::entropy::rc::LitModel::new(n_ctx);
+            for &v in &lits {
+                model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8);
+            }
+            rc.finish()
+        };
+
         let mut rans_tables = Vec::new();
         models.write_lit(&mut rans_tables);
-        // Both layouts write the same `varint(n_ctx)`; account for it on the Huffman side
-        // so the comparison is apples-to-apples (and Huffman can never be picked by a
-        // one-byte bookkeeping error).
+        // Both rANS and Huffman layouts write the same `varint(n_ctx)`; account for it so
+        // the comparison is apples-to-apples. The adaptive layout also writes `n_ctx`.
         let mut nctx_bytes = Vec::new();
         put_varint(&mut nctx_bytes, (1usize << bits) as u64);
-        let huff_total = huff.0.len() + huff.1.len() + nctx_bytes.len();
         let rans_total = rans_lit.len() + rans_tables.len();
-        if huff_total < rans_total {
+        let huff_total = huff.0.len() + huff.1.len() + nctx_bytes.len();
+        let adapt_total = adaptive_lit.len() + nctx_bytes.len();
+        if adapt_total < rans_total && adapt_total < huff_total {
+            lit_adaptive = true;
+            stats.stream_lit += put_stream(&mut out, &adaptive_lit) as u64;
+        } else if huff_total < rans_total {
             lit_huffman = true;
             huff_tables = huff.1;
             stats.stream_lit += put_stream(&mut out, &huff.0) as u64;
@@ -2867,6 +2887,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         bytes: out,
         lit_huffman,
         huff_tables,
+        lit_adaptive,
         flag_order1,
         flag_models,
     })
@@ -2929,7 +2950,9 @@ fn assemble(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    let version = if streams.flag_order1 {
+    let version = if streams.lit_adaptive {
+        CHUNK_VERSION_ADAPT
+    } else if streams.flag_order1 {
         CHUNK_VERSION_MODES
     } else if streams.lit_huffman {
         CHUNK_VERSION_HUFF
@@ -2939,7 +2962,8 @@ fn assemble(
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
-            | (if streams.flag_order1 { MODE_FLAG_ORDER1 } else { 0 });
+            | (if streams.flag_order1 { MODE_FLAG_ORDER1 } else { 0 })
+            | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 });
         out.push(modes);
     }
     put_varint(&mut out, orig_len as u64);
@@ -2950,9 +2974,11 @@ fn assemble(
     put_varint(&mut out, dict_len as u64);
     write_filter_header(&params.filter, &mut out);
     if version >= CHUNK_VERSION_MODES {
-        // v9: n_ctx, [literal section], [flag section], length tables, offset models.
+        // v9/v10: n_ctx, [literal section], [flag section], length tables, offset models.
         put_varint(&mut out, models.n_ctx as u64);
-        if streams.lit_huffman {
+        if streams.lit_adaptive {
+            // No literal tables: the adaptive model is rebuilt by the decoder.
+        } else if streams.lit_huffman {
             out.extend_from_slice(&streams.huff_tables);
         } else {
             for m in &models.lit {
@@ -3063,8 +3089,14 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let mut lit_codecs: Vec<HuffmanCodec> = Vec::new();
     // v8 replaces the literal-model section with Huffman code tables.
     let lit_huffman = modes & MODE_LIT_HUFF != 0;
+    let lit_adaptive = modes & MODE_LIT_ADAPT != 0;
     let flag_order1 = modes & MODE_FLAG_ORDER1 != 0;
-    if lit_huffman {
+    if lit_adaptive && version < CHUNK_VERSION_ADAPT {
+        return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
+    }
+    if lit_adaptive {
+        // No literal tables: the adaptive model is rebuilt from scratch.
+    } else if lit_huffman {
         let (codecs, rest) = deserialize_tables(p, n_ctx)?;
         lit_codecs = codecs;
         p = rest;
@@ -3187,13 +3219,13 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
-    let mut lit_dec = if !lit_huffman && n_lit > 0 {
+    let mut lit_dec = if !lit_huffman && !lit_adaptive && n_lit > 0 {
         Some(RansDecoder::new(lit_bytes)?)
     } else {
         // The encoder drops empty streams (a rANS payload needs its 4-byte state
         // word, so "no symbols" has no encoding); a non-empty payload here means
         // the container disagrees with its own flag stream.
-        if !lit_huffman && !lit_bytes.is_empty() {
+        if !lit_huffman && !lit_adaptive && !lit_bytes.is_empty() {
             return Err(Error::CorruptStream("unexpected literal stream bytes".into()));
         }
         None
@@ -3201,6 +3233,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // v8 literal stream: a Huffman bit stream decoded one symbol at a time, with the
     // codec chosen by the same `lit_ctx` the encoder used.
     let mut lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
+    // v10 literal stream: adaptive binary range coder, model rebuilt from scratch.
+    let mut lit_adapt_model =
+        if lit_adaptive { Some(crate::entropy::rc::LitModel::new(n_ctx)) } else { None };
+    let mut lit_adapt_rc =
+        if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
     let mut len_dec = if n_len > 0 {
         Some(RansDecoder::new(len_bytes)?)
     } else {
@@ -3256,7 +3293,17 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 } else {
                     lit_ctx_legacy(bits, prev_was_lit, b1, b2)
                 };
-                let b = if lit_huffman {
+                let b = if lit_adaptive {
+                    lit_adapt_model
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(
+                            lit_adapt_rc
+                                .as_mut()
+                                .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
+                            ctx,
+                        )
+                } else if lit_huffman {
                     let r = lit_bits
                         .as_mut()
                         .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?;

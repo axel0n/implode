@@ -8,6 +8,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: adaptive binary literal coder, chunk v10 (LZMA-style) — KEPT (text −1.7%)
+
+**Built**: `entropy::rc` — a binary range coder (LZMA constants: 11-bit models, move-bits 5,
+top 1<<24) plus a `LitModel` (8-bit bit-tree, adaptive, one 256-node tree per lit context).
+The literal stream is now trial-coded three ways — static rANS, per-context Huffman, and
+**adaptive range coding with no transmitted tables** — and the smallest wins. Chunk v10
+(modes byte bit2). 2 range-coder unit tests + v10 golden (`fixture_text256k.bin`).
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 233,163→**228,918**, balanced 204,664→**201,280 (0.1137→0.1118)**,
+  neutron 186,779→**183,978 (0.1037→0.1022)**.
+- repetitive: fast 2,161→2,077, balanced 2,073→2,006, neutron 1,492→1,400.
+- incompressible: unchanged. Deterministic; 163 lib + 10 golden green both profiles.
+- 256 KiB text fixture: v9 49,112 → v10 **46,860 (−4.6%)**.
+
+**Note**: with adaptive coding there is no table cost, so richer literal contexts are
+"free" — but 6-bit contexts measured *worse* (slower adaptation per sparse context), so
+order-1 (4 bits) remains the pick. **Session text: 0.1126 → 0.1022 (−9.2% relative)**;
+C3 gap now ~4.1%.
+
+---
+
 ## 2026-10-11: dictionary + table + bucket saturation (text modelling) — analysis
 
 **Dictionaries (option 1)**: retrained on `_dictsrc/text` at 128 KiB (matches id 4:
