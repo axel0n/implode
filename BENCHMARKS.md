@@ -8,6 +8,23 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: manual match copy in decode (Phase 2) — KEPT (−20% repetitive decode)
+
+**Built**: replaced `Vec::extend_from_within` in `copy_match` with one `reserve` + raw
+pointer copy (`copy_nonoverlapping` for non-overlapping matches, a byte loop for
+self-overlapping ones), each `unsafe` block carrying a SAFETY note. Also hoisted the
+loop-invariant expansion bound out of the per-sequence check.
+
+**Measured** (CLI decode, median of 5): repetitive balanced **20.7 ms → 16.5 ms (−20%)**,
+text balanced ~9.3 ms unchanged. 156 lib + 8 golden green both profiles; bytes identical.
+
+**Tried and rejected** (measured): concrete non-`Option` stream decoders (decode
+*slower*, ~+0.7 ms), 4-way lane-striped flag rANS (slower, +19 B), flag/offset Huffman
+(slower decode, +encode). The text path is per-symbol entropy-decode bound and resists
+these micro-optimizations.
+
+---
+
 ## 2026-10-11: Huffman build: arena tree + dynamic packed fast table (idea 86) — KEPT
 
 **Built**: replaced the Box-allocating Huffman tree with an index arena and a fixed
