@@ -8,6 +8,34 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: decode-throughput harness + entropy micro-benchmark (Phase 2 diagnosis)
+
+**Built** (tooling, no wire change): `examples/decode_bench.rs` (warm, in-process decode of
+one chunk payload, median over N iters — removes CLI/container/IO noise), `examples/
+entropy_bench.rs` (rANS vs Huffman single-symbol decode), and a buffered 64-bit
+`BitReader` (was re-assembling bytes from scratch on every `get`).
+
+**Measured**:
+- text warm decode **6.8 ms = 252 MB/s** (the CLI's 8.9 ms includes ~2 ms container +
+  checksum + allocation). repetitive *no-dict* decode **3.4 ms = 794 MB/s**.
+- allocation is 0.01 ms — not a factor.
+- **Huffman decode is 1.85× faster than rANS per symbol** (2.18 vs 4.04 ns, +2% bytes).
+- decode split: pass 1 (flags, 171k) ≈ 1.8 ms, pass 2 (expand) ≈ 4.5 ms. ~388k entropy
+  symbols total at ~17 ns each including loop overhead — i.e. the coder is ~25% of the
+  cost; the rest is branches, bounds checks, `Result`, `Vec` push and per-symbol context.
+
+**Tried and reverted** (all measured *slower*, harness): tracked previous bytes to skip
+per-literal tail reads (+0.3 ms), fused flag-decode single pass (+5 ms), concrete
+non-`Option` decoders (+0.7 ms), lane-striped flags (+1 ms). The existing two-pass loop
+is already well-tuned by LLVM; hand-restructuring loses.
+
+**Conclusion**: reaching 800 MB/s–1 GB/s needs an architectural rewrite — multi-symbol
+Huffman tables for the sequence streams, wildcopy, and combined/interleaved sequence
+coding — not further micro-optimization. The harness is committed so that work can be
+measured honestly.
+
+---
+
 ## 2026-10-11: manual match copy in decode (Phase 2) — KEPT (−20% repetitive decode)
 
 **Built**: replaced `Vec::extend_from_within` in `copy_match` with one `reserve` + raw

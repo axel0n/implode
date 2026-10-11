@@ -681,20 +681,49 @@ impl BitWriter {
 }
 
 /// LSB-first bit reader, the exact inverse of [`BitWriter`].
+///
+/// Reads are served from a 64-bit accumulator that is refilled a byte at a time, so a
+/// run of small `get`s (the length/offset extra bits: ~4 reads per match) costs a shift
+/// and a mask, not a fresh byte assembly each call.
 #[derive(Debug, Clone)]
 pub struct BitReader<'a> {
     data: &'a [u8],
-    byte: usize,
-    bit: u32,
+    /// Next byte index to pull into `buf`.
+    pos: usize,
+    /// Buffered bits, filled LSB-first (matching [`BitWriter`]).
+    buf: u64,
+    /// Number of valid bits in `buf`.
+    nbits: u32,
+    /// Total payload bits, and how many have been consumed (for truncation checks).
+    total_bits: usize,
+    read_bits: usize,
 }
 
 impl<'a> BitReader<'a> {
     /// A reader over `data`.
     pub fn new(data: &'a [u8]) -> BitReader<'a> {
-        BitReader { data, byte: 0, bit: 0 }
+        BitReader {
+            data,
+            pos: 0,
+            buf: 0,
+            nbits: 0,
+            total_bits: data.len() * 8,
+            read_bits: 0,
+        }
     }
 
-    /// Read `n` bits (max 32 at a time).
+    /// Pull bytes into the buffer until at least `n` bits are available (or the payload
+    /// is exhausted).
+    #[inline(always)]
+    fn ensure(&mut self, n: u32) {
+        while self.nbits < n && self.pos < self.data.len() {
+            self.buf |= (self.data[self.pos] as u64) << self.nbits;
+            self.pos += 1;
+            self.nbits += 8;
+        }
+    }
+
+    /// Read `n` bits (max 32 at a time), erroring if the payload is truncated.
     #[inline]
     pub fn get(&mut self, n: u32) -> Result<u32> {
         if n == 0 {
@@ -703,33 +732,18 @@ impl<'a> BitReader<'a> {
         if n > 32 {
             return Err(Error::CorruptStream("bit read wider than 32 bits".into()));
         }
-        // Bounds check in *absolute* bit position. The obvious version —
-        // `self.bit + n > self.data.len() * 8` — is wrong and reads out of bounds: `self.bit`
-        // is the offset *within* `self.data[self.byte]`, so a reader that has already
-        // consumed 8 bits of a 2-byte stream passes a 9-bit request and then indexes
-        // `data[2]`. That is a panic on corrupt input, not an error.
-        let need = (self.bit + n) as usize;
-        if self.byte * 8 + need > self.data.len() * 8 {
+        if self.read_bits + n as usize > self.total_bits {
             return Err(Error::CorruptStream(format!(
-                "bit stream truncated: want {n} bits at byte {}, only {} left",
-                self.byte,
-                self.data.len().saturating_sub(self.byte).saturating_mul(8)
+                "bit stream truncated: want {n} bits, only {} left",
+                self.total_bits.saturating_sub(self.read_bits)
             )));
         }
-        // Assemble the needed bits from at most 5 bytes (`bit < 8` and `n <= 32`).
-        let mut v: u64 = 0;
-        let mut have = 0usize;
-        let mut b = self.byte;
-        while have < need {
-            v |= (self.data[b] as u64) << have;
-            have += 8;
-            b += 1;
-        }
-        let out = ((v >> self.bit) as u64 & ((1u64 << n) - 1)) as u32;
-        self.bit += n;
-        let consumed_bytes = (self.bit / 8) as usize;
-        self.byte += consumed_bytes;
-        self.bit -= consumed_bytes as u32 * 8;
+        self.ensure(n);
+        let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+        let out = (self.buf as u32) & mask;
+        self.buf >>= n;
+        self.nbits -= n;
+        self.read_bits += n as usize;
         Ok(out)
     }
 
@@ -739,35 +753,28 @@ impl<'a> BitReader<'a> {
     /// look at a full fast-table window even when fewer bits remain: the caller stops
     /// after a known symbol count, so the padding is never interpreted as data.
     #[inline]
-    pub fn peek(&self, n: u32) -> u32 {
+    pub fn peek(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
         debug_assert!(n <= 32);
-        let need_bytes = ((self.bit + n + 7) / 8) as usize;
-        let avail = self.data.len().saturating_sub(self.byte);
-        let take = need_bytes.min(avail);
-        let mut v: u64 = 0;
-        for i in 0..take {
-            v |= (self.data[self.byte + i] as u64) << (8 * i);
-        }
+        self.ensure(n);
         let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
-        ((v >> self.bit) as u32) & mask
+        (self.buf as u32) & mask
     }
 
-    /// Skip `n` bits without reading them. Inverse of consuming via [`BitReader::get`],
-    /// but silently tolerates running past the end (subsequent peeks return zero).
+    /// Skip `n` bits without reading them. Tolerates running past the end.
     #[inline]
     pub fn advance(&mut self, n: u32) {
-        self.bit += n;
-        let consumed_bytes = (self.bit / 8) as usize;
-        self.byte += consumed_bytes;
-        self.bit -= consumed_bytes as u32 * 8;
+        self.ensure(n);
+        self.buf >>= n;
+        self.nbits = self.nbits.saturating_sub(n);
+        self.read_bits += n as usize;
     }
 
     /// Bits still unread. Zero-width reads do not consume anything.
     pub fn remaining(&self) -> usize {
-        (self.data.len().saturating_sub(self.byte)) * 8 - self.bit as usize
+        self.total_bits.saturating_sub(self.read_bits)
     }
 }
 
