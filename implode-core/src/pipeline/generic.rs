@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 14;
+const CHUNK_VERSION: u8 = 15;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -143,8 +143,12 @@ const MODE_OFF_ADAPT: u8 = 1 << 4;
 const MODE_LIT_ACTX: u8 = 1 << 5;
 /// Adaptive literals use the mixed-order model (class + exact contexts blended, v14).
 const MODE_LIT_MIX: u8 = 1 << 6;
+/// Adaptive literals use the 3-model mix (class + exact + order-2, v15).
+const MODE_LIT_MIX3: u8 = 1 << 7;
 /// Version written when the mixed-order adaptive literal model is used (v14).
 const CHUNK_VERSION_MIX: u8 = 14;
+/// Version written when the 3-model mixed literal model is used (v15).
+const CHUNK_VERSION_MIX3: u8 = 15;
 /// Version written when adaptive length/offset streams are used (v12).
 const CHUNK_VERSION_ADAPT2: u8 = 12;
 /// Version written when adaptive literals use the richer exact-previous-byte context (v13).
@@ -2670,6 +2674,7 @@ struct EncodedStreams {
     lit_adaptive: bool,
     lit_actx_exact: bool,
     lit_mix: bool,
+    lit_mix3: bool,
     len_adapt: bool,
     off_adapt: bool,
     flag_order1: bool,
@@ -2691,6 +2696,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // Richer context for the adaptive literal coder only: exact previous byte + flag
     // (512 contexts). No table cost, so it can be finer than the class-based `lit_ctx`.
     let mut lit_actx: Vec<u16> = Vec::with_capacity(seqs.len());
+    // Order-2 context for the 3-model adaptive mixer: (b1, top nibble of b2).
+    let mut lit_c3: Vec<u16> = Vec::with_capacity(seqs.len());
     // Lengths split by kind (idea E8): explicit-distance matches here, repeat
     // lengths in `rep_lens` (second adaptive table, own stream — see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
@@ -2725,6 +2732,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 };
                 lit_pred.push(pred);
                 lit_actx.push(((b1 as u16) << 1) | (prev_was_lit as u16));
+                lit_c3.push(((b1 as u16) << 4) | ((b2 >> 4) as u16));
                 prev_was_lit = true;
                 has_match = false;
                 pos += 1;
@@ -2796,6 +2804,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lit_adaptive = false;
     let mut lit_actx_exact = false;
     let mut lit_mix = false;
+    let mut lit_mix3 = false;
     let mut len_adapt = false;
     let mut off_adapt = false;
     let mut flag_order1 = false;
@@ -2920,8 +2929,32 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         } else {
             (adaptive_lit, exact_ctx, false)
         };
+        // Fourth: 3-model mix (class + exact + order-2).
+        let adaptive_mix3 = {
+            let n_ctx = 1usize << bits;
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
+            for (i, &v) in lits.iter().enumerate() {
+                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                model.encode(
+                    &mut rc,
+                    ctx_of(v),
+                    lit_actx[i] as usize,
+                    lit_c3[i] as usize,
+                    (v & 0xFF) as u8,
+                    matched,
+                );
+            }
+            rc.finish()
+        };
+        let (adaptive_lit, exact_ctx, mix, mix3) = if adaptive_mix3.len() < adaptive_lit.len() {
+            (adaptive_mix3, false, false, true)
+        } else {
+            (adaptive_lit, exact_ctx, mix, false)
+        };
         lit_actx_exact = exact_ctx;
         lit_mix = mix;
+        lit_mix3 = mix3;
 
         let mut rans_tables = Vec::new();
         models.write_lit(&mut rans_tables);
@@ -3049,6 +3082,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         lit_adaptive,
         lit_actx_exact,
         lit_mix,
+        lit_mix3,
         len_adapt,
         off_adapt,
         flag_order1,
@@ -3113,7 +3147,9 @@ fn assemble(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    let version = if streams.lit_adaptive && streams.lit_mix {
+    let version = if streams.lit_adaptive && streams.lit_mix3 {
+        CHUNK_VERSION_MIX3
+    } else if streams.lit_adaptive && streams.lit_mix {
         CHUNK_VERSION_MIX
     } else if streams.lit_adaptive {
         CHUNK_VERSION_ACTX
@@ -3133,6 +3169,7 @@ fn assemble(
             | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 })
             | (if streams.lit_actx_exact { MODE_LIT_ACTX } else { 0 })
             | (if streams.lit_mix { MODE_LIT_MIX } else { 0 })
+            | (if streams.lit_mix3 { MODE_LIT_MIX3 } else { 0 })
             | (if streams.len_adapt { MODE_LEN_ADAPT } else { 0 })
             | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
         out.push(modes);
@@ -3272,11 +3309,15 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let flag_order1 = modes & MODE_FLAG_ORDER1 != 0;
     let lit_actx_exact = modes & MODE_LIT_ACTX != 0;
     let lit_mix = modes & MODE_LIT_MIX != 0;
+    let lit_mix3 = modes & MODE_LIT_MIX3 != 0;
     if lit_actx_exact && version < CHUNK_VERSION_ACTX {
         return Err(Error::CorruptStream("exact literal context needs chunk version 13".into()));
     }
     if lit_mix && version < CHUNK_VERSION_MIX {
         return Err(Error::CorruptStream("mixed literal model needs chunk version 14".into()));
+    }
+    if lit_mix3 && version < CHUNK_VERSION_MIX3 {
+        return Err(Error::CorruptStream("3-model literal model needs chunk version 15".into()));
     }
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
         return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
@@ -3450,6 +3491,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     } else {
         None
     };
+    let mut lit_mix3_model = if lit_adaptive && lit_mix3 {
+        Some(crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096))
+    } else {
+        None
+    };
     let mut lit_adapt_rc =
         if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
     let mut len_dec = if !len_adapt && n_len > 0 {
@@ -3525,7 +3571,27 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 } else {
                     lit_ctx_legacy(bits, prev_was_lit, b1, b2)
                 };
-                let b = if lit_mix {
+                let b = if lit_mix3 {
+                    let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
+                        Some(out[out.len() - last_match_off as usize])
+                    } else {
+                        None
+                    };
+                    let ctx2 = ((b1 as usize) << 1) | (prev_was_lit as usize);
+                    let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
+                    lit_mix3_model
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(
+                            lit_adapt_rc
+                                .as_mut()
+                                .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
+                            ctx,
+                            ctx2,
+                            ctx3,
+                            matched,
+                        )
+                } else if lit_mix {
                     let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
                         Some(out[out.len() - last_match_off as usize])
                     } else {

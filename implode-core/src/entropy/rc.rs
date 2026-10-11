@@ -405,6 +405,128 @@ impl BitTreeModel {
     }
 }
 
+/// Three-model mixed-order literal coder (class + exact + order-2 contexts), blended by a
+/// simple average per bit. Same bit-tree shape as [`MixedLitModel`].
+#[derive(Debug, Clone)]
+pub struct MixedLitModel3 {
+    m1: Vec<u16>,
+    m2: Vec<u16>,
+    m3: Vec<u16>,
+}
+
+impl MixedLitModel3 {
+    /// Context counts for the three models.
+    pub fn new(c1: usize, c2: usize, c3: usize) -> MixedLitModel3 {
+        MixedLitModel3 {
+            m1: vec![PROB_TOTAL as u16 / 2; c1 * 0x300],
+            m2: vec![PROB_TOTAL as u16 / 2; c2 * 0x300],
+            m3: vec![PROB_TOTAL as u16 / 2; c3 * 0x300],
+        }
+    }
+
+    #[inline]
+    fn bump(prob: &mut u16, bit: u32) {
+        if bit == 0 {
+            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+        } else {
+            *prob -= *prob >> MOVE_BITS;
+        }
+    }
+
+    /// Code `byte` under the three contexts.
+    pub fn encode(
+        &mut self,
+        rc: &mut RangeEncoder,
+        ctx1: usize,
+        ctx2: usize,
+        ctx3: usize,
+        byte: u8,
+        matched: Option<u8>,
+    ) {
+        let (o1, o2, o3) = (ctx1 * 0x300, ctx2 * 0x300, ctx3 * 0x300);
+        let mut symbol = 1usize;
+        let mut b = byte;
+        macro_rules! step {
+            ($idx:expr, $bit:expr) => {{
+                let idx = $idx;
+                let bit = $bit as u32;
+                let p = ((self.m1[o1 + idx] as u32
+                    + self.m2[o2 + idx] as u32
+                    + self.m3[o3 + idx] as u32)
+                    / 3) as u16;
+                rc.encode_bit_raw(p, bit);
+                Self::bump(&mut self.m1[o1 + idx], bit);
+                Self::bump(&mut self.m2[o2 + idx], bit);
+                Self::bump(&mut self.m3[o3 + idx], bit);
+            }};
+        }
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let bit = (b >> 7) & 1;
+                b <<= 1;
+                step!(((1 + match_bit as usize) << 8) + symbol, bit);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let bit = (b >> 7) & 1;
+            b <<= 1;
+            step!(symbol, bit);
+            symbol = (symbol << 1) | bit as usize;
+        }
+    }
+
+    /// Decode one byte under the three contexts.
+    pub fn decode(
+        &mut self,
+        rc: &mut RangeDecoder,
+        ctx1: usize,
+        ctx2: usize,
+        ctx3: usize,
+        matched: Option<u8>,
+    ) -> u8 {
+        let (o1, o2, o3) = (ctx1 * 0x300, ctx2 * 0x300, ctx3 * 0x300);
+        let mut symbol = 1usize;
+        macro_rules! step {
+            ($idx:expr) => {{
+                let idx = $idx;
+                let p = ((self.m1[o1 + idx] as u32
+                    + self.m2[o2 + idx] as u32
+                    + self.m3[o3 + idx] as u32)
+                    / 3) as u16;
+                let bit = rc.decode_bit_raw(p);
+                Self::bump(&mut self.m1[o1 + idx], bit);
+                Self::bump(&mut self.m2[o2 + idx], bit);
+                Self::bump(&mut self.m3[o3 + idx], bit);
+                bit
+            }};
+        }
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let bit = step!(((1 + match_bit as usize) << 8) + symbol);
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit as u32 != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let bit = step!(symbol);
+            symbol = (symbol << 1) | bit as usize;
+        }
+        (symbol & 0xFF) as u8
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,6 +663,42 @@ mod tests {
             let ctx2 = prev as usize;
             assert_eq!(dm.decode(&mut dec, ctx1, ctx2, None), b, "mixed literal mismatch");
             prev = b;
+        }
+    }
+
+    #[test]
+    fn mixed3_lit_round_trips() {
+        let (c1, c2, c3) = (16usize, 512usize, 4096usize);
+        let mut data = Vec::new();
+        let mut x: u32 = 21;
+        let mut p1 = 0u8;
+        let mut p2 = 0u8;
+        for _ in 0..60_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let b = if (x >> 27) < 6 { b'a' + ((x >> 8) % 26) as u8 } else { p1 };
+            data.push(b);
+            p2 = p1;
+            p1 = b;
+        }
+        let mut enc = RangeEncoder::new();
+        let mut em = MixedLitModel3::new(c1, c2, c3);
+        let (mut p1, mut p2) = (0u8, 0u8);
+        for &b in &data {
+            em.encode(&mut enc, (p1 as usize) % c1, p1 as usize, ((p1 as usize) << 4) | (p2 >> 4) as usize, b, None);
+            p2 = p1;
+            p1 = b;
+        }
+        let payload = enc.finish();
+        let mut dm = MixedLitModel3::new(c1, c2, c3);
+        let mut dec = RangeDecoder::new(&payload);
+        let (mut p1, mut p2) = (0u8, 0u8);
+        for &b in &data {
+            assert_eq!(
+                dm.decode(&mut dec, (p1 as usize) % c1, p1 as usize, ((p1 as usize) << 4) | (p2 >> 4) as usize, None),
+                b
+            );
+            p2 = p1;
+            p1 = b;
         }
     }
 }
