@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: text modelling floors (probes) — analysis
+
+Session-start learning, then probes that bound what is left:
+
+- **Literal contexts are optimal at order-1** (neutron `lit_ctx_bits=4`): order-2 (5) and
+  order-3 (6) both *larger* (lit stream 53,333 → 54,098, plus more tables). More context
+  splits the sample per Huffman table and loses.
+- **Offset-code context is spent**: entropy 6.6504 (flat) → 6.6407 (current previous-offset
+  bit-length) → 6.6090 (length-class) bits/sym. A richer context would save ~0.04 bits,
+  ~0.1% — not worth the tables.
+- **Flag order-1 helps**: 1.214 → 1.006 bits/sym (shipped, +1.8% text, +11–20% rep).
+
+Remaining neutron-text payload buckets: lit 28%, **bits 26% (raw)**, off 18.6%, len 12.8%,
+flag 10.5% (now order-1). The `bits` stream is mostly the 4 uniform offset-low nibbles
+(irreducible) plus near-uniform slot extra bits. So text ratio (~0.1037) is near this
+architecture's floor; further gains need a different model (mixed contexts with compressed
+tables, or structural transforms), not more tuning of the existing streams.
+
+**Session text progress**: neutron 0.1126 → **0.1037** (−7.9% relative) via Huffman
+literals + auto-dictionary + order-1 flags.
+
+---
+
 ## 2026-10-11: order-1 flag context, chunk v9 (modelling) — KEPT (text −1.8%, rep −11..−20%)
 
 **Built**: the flag stream (one symbol per sequence, order-0) is now trial-coded under an
