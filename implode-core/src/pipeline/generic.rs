@@ -3026,18 +3026,15 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     }
 
     // Pass 1: the flag stream tells us how many literals / lengths / distances to expect.
+    // Decode and tally in one traversal (the counts gate the per-stream decoders below).
     let mut flag_dec = RansDecoder::new(flag_bytes)?;
     let mut flag_syms: Vec<u8> = Vec::with_capacity(n_seq);
-    for _ in 0..n_seq {
-        flag_syms.push(flag_dec.decode(&flag_model)?);
-    }
-    flag_dec.expect_end()?;
-
     let mut n_lit = 0usize;
     let mut n_len_new = 0usize;
     let mut n_rep = 0usize;
     let mut n_off = 0usize;
-    for &f in &flag_syms {
+    for _ in 0..n_seq {
+        let f = flag_dec.decode(&flag_model)?;
         match f {
             flags::LIT => n_lit += 1,
             flags::MATCH_NEW | flags::MATCH_LDM => {
@@ -3046,7 +3043,9 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
             }
             _ => n_rep += 1,
         }
+        flag_syms.push(f);
     }
+    flag_dec.expect_end()?;
     // v1 funnels every length through one stream+model; v2 splits rep lengths out.
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };

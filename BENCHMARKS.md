@@ -8,6 +8,33 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: multi-symbol Huffman flag decode (Phase 2, step 1) — REVERTED (ratio)
+
+**Built**: `HuffmanDual` — a `u16`/`u32` table that decodes **up to two symbols per
+lookup** (built from a `HuffmanCodec`), plus offline `entropy_bench` numbers. Flag stream
+Huffman-coded behind a v9 modes byte with the dual decoder; literal stream unchanged.
+
+**Measured (micro)**: dual Huffman **2.10 ns/symbol**, single Huffman 2.53, rANS 5.07 —
+~2.4× faster than rANS.
+
+**Measured (full decode, best-of-3, same session)**: text best **7.2 ms → 6.6 ms (−8%)**.
+Real speed win.
+
+**Why reverted**: Huffman's integer-bit codes lose badly to rANS's fractional bits on a
+*skewed* flag distribution. Full-bench ratio: text balanced 218,964 → 224,925 (**+2.7%**),
+neutron 201,665 → 206,174 (+2.2%); repetitive balanced 2,073 → **3,124 (+51%)**, neutron
+1,678 → 2,579. That breaks C2/C3 outright, so the coder switch is not viable as-is.
+
+**Kept**: the multi-symbol decoder (tested, `dual_decoder_round_trips`) as future
+infrastructure, a `HuffmanDual` row in `entropy_bench`, and a neutral flag decode+count
+fusion (one traversal instead of two).
+
+**Conclusion**: decode speed must come from **match copy (wildcopy), unchecked inner
+loops, and fewer branches**, not from switching the sequence coder — rANS's ratio is
+load-bearing on skewed data.
+
+---
+
 ## 2026-10-11: decode-throughput harness + entropy micro-benchmark (Phase 2 diagnosis)
 
 **Built** (tooling, no wire change): `examples/decode_bench.rs` (warm, in-process decode of

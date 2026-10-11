@@ -7,7 +7,7 @@
 pub mod huffman;
 pub mod rans;
 
-pub use huffman::{build_huffman_codes, HuffmanCode, HuffmanCodec, MAX_CODE_LEN};
+pub use huffman::{build_huffman_codes, HuffmanCode, HuffmanCodec, HuffmanDual, MAX_CODE_LEN};
 pub use rans::{
     BitReader, BitWriter, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN, MAX_OFFSET,
     PROB_TOTAL, RENORM_SHIFT, SCALE_BITS, SLOT_MASK, STATE_BYTES, STATE_LO, UNIFORM_PRIOR,

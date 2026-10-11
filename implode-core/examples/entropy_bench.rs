@@ -4,7 +4,7 @@
 //! inner loop, so the comparison is apples-to-apples. Tells us whether switching a
 //! stream to Huffman can actually buy decode speed in this engine.
 
-use implode_core::entropy::huffman::{HuffmanBitReader, HuffmanCodec};
+use implode_core::entropy::huffman::{HuffmanBitReader, HuffmanCodec, HuffmanDual};
 use implode_core::entropy::rans::{Model, RansDecoder, RansEncoder};
 use std::time::Instant;
 
@@ -85,8 +85,30 @@ fn main() {
 
     let rns = rans * 1e9 / bytes as f64;
     let hns = huff * 1e9 / bytes as f64;
+
+    // Dual (2-symbol-per-lookup) Huffman decode loop.
+    let dual = HuffmanDual::new(&codec);
+    let t = Instant::now();
+    let mut sink = 0u64;
+    for _ in 0..iters {
+        let mut r = HuffmanBitReader::new(&hbuf);
+        let mut i = 0usize;
+        while i < bytes {
+            let (a, b) = dual.decode_pair(&mut r).unwrap();
+            sink += a as u64;
+            i += 1;
+            if let Some(b) = b {
+                sink += b as u64;
+                i += 1;
+            }
+        }
+    }
+    let dualt = t.elapsed().as_secs_f64() / iters as f64;
+    std::hint::black_box(sink);
+    let dns = dualt * 1e9 / bytes as f64;
     println!("symbols {bytes}");
     println!("rANS   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", rans * 1e3, rns, bytes as f64 / rans / 1e6);
     println!("Huffman: {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", huff * 1e3, hns, bytes as f64 / huff / 1e6);
+    println!("Dual   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", dualt * 1e3, dns, bytes as f64 / dualt / 1e6);
     println!("rANS payload {} B, Huffman payload {} B", rans_payload.len(), hbuf.len());
 }

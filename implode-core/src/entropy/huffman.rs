@@ -508,6 +508,106 @@ impl<'a> HuffmanBitReader<'a> {
     }
 }
 
+/// Bits resolved in one dual-table lookup.
+const DUAL_BITS: u32 = 10;
+
+/// Multi-symbol Huffman decoder: one `DUAL_BITS`-wide table lookup resolves **up to two
+/// symbols** when their combined code length fits, which roughly halves the per-symbol
+/// cost for small alphabets (flags, lengths) versus [`HuffmanCodec::decode_one`].
+///
+/// Entry layout (`u32`): `sym1 | len1<<8 | sym2<<16 | len2<<24`; `len2 == 0` means the
+/// entry yields one symbol only. Codes longer than [`DUAL_BITS`] miss the table and fall
+/// back to the single-symbol path.
+#[derive(Debug, Clone)]
+pub struct HuffmanDual {
+    table: Vec<u32>,
+    bits: u32,
+    max_len: u32,
+    enc: [(u32, u32); 256],
+}
+
+impl HuffmanDual {
+    /// Build the dual table from a single-symbol codec.
+    pub fn new(codec: &HuffmanCodec) -> Self {
+        let max_len = codec.max_len;
+        let bits = max_len.clamp(1, DUAL_BITS);
+        let size = 1usize << bits;
+        let mut table = vec![0u32; size];
+
+        // Pass 1: first symbol per index (fill every suffix of each short code).
+        for sym in 0..256 {
+            let (rev, len) = codec.enc[sym];
+            if len > 0 && len <= bits {
+                let entry = sym as u32 | (len << 8);
+                let fill = 1u32 << (bits - len);
+                for i in 0..fill {
+                    table[(rev | (i << len)) as usize] = entry;
+                }
+            }
+        }
+
+        // Pass 2: second symbol from the remaining bits, when a whole code fits.
+        for idx in 0..size {
+            let e = table[idx];
+            let len1 = (e >> 8) & 0xF;
+            if len1 == 0 {
+                continue;
+            }
+            let avail = bits - len1;
+            if avail == 0 {
+                continue;
+            }
+            let remaining = (idx as u32) >> len1;
+            for sym in 0..256 {
+                let (rev, len) = codec.enc[sym];
+                if len > 0 && len <= avail {
+                    let mask = (1u32 << len) - 1;
+                    if (remaining & mask) == rev {
+                        table[idx] = e | ((sym as u32) << 16) | (len << 24);
+                        break;
+                    }
+                }
+            }
+        }
+
+        HuffmanDual { table, bits, max_len, enc: codec.enc }
+    }
+
+    /// Decode one symbol, or two when the table resolves a pair. Returns `(first, second)`
+    /// where `second` is `None` when only one symbol was resolved.
+    #[inline]
+    pub fn decode_pair(&self, r: &mut HuffmanBitReader) -> Result<(u8, Option<u8>)> {
+        r.ensure(self.bits);
+        let e = self.table[r.peek(self.bits) as usize];
+        let len1 = (e >> 8) & 0xF;
+        if len1 == 0 {
+            // Code longer than the table width: single-symbol canonical fallback.
+            for len in (self.bits + 1)..=self.max_len {
+                r.ensure(len);
+                let v = r.peek(len);
+                for sym in 0..256usize {
+                    let (c, l) = self.enc[sym];
+                    if l == len && c == v {
+                        r.drop_bits(len);
+                        return Ok((sym as u8, None));
+                    }
+                }
+            }
+            return Err(Error::CorruptStream("huffman: no code matched".into()));
+        }
+        let len2 = (e >> 24) & 0xF;
+        if len2 != 0 {
+            let s1 = (e & 0xFF) as u8;
+            let s2 = ((e >> 16) & 0xFF) as u8;
+            r.drop_bits(len1 + len2);
+            Ok((s1, Some(s2)))
+        } else {
+            r.drop_bits(len1);
+            Ok(((e & 0xFF) as u8, None))
+        }
+    }
+}
+
 /// Exact Huffman stream length in bytes for the given codecs and per-context histograms:
 /// `ceil(Σ count·len / 8)`. Lets the encoder decide rANS-vs-Huffman by size *without*
 /// encoding the Huffman stream first (only the winner is encoded), which keeps encode
@@ -656,6 +756,39 @@ mod tests {
         freqs[1] = 10;
         let codec = HuffmanCodec::new(&freqs);
         assert!(codec.encode(&[2]).is_err());
+    }
+
+    #[test]
+    fn dual_decoder_round_trips() {
+        // Skewed 8-symbol alphabet like the flag stream.
+        let mut freqs = [0u32; 256];
+        for (i, w) in [60u32, 22, 8, 5, 3, 1, 1, 1].iter().enumerate() {
+            freqs[i] = *w;
+        }
+        let codec = HuffmanCodec::new(&freqs);
+        let dual = HuffmanDual::new(&codec);
+        // A long stream that exercises pairs and singletons.
+        let mut data = Vec::new();
+        let mut x: u32 = 12345;
+        for _ in 0..5000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            data.push((x % 8) as u8);
+        }
+        let mut w = BitWriter::new();
+        for &b in &data {
+            codec.encode_into(&mut w, b).unwrap();
+        }
+        let payload = w.finish();
+        let mut r = HuffmanBitReader::new(&payload);
+        let mut got = Vec::with_capacity(data.len());
+        while got.len() < data.len() {
+            let (a, b) = dual.decode_pair(&mut r).unwrap();
+            got.push(a);
+            if let Some(b) = b {
+                got.push(b);
+            }
+        }
+        assert_eq!(got, data, "dual decode mismatch");
     }
 
     #[test]
