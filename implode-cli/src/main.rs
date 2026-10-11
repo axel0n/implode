@@ -478,7 +478,7 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
         other => {
             let p = PathBuf::from(other);
             if !p.is_file() {
-                anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|code|<path.dict>");
+                anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|code|rust|<path.dict>");
             }
             let bytes = std::fs::read(&p).map_err(|e| io(p.display(), e))?;
             // Try VDXD format first, then fall back to raw payload

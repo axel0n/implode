@@ -8,6 +8,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: default-auto verdict — stays opt-in (no harness change)
+
+**Measured**: auto-trial costs ~+1 ms on balanced text (prefix trials are
+cheap next to the 1.8 MB main compress) — NOT the blocker feared. Auto picks
+id 4 on text (210,585), none on rep (structurally regression-free).
+
+**Verdict**: default stays `none`; pinned bench stays no-dict. Rationale: the
+bench harness pins `dict:none` explicitly (`CompressOptions::new` + opt-in
+`--dicts` rows), so a CLI-default flip would not move §2 numbers anyway — and
+redefining "best mode" to include auto-dict rows would be harness creep
+(anti-gaming: zstd rows are no-dict too). Dict work lives on the C10 track
+(green at 4.9%). Also fixed the `load_dict` error string missing `rust`.
+
+**C3/C5-text state of play**: no shippable lever remains in the tracker for
+pinned no-dict text numbers (parse exact-enough ×4 probes, prices exact,
+discovery sufficient, contexts table-blocked, E10 WONT, LDM/BCJ/stride content
+mismatch, block-split cold-loss dominated). Needs a breakthrough-scale
+representation idea or a v7 wire feature (e.g. Huffman literals for C8).
+
+---
+
 ## 2026-10-11: PGO release builds adopted (idea 65) — C7 GREEN
 
 **Built**: `scripts/pgo.ps1` (instrument → train every corpus × mode + decode

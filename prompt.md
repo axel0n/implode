@@ -46,15 +46,17 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(build): PGO release process (idea 65)` (this commit).
-  Script + 2.7MB profdata; C7 2.76→2.26 GREEN; bytes identical; 148+6 green.
+- **HEAD**: `fix(cli): default-auto verdict + rust in dict error` (this commit).
+  Auto stays opt-in (harness pins none; trial ~1ms anyway); C3/C5-text need
+  breakthrough-scale work, tracker levers exhausted.
 - **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
   C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
   C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
 - **Next 3 actions**: 1) #61 sharded finder (C6-rep last structural path);
-  2) default-auto product decision (dict quality justifies it; trial cost first);
-  3) C3/C5-text: lit/bits/off representation (27KB gap stands).
+  2) C8 decode profile (branch-light loops, table dispatch — no SIMD/Huffman
+  without v7);
+  3) Breakthrough-scale C3/C5-text idea (new transform/model family).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
