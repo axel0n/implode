@@ -46,20 +46,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(entropy): canonical Huffman literal coder (idea 86, chunk v8)` (this commit).
-  Huffman literals ship as chunk v8; ratio win, decode neutral; 156+8 green both profiles.
-- **Criteria**: C1 ✅ (156 lib + 8 golden both profiles); C2 ✅ (no regression; text & rep improved);
-  **C3 ❌** text balanced 0.1216 / neutron 0.1120 vs 0.0982; **C4 ✅** rep 0.0007 ≤ 0.0094;
-  **C5 ⚠️** rep ✅ 0.0007, text ❌ 0.1216; **C6 ⚠️** text ✅ ~1.5×, rep re-measure;
-  **C7 ✅** balanced text ~2.4× ≤ 2.5×; **C8 ❌** ~207 MB/s decode (Huffman literals neutral —
-  flag stream dominates); **C10 ✅**.
-- **Next 3 actions**: 1) Huffman the **flag** stream (one symbol per sequence, highest count) +
-  offset stream for C8; 2) C3/C5-text breakthrough (offset model/ladder + #39 COVER trainer);
-  3) C6-rep structural (transpose + bigger tables added parse cost).
+- **HEAD**: `feat(parallel): content-aware auto-dictionary by default (idea 41)`.
+  Text balanced 0.1216→**0.1156**, neutron 0.1120→**0.1056**; repetitive/incompressible
+  unchanged; deterministic; 161+8 green.
+- **Criteria**: C1 ✅ (161 lib + 8 golden both profiles); C2 ✅ (no regression; text better);
+  **C3 ⚠️** text neutron **0.1056** vs 0.0982 (gap 0.74%); **C4 ✅** rep 0.0007;
+  **C5 ⚠️** rep ✅, text 0.1156/0.1056 vs 0.0949; **C6/C7** text compress ~unchanged with
+  auto-dict (faster on CLI); **C8 ❌** ~250 MB/s decode; **C10 ✅** (now default).
+- **Next 3 actions**: 1) text modelling (offsets 41% / literals 33%) to close C3/C5 —
+  selection is largely spent; 2) extend the content-aware engine to transform + mode
+  selection; 3) ILP decode rewrite for C8 (see MASTER_PLAN TODO).
 - **In-flight**: none (tree clean).
-- **Blockers**: parallel sessions may commit — `git pull --rebase` before pushing; never force-push.
-  SIMD rANS via `std::simd` is forbidden by §3.4 (stable Rust only); a stable path would need
-  `std::arch` intrinsics, also outside the current unsafe policy.
+- **Blockers**: parallel sessions may commit — `git pull --rebase`; never force-push.
 <!-- HANDOFF:END -->
 
 ---

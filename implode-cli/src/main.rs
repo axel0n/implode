@@ -122,8 +122,8 @@ struct CompressArgs {
     /// Lossy quality, 1..=100. Implies --lossy.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: Option<u8>,
-    /// Dictionary: `text`, `prose`, `code`, `rust`, `auto` (trial-select), `none`, or a path to a .dict file.
-    #[arg(long, default_value = "none")]
+    /// Dictionary: `auto` (trial-select, default), `none`, `text`, `prose`, `code`, `rust`, or a path to a .dict file.
+    #[arg(long, default_value = "auto")]
     dict: String,
     /// Worker threads. 0 (the default) means "decide for me".
     #[arg(short = 'j', long, default_value_t = 0)]
@@ -236,6 +236,10 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     if a.dict.eq_ignore_ascii_case("auto") {
         opts.dict = parallel::select_dict(&data, &opts);
         println!("  dict         : auto -> id {}", opts.dict.id);
+    } else if a.dict.eq_ignore_ascii_case("none") {
+        // Explicit opt-out: empty dict and no auto-selection.
+        opts.auto_dict = false;
+        opts.dict = load_dict(&a.dict)?;
     } else {
         opts.dict = load_dict(&a.dict)?;
     }

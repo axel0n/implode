@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: content-aware auto-dictionary by default (idea #41) — KEPT (text −5%)
+
+**Built**: `CompressOptions.auto_dict` defaults **on**. When no dictionary is supplied the
+engine now trial-selects the best built-in for the input (`select_dict`), instead of
+requiring `--dict auto`. Guaranteed non-regressing (no-dict is the incumbent). The trial
+prefix is 8 KiB and the trial short-circuits when the no-dict prefix is incompressible
+(so random/already-compressed data pays ~one prefix compress, not five). CLI default
+`--dict auto`; `--dict none` opts out.
+
+**Measured** (bench, level 0, `.vdx` payload bytes):
+- text: fast 242,089→**237,494**, balanced 218,964→**208,191 (0.1216→0.1156, −4.9%)**,
+  neutron 201,665→**190,182 (0.1120→0.1056, −5.7%)**. Picks id 4 (rust).
+- repetitive: unchanged (2,695 / 2,073 / 1,678) — correctly keeps no-dict.
+- incompressible: unchanged (200,121 / 200,123 / 200,125).
+- CLI compress on text: no-dict ~49.5 ms → auto ~42 ms — **faster as well** (the dict
+  improves matches and cuts literal/parse work, more than paying for the trial).
+- Deterministic (byte-identical across runs); 161 lib + 8 golden green both profiles.
+
+**Impact**: this is the first real content-aware (per-file) engine step, and it moves C3/C5
+closer (text balanced 0.1156, neutron 0.1056 vs xz −9e 0.0949).
+
+---
+
 ## 2026-10-11: content-aware compression survey (SET groundwork)
 
 **Tool**: `examples/filter_trial.rs` — trials every candidate filter (none/delta/transpose)

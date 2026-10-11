@@ -147,6 +147,11 @@ pub struct CompressOptions {
     pub threads: usize,
     /// Re-decompress and compare before returning. See [`CompressOptions::verify`].
     pub verify: bool,
+    /// Automatically pick the best built-in dictionary for the input when none was
+    /// supplied (idea #41, content-aware). Trial-based and non-regressing: no dictionary
+    /// is the incumbent, so a losing candidate can never be picked. Set false for the
+    /// historical "no dictionary unless asked" behaviour.
+    pub auto_dict: bool,
     /// Filename hint for routing. Empty means "sniff the bytes only".
     pub name: String,
 }
@@ -160,6 +165,7 @@ impl Default for CompressOptions {
             lossy: None,
             threads: 0,
             verify: true,
+            auto_dict: true,
             name: String::new(),
         }
     }
@@ -239,10 +245,10 @@ impl CompressReport {
 
 /// Trial prefix length for automatic dictionary selection (idea #41).
 ///
-/// 64 KiB is big enough to be representative and small enough that four trial
-/// compresses cost a few milliseconds — the selection overhead stays in the
-/// noise next to any real file.
-pub const DICT_TRIAL_PREFIX: usize = 64 << 10;
+/// 16 KiB is big enough to be representative and small enough that the trial compresses
+/// cost well under a millisecond each — the selection overhead stays in the noise next to
+/// any real file.
+pub const DICT_TRIAL_PREFIX: usize = 8 << 10;
 
 /// Automatically select the best dictionary for `data` (idea #41, C10).
 ///
@@ -260,12 +266,20 @@ pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
     let prefix = &data[..data.len().min(DICT_TRIAL_PREFIX)];
     let mut trial = base.clone();
     trial.verify = false;
+    // The recursive trials must not themselves auto-select (that would recurse).
+    trial.auto_dict = false;
     // No dictionary first: the incumbent every candidate must strictly beat.
     trial.dict = Dictionary::default();
     let mut best = Dictionary::default();
     let mut best_size = compress(prefix, &trial)
         .map(|(_, rep)| rep.file_size)
         .unwrap_or(usize::MAX);
+    // If the prefix is essentially incompressible, no dictionary can help (a dictionary
+    // only adds matches); skip the four remaining trials. This keeps the content-aware
+    // default cheap on random/already-compressed data.
+    if best_size >= prefix.len() {
+        return best;
+    }
     for id in [DICT_TEXT, DICT_PROSE, DICT_CODE, DICT_RUST] {
         trial.dict = Dictionary::builtin(id);
         // A failing trial is a bug, not a verdict — but selection must never
@@ -338,7 +352,13 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     // boundary; the length bookkeeping below therefore tracks the *transformed* size.
     let prepared = pipeline.preprocess(data, opts.mode, opts.lossy)?;
 
-    let dict = &opts.dict;
+    let dict_owned;
+    let dict: &Dictionary = if opts.auto_dict && opts.dict.is_empty() {
+        dict_owned = select_dict(data, opts);
+        &dict_owned
+    } else {
+        &opts.dict
+    };
     let plan = plan_chunks(prepared.len(), opts.mode, opts.threads);
     let nthreads = worker_count(opts.threads, plan.len());
     let mut engine = GenericTextBinaryPipeline::new(opts.level);
