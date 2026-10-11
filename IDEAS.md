@@ -391,10 +391,9 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     width; else WONT with the measured cap. Expect category A ≈ 4.0 bits (exclude).
     **If build:** v7 chunk, extra bits as rANS symbol streams (one per category or
     context), legacy raw path frozen for ≤v6 decode, golden pair, dual-decoder tests.
-    Status: `TODO` (probe MEASURED 2026-10-11: GO — C at 50%+ below raw, ~2.3%
-    net on text; rep C-rep70 99.8% below. Design revised: v7 ladder extends
-    direct codes to 227..273 (v3 precedent) instead of new streams — smaller
-    blast radius. Queued as next build).
+    Status: `DONE` (2026-10-11: shipped as v7 LADDER (not streams) — direct
+    227..273 (codes 70..116), v3 frozen; rep −74–76%, text ≈ −0.8% ≈ probe;
+    off-slot extras stay raw (diffuse). 149+7 green).
 ---
 
 ## I. Correctness, testing & UX (66–70)

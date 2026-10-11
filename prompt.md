@@ -46,16 +46,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `perf(filter): transpose padded-cache (idea 84)` (this commit).
-  No double-pad: −20–25% rep engine time, bytes identical; 148+6 green.
-- **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
-  C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
+- **HEAD**: `feat(ladder): v7 direct longs 227..273 (idea 87)` (this commit).
+  Rep −75%, text −0.8% as probed; v7 golden anchored; 149+7 green.
+- **Criteria**: C1 ✅ (149+7 both profiles); C2/C9 ✅; **C3 ❌** text 0.1126 vs 0.0982;
+  **C4 ✅** rep 0.0008 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0008, text ❌ 0.1126;
+  C6 ⚠️ text ✅ ~1.5×, rep ❌ (re-measure medians on the v7 binary); **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
   C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
-- **Next 3 actions**: 1) **BUILD v7 direct-227..273 ladder** (codes 70..116,
-  v3 frozen for ≤v6, golden pair) — ~1.6KB text, ~7.8KB rep headroom;
-  2) #86 Huffman-v7 design (dual decoder + tests) for C8;
-  3) Breakthrough-scale C3/C5-text idea (new transform/model family).
+- **Next 3 actions**: 1) #86 Huffman-v7 design (dual decoder + tests) for C8;
+  2) Breakthrough-scale C3/C5-text idea (26KB gap stands);
+  3) C6-rep structural (transpose + bigger tables added parse cost).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.

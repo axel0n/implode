@@ -4,7 +4,24 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 > Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v6).
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v7).
+
+---
+
+## 2026-10-11: v7 direct-long length ladder (idea 87) — KEPT
+
+**Built**: chunk v7 extends direct length codes to 227..273 (codes 70..116,
+exact cover, no overshoot); v3 ladder frozen for ≤v6 decode (v1-style
+dual-path); Hist/Models/pricers ride the resized alphabet automatically
+(sparse wire tables keep unused codes ~free); v7 golden pair
+(`fixture_rep.bin` + `v7balanced_rep.vdx`, 109 capped-273 matches proven in
+the payload before anchoring).
+
+**Measured**: rep fast 10,473→2,715 (−74%), balanced 10,146→2,386 (−76%),
+neutron 10,076→2,562 (−75%); text fast −1,720, balanced −1,785, neutron
+−1,502 (≈−0.8% each, matching the probe's ~1.6 KB); incomp identical.
+Neutron rep time 5–8 s → 8.8 s (bigger tables; no criterion, noted).
+149+7 green both profiles.
 
 ---
 

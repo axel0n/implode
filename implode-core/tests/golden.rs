@@ -13,6 +13,7 @@
 //! - v4: v3 streams + class-partitioned literal contexts.
 //! - v5: v4 streams + fixed-width-numbers prefilter (filter tag + strict undo).
 //! - v6: v5 streams + pad-then-transpose line filter (tag 3: width/stride/head).
+//! - v7: v6 streams + direct long lengths (codes 70..=116 for 227..=273).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -75,4 +76,16 @@ fn version_6_filtered_file_still_decodes() {
     let want = include_bytes!("data/fixture_num.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v6 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v6 round trip diverged");
+}
+
+/// v7balanced_rep.vdx exercises the extended direct-long length ladder: its
+/// repetitive input produces capped-maximum (273 B) matches that v6 codes
+/// through the code-70 slot + 6 raw extra bits, so decode must read v7 direct
+/// codes 70..=116. Generated with verify-on by the v7 encoder.
+#[test]
+fn version_7_file_still_decodes() {
+    let file = include_bytes!("data/v7balanced_rep.vdx");
+    let want = include_bytes!("data/fixture_rep.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v7 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v7 round trip diverged");
 }
