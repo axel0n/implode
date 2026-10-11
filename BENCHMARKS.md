@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: idea 87 extra-bits probe — GO (v7 ladder extension queued)
+
+**Probe**: temporary env-gated per-category histograms in `collect_*`
+(text/neutron, one chunk; probe removed after measurement):
+A off-low 165,600b→165,587b gap 13b (~0%, EXCLUDE as predicted);
+B off-slot 196,514b→172,619b gap 23,895b (12.2%, diffuse — top-8 codes hold
+31%, needs ~20 tables, marginal);
+C len-slot 26,479b→13,087b gap 13,392b (50.6%), of which rep×code-70 alone is
+11,851b (88%) and new×code-70 another 983b.
+Balanced text: B 26,763b (12.0%) + C 16,081b (62.4%, rep70 13,979b). Rep:
+C-rep70 62,266b gap (99.8%!) — capped-273 matches pile on one extra value.
+
+**Go/no-go** (idea's own rule — net ≥ 0.5% AND ≥10% below): PASS (~2.3% on
+text, C at 50%+ below). Design: v7 ladder extends direct codes to 227..273
+(codes 70..116), freezing the v3 ladder for ≤v6 decode (v3 precedent, not new
+streams — no new tables count, pricers automatic, decode threading
+unchanged). B-category (diffuse off-slot extras) stays raw, documented.
+
+---
+
 ## 2026-10-11: tracker hygiene — #2/#16/#61 WONT, #86 opened (no code change)
 
 **#2 SIMD rANS**: unbuildable under §3.4 (stable-only, no `std::simd`) — WONT

@@ -46,15 +46,16 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `IDEAS #87 extra-bits probe spec + Tier-B text priorities` (this commit).
+- **HEAD**: `docs: #87 GO with numbers + stale-binary lesson` (this commit).
+  C-rep70 50–99% below raw → v7 ladder queued; always rebuild after restarts.
 - **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
   **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
   C6 ⚠️ text ✅ ~1.5×, rep ❌ 2.50×; **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
   C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
-- **Next 3 actions**: 1) **run the #87 extra-bits probe** (encoder-only stats; decides
-  whether the raw `bits` stream — 24% of text output — is compressible, before any text
-  coding change); 2) #86 Huffman-v7 (C8 path; needs dual-decoder design); 3) text
-  representation change per Tier B (offset model/ladder + literal residuals).
+- **Next 3 actions**: 1) **BUILD v7 direct-227..273 ladder** (codes 70..116,
+  v3 frozen for ≤v6, golden pair) — ~1.6KB text, ~7.8KB rep headroom;
+  2) #86 Huffman-v7 design (dual decoder + tests) for C8;
+  3) Breakthrough-scale C3/C5-text idea (new transform/model family).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
