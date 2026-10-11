@@ -109,10 +109,10 @@ const LEN_DIRECT_MAX: u32 = 66;
 /// Number of v3 direct length codes (`3..=LEN_DIRECT_MAX`).
 const LEN_DIRECT: usize = 64;
 
-/// Chunk payload version this encoder writes: 5, for the fixed-width-numbers
-/// prefilter (idea 82) on top of v4 class contexts, v3 length codes, v2 streams.
-/// Versions 1-4 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 5;
+/// Chunk payload version this encoder writes: 6, for the pad-then-transpose
+/// line filter on top of v5 numbers, v4 class contexts, v3 length codes, v2
+/// streams. Versions 1-5 still decode via the version gates in `decode_chunk`.
+const CHUNK_VERSION: u8 = 6;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -1069,11 +1069,16 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
                 i += 1;
             }
         }
-        Filter::Numbers(max_run.clamp(2, MAX_WIDTH))
+        let width = max_run.clamp(2, MAX_WIDTH);
+        // Transpose-first: pad-then-transpose strictly extends numbers padding
+        // (same pad, plus the column layout), so uniform line structure
+        // upgrades and everything else keeps the proven Numbers behavior.
+        if let Some(f) = crate::filters::transpose_filter(data, width) {
+            return f;
+        }
+        Filter::Numbers(width)
     }
 }
-
-/// TEMPORARY INSTRUMENT removed before commit.
 
 /// Decide from a sample whether digit runs are worth padding, returning the
 /// sample's max run width if so. Free function (not a trait method) so unit
@@ -1424,7 +1429,9 @@ fn parse_greedy(
         spans.push((off, off + len));
         off += len;
     }
-    spans
+    // Cloned for the repair pass below (`into_par_iter` consumes `spans`).
+    let span_bounds = spans.clone();
+    let mut seqs: Vec<Seq> = spans
         .into_par_iter()
         .enumerate()
         .map(|(i, (ws, we))| {
@@ -1440,7 +1447,75 @@ fn parse_greedy(
             parse_greedy_range(buf, ws, we, hist, &wp, lazy, false, prices)
         })
         .collect::<Vec<_>>()
-        .concat()
+        .concat();
+    // Repair pass: window-local rep tokens are only valid against the global
+    // decoder state by luck of traffic (slot-0 convergence); transposed and
+    // other periodic content breaks the luck. Rewriting mismatches as
+    // explicit matches is always valid and deterministic. See repair fn.
+    repair_window_reps(&mut seqs, &span_bounds, start);
+    seqs
+}
+
+/// Repair window-local repeat tokens against the single global rep state the
+/// decoder holds (S1 composition fix).
+///
+/// Each window parses with a FRESH rep state, so a `Rep(k)` token names a
+/// distance from the window-local slots — but the decoder resolves it against
+/// the global slots carried across the whole chunk. On line-structured data
+/// this coincides (slot 0 converges on every explicit `New`; deeper slots
+/// converge once in-window `New` depth exceeds them), but content whose
+/// columns/periods emit deep-slot reps before convergence (e.g. transposed
+/// periodic data) silently corrupts: same length, different bytes.
+///
+/// The repair walks the stitched sequences once, simulating BOTH the
+/// per-window local states (fresh at each span start) and the global state.
+/// Every `Rep` token whose local distance differs from the global resolution
+/// becomes an explicit `New` with the intended distance — always valid,
+/// because the original token described real bytes. Literals, explicit
+/// matches and LDM pass through (LDM never touches rep state on either
+/// side). Deterministic: a pure function of `(seqs, spans)`, no timing input.
+/// Linear in the sequence count with array-only state.
+fn repair_window_reps(seqs: &mut [Seq], spans: &[(usize, usize)], start: usize) {
+    let mut global = Reps::new();
+    let mut local = Reps::new();
+    let mut span_idx = 0usize;
+    let mut pos = start;
+    for s in seqs.iter_mut() {
+        while span_idx + 1 < spans.len() && pos >= spans[span_idx].1 {
+            span_idx += 1;
+            local = Reps::new();
+        }
+        match *s {
+            Seq::Lit(_) => {}
+            Seq::New(len, off) => {
+                global.update(off);
+                local.update(off);
+                let _ = len;
+            }
+            Seq::Rep0(len) | Seq::Rep0Short(len) => {
+                // Slot 0 converges (every explicit New sets it in both
+                // states), so no check needed; both states treat slot 0 as
+                // a no-op move, which keeps them in step.
+                let _ = len;
+            }
+            Seq::Rep(k, len) => {
+                let want = local.v[k as usize];
+                if global.v[k as usize] != want {
+                    *s = Seq::New(len, want);
+                    global.update(want);
+                    local.update(want);
+                } else {
+                    global.move_to_front(k as usize);
+                    local.move_to_front(k as usize);
+                }
+            }
+            Seq::Ldm(_, _) => {}
+        }
+        pos += match *s {
+            Seq::Lit(_) => 1,
+            Seq::New(l, _) | Seq::Rep0(l) | Seq::Rep0Short(l) | Seq::Rep(_, l) | Seq::Ldm(l, _) => l as usize,
+        };
+    }
 }
 
 /// How many windows to split a greedy parse into.
@@ -2692,10 +2767,14 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // Filter header was introduced in chunk version 5, but v1-v4 encoders also
     // wrote a Filter::None header (single byte 0) for forward compatibility.
     // For versions < 5, we read the header but only accept Filter::None.
+    // The transpose tag needs v6+ (its table layout did not exist before).
     let (filter, rest) = read_filter_header(p)?;
     p = rest;
     if version < 5 && filter != Filter::None {
         return Err(Error::CorruptStream("filter not supported for this chunk version".into()));
+    }
+    if version < 6 && matches!(filter, Filter::Transpose { .. }) {
+        return Err(Error::CorruptStream("transpose filter needs chunk version 6".into()));
     }
 
     if !(3..=8).contains(&min_match) {
@@ -2967,11 +3046,16 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         // legitimately produce from orig_len input bytes. Length-preserving
         // filters (none, delta) keep the old exact bound; the numbers filter
         // adds at most W+1 output bytes per input byte (marker + full pad).
+        // Transpose permutes the padded stream, so the same W+1 bound covers
+        // it exactly.
         // (Saturating: a corrupt orig_len must error here, never wrap.)
         let max_out = match filter {
             Filter::None | Filter::Delta(_) => orig_len,
             Filter::Numbers(w) => orig_len
                 .saturating_mul(w as usize + 1)
+                .saturating_add(64),
+            Filter::Transpose { width, .. } => orig_len
+                .saturating_mul(width as usize + 1)
                 .saturating_add(64),
         };
         if out.len() - floor > max_out {
@@ -3519,9 +3603,28 @@ mod tests {
             lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
         }
         match p.prefilter(&lined) {
-            Filter::Numbers(w) => assert!((4..=32).contains(&w), "width {w} outside clamp"),
+            // Uniform line structure upgrades to Transpose (pad-then-transpose
+            // strictly extends numbers padding); the width clamp still holds.
+            Filter::Transpose { width, stride, head: _ } => {
+                assert!((2..=32).contains(&width), "width {width} outside clamp");
+                assert!(stride >= 2, "stride {stride} degenerate");
+            }
             Filter::None => panic!("numbers gate must fire on line-numbered text"),
             f => panic!("unexpected filter {f:?}"),
+        }
+        // Digit-dense but NON-uniform lines keep plain Numbers (transpose
+        // declines; the idea-82 behavior is preserved exactly). Multi-digit
+        // runs throughout so the density gate fires; alternating templates so
+        // the stride gate declines.
+        let mut ragged = Vec::new();
+        for i in 1..2000 {
+            let n = (i * 7919) % 100000;
+            ragged.extend_from_slice(format!("record-{n}-x\n").as_bytes());
+            ragged.extend_from_slice(format!("rec{n}: {}\n", "y".repeat(i % 37)).as_bytes());
+        }
+        match p.prefilter(&ragged) {
+            Filter::Numbers(w) => assert!((2..=32).contains(&w), "width {w} outside clamp"),
+            f => panic!("ragged digit data must stay Numbers, got {f:?}"),
         }
         // Random bytes (~4% digits, runs of ~1) and digit-sparse prose stay off.
         // (Note: sample_text() is line-numbered ["line {i}: ..."] and DOES fire
@@ -3554,6 +3657,44 @@ mod tests {
                 .unwrap();
             let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
             assert_eq!(back, lined, "{mode:?} numbers-filter round trip diverged");
+        }
+    }
+
+    #[test]
+    fn chunk_round_trips_with_transpose_filter() {
+        let mut lined = Vec::new();
+        for i in 1..3000 {
+            lined.extend_from_slice(format!("line {i}: the quick brown fox jumps\n").as_bytes());
+        }
+        // The gate must pick Transpose here (uniform template); the explicit
+        // filter below pins the wire path even if gate thresholds move.
+        let dict = Dictionary::default();
+        for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
+            let p = GenericTextBinaryPipeline::new(0);
+            let f = Filter::Transpose { width: 8, stride: 64, head: 0 };
+            let r = p
+                .compress_chunk_with(&lined, &dict, mode, lined.len(), f)
+                .unwrap();
+            let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
+            assert_eq!(back, lined, "{mode:?} transpose-filter round trip diverged");
+        }
+    }
+
+    #[test]
+    fn transpose_gate_picks_uniform_lines() {
+        use crate::pipeline::ContentPipeline;
+        let p = GenericTextBinaryPipeline::new(0);
+        let mut lined = Vec::new();
+        for i in 1..2000 {
+            lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
+        }
+        match p.prefilter(&lined) {
+            Filter::Transpose { width, stride, head } => {
+                assert!((2..=32).contains(&width));
+                assert!(stride >= 2 && stride <= crate::filters::MAX_TRANSPOSE_STRIDE as u32);
+                assert!(head < stride);
+            }
+            f => panic!("uniform lines must transpose, got {f:?}"),
         }
     }
 

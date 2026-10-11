@@ -46,16 +46,16 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `docs: transpose prize 3.25×, v6 build queued` (this commit).
-  45K×57B lines → 9,177B; pad-then-transpose design; C4 in reach.
-- **Criteria**: C1 ✅ (139+5 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
-  **C4 ⚠️** rep 0.0114 vs 0.0094; **C5 ❌** (xz: 0.0949 / 0.0077); C6 ⚠️ text ✅
-  1.93×, rep ❌ 2.64×; C7 ❌ 2.76× (need ≤2.5×); C8 ❌ (~200 MB/s decode);
-  **C10 ✅**.
-- **Next 3 actions**: 1) BUILD pad-then-transpose v6 filter (tag 4: W + Ll,
-  stride gate, strict undo, golden) — C4/C5-rep in reach;
-  2) #61 sharded finder (C6-rep/C7 structural);
-  3) default-auto product decision (trial cost needs cutting first).
+- **HEAD**: `feat(filter): pad-then-transpose v6 + windowed-rep repair` (this commit).
+  Rep 29,859→10,146 (C4 ✅, C5-rep ✅); text/incomp identical; 148+6 green.
+- **Criteria**: C1 ✅ (148+6 both profiles); C2/C9 ✅; **C3 ❌** text 0.1134 vs 0.0982;
+  **C4 ✅** rep 0.0036 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0036, text ❌ 0.1134;
+  C6 ⚠️ text ✅ 1.93×, rep ❌ ~3.4×; C7 ❌ ~2.6×; C8 ❌ (~200 MB/s decode);
+  **C10 ✅** (4.9% via id 4).
+- **Next 3 actions**: 1) #61 sharded finder (C6-rep/C7 structural — transpose
+  added parse cost, gap widened);
+  2) default-auto product decision (dict quality justifies it; trial cost first);
+  3) C3: lit/bits/off representation (27KB gap stands; parse exact-enough).
 - **In-flight**: none (tree clean).
 - **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
   pushing; never force-push.
@@ -107,7 +107,7 @@ partial credit, no "good enough."
 
 | # | Criterion | Must be |
 |---|---|---|
-| **C1** | Correctness | `cargo test --workspace --release` **and** `cargo test --workspace` fully green (≥130 tests, plus new ones); all golden files `v1..v4` decode byte-exact |
+| **C1** | Correctness | `cargo test --workspace --release` **and** `cargo test --workspace` fully green (≥130 tests, plus new ones); all golden files `v1..v6` decode byte-exact |
 | **C2** | No regressions | every corpus × every mode within **+0.5%** of the §1 baseline bytes |
 | **C3** | Text ratio — beat zstd/19 | best mode ≤ **0.0982** and balanced ≤ **0.1075** |
 | **C4** | Repetitive ratio — beat zstd/19 | best mode ≤ **0.0094** and fast ≤ **0.0132** |
@@ -192,7 +192,7 @@ for each candidate change:
 - **Round-trip mismatch:** encode and decode disagree on a derived context. This is the
   classic class (context must come from the coded-buffer tails, never stale tracked copies).
   Run the round-trip property test, diff the parse, and read `lit_ctx`-style functions first.
-- **Golden (`v1..v4`) fails:** you changed wire state without a version bump. Either gate it
+- **Golden (`v1..v6`) fails:** you changed wire state without a version bump. Either gate it
   behind a new chunk version with a legacy path, or drop the change. Do not ignore the golden.
 - **Ratio regressed in one mode only:** reps/estimate models are coupled — a greedy priority
   flip shifts downstream slot history and estimate histograms, flipping sign by mode. Revert

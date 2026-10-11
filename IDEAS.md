@@ -333,6 +333,21 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     cheap near ones. Unfiltered behavior byte-identical by construction (gate).
     Status: `DONE` (2026-10-01: neutron rep 52,705→32,418; text/incomp/fast/
     balanced (L0+L9) identical; 138+5 green).
+84. **Pad-then-transpose line filter (chunk v6)** `[R −66% repetitive]` — pad
+    digit runs (idea 82), then matrix-transpose the uniform `\n`-terminated
+    rows: slow-varying digit columns become long constant runs, static text
+    scatters into constant columns. Tag 3 (width/stride/head), strict fallible
+    undo, transpose-first gate with numbers fallback. Status: `DONE`
+    (2026-10-11: rep 29,859→10,146 balanced (−66%, beats xz −6 21,988);
+    text/incomp byte-identical; required an S1 rep-composition repair below;
+    148+6 green).
+85. **Windowed-rep repair (S1 correctness)** — window-local rep tokens are
+    only valid against global decoder state by slot-0 convergence luck;
+    transposed periodic content breaks it (silent corruption ≥512 KB,
+    windowed only). Repair pass rewrites mismatching reps as explicit matches
+    (always valid, deterministic, linear). Status: `DONE` (2026-10-11: fixed
+    the transpose corruption; byte-neutral on old corpora by construction;
+    pinned by `windowed_parse_replays_through_global_rep_state`).
 
 ---
 

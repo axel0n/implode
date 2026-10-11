@@ -4,7 +4,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 > Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v5).
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v6).
+
+---
+
+## 2026-10-11: pad-then-transpose v6 filter (ideas 84+85) — C4 AND C5-rep GREEN
+
+**Built**: `Filter::Transpose{width,stride,head}` (chunk tag 3, v6):
+numbers-pad, then matrix-transpose uniform `\n` rows; head passthrough +
+derivable tail; strict fallible undo; transpose-first gate with numbers
+fallback. Plus `repair_window_reps`: S1 windows' local rep tokens rewritten
+as explicit on global mismatch (the transpose exposed silent corruption
+≥512 KB windowed-only — slot-0-convergence luck breaking on periodic
+columns; serial always worked).
+
+**Measured**: rep balanced 29,859→**10,146** (0.0036), fast 31,377→10,473,
+neutron 32,418→10,076 — best ratio on repetitive, ~2× better than xz −6
+(0.0077). Text/incomp byte-identical (gate declines). 148+6 green both
+profiles (new `windowed_parse_replays_through_global_rep_state` test +
+v6 golden pair). C4 ✅ (≤0.0094 all modes), C5-rep ✅ (≤0.0077).
 
 ---
 

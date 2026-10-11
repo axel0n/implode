@@ -2,8 +2,9 @@
 //! version must still decode after the encoder moves on. The `.vdx`/`.bin` pairs
 //! in `data/` were produced by the v1/v2/v3/v4 encoders respectively (balanced,
 //! level 0; v2+ share `fixture.bin`, v1 has its own larger input), plus a v5
-//! filter-exercising pair (`fixture_num`). If any test here ever fails, a format
-//! change broke the wire-compat invariant — revert, don't "fix" the test.
+//! filter-exercising pair (`fixture_num`) and a v6 transpose pair (same input).
+//! If any test here ever fails, a format change broke the wire-compat invariant
+//! — revert, don't "fix" the test.
 //!
 //! Version coverage:
 //! - v1: five streams, one length model, legacy length ladder + legacy lit partition.
@@ -11,6 +12,7 @@
 //! - v3: v2 streams + extended direct length codes (64 direct + 7 slots).
 //! - v4: v3 streams + class-partitioned literal contexts.
 //! - v5: v4 streams + fixed-width-numbers prefilter (filter tag + strict undo).
+//! - v6: v5 streams + pad-then-transpose line filter (tag 3: width/stride/head).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -61,4 +63,16 @@ fn version_5_filtered_file_still_decodes() {
     let want = include_bytes!("data/fixture_num.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v5 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v5 round trip diverged");
+}
+
+/// v6balanced_num.vdx exercises the pad-then-transpose filter gate: same
+/// line-numbered input as v5, but uniform line structure upgrades to tag 3,
+/// so decode must untranspose then unpad. Generated with verify-on by the v6
+/// encoder.
+#[test]
+fn version_6_filtered_file_still_decodes() {
+    let file = include_bytes!("data/v6balanced_num.vdx");
+    let want = include_bytes!("data/fixture_num.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v6 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v6 round trip diverged");
 }
