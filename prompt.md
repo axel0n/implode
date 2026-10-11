@@ -46,18 +46,20 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(ladder): v7 direct longs 227..273 (idea 87)` (this commit).
-  Rep −75%, text −0.8% as probed; v7 golden anchored; 149+7 green.
-- **Criteria**: C1 ✅ (149+7 both profiles); C2/C9 ✅; **C3 ❌** text 0.1126 vs 0.0982;
-  **C4 ✅** rep 0.0008 ≤ 0.0094 all modes; **C5 ⚠️** rep ✅ 0.0008, text ❌ 0.1126;
-  C6 ⚠️ text ✅ ~1.5×, rep ❌ (re-measure medians on the v7 binary); **C7 ✅** ~2.26× ≤ 2.5× (PGO medians);
-  C8 ❌ (~200 MB/s decode); **C10 ✅** (4.9% via id 4).
-- **Next 3 actions**: 1) #86 Huffman-v7 design (dual decoder + tests) for C8;
-  2) Breakthrough-scale C3/C5-text idea (26KB gap stands);
+- **HEAD**: `feat(entropy): canonical Huffman literal coder (idea 86, chunk v8)` (this commit).
+  Huffman literals ship as chunk v8; ratio win, decode neutral; 156+8 green both profiles.
+- **Criteria**: C1 ✅ (156 lib + 8 golden both profiles); C2 ✅ (no regression; text & rep improved);
+  **C3 ❌** text balanced 0.1216 / neutron 0.1120 vs 0.0982; **C4 ✅** rep 0.0007 ≤ 0.0094;
+  **C5 ⚠️** rep ✅ 0.0007, text ❌ 0.1216; **C6 ⚠️** text ✅ ~1.5×, rep re-measure;
+  **C7 ✅** balanced text ~2.4× ≤ 2.5×; **C8 ❌** ~207 MB/s decode (Huffman literals neutral —
+  flag stream dominates); **C10 ✅**.
+- **Next 3 actions**: 1) Huffman the **flag** stream (one symbol per sequence, highest count) +
+  offset stream for C8; 2) C3/C5-text breakthrough (offset model/ladder + #39 COVER trainer);
   3) C6-rep structural (transpose + bigger tables added parse cost).
 - **In-flight**: none (tree clean).
-- **Blockers**: a parallel session may commit to this repo — `git pull --rebase` before
-  pushing; never force-push.
+- **Blockers**: parallel sessions may commit — `git pull --rebase` before pushing; never force-push.
+  SIMD rANS via `std::simd` is forbidden by §3.4 (stable Rust only); a stable path would need
+  `std::arch` intrinsics, also outside the current unsafe policy.
 <!-- HANDOFF:END -->
 
 ---

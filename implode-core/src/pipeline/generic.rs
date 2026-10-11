@@ -40,8 +40,9 @@
 
 use crate::dict::Dictionary;
 use crate::entropy::{
-    Backend, BitReader, BitWriter, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN,
+    Backend, BitReader, BitWriter, HuffmanCodec, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN,
 };
+use crate::entropy::huffman::{deserialize_tables, serialize_tables, HuffmanBitReader};
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
 use crate::lz::{MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
@@ -112,9 +113,15 @@ const LEN_DIRECT: usize = 64;
 
 /// Chunk payload version this encoder writes: 7, for direct long lengths
 /// (227..273 as codes 70..116) on top of v6 transpose, v5 numbers, v4 class
-/// contexts, v3 length codes, v2 streams. Versions 1-6 still decode via the
+/// contexts, v3 length codes, v2 streams. Version 8 swaps the literal stream for
+/// per-context Huffman tables when that is smaller. Versions 1-7 still decode via the
 /// version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 7;
+const CHUNK_VERSION: u8 = 8;
+
+/// Version written when the literal stream is Huffman-coded. Version 7 (the default
+/// for rANS literals) is [`CHUNK_VERSION`] - 1.
+const CHUNK_VERSION_HUFF: u8 = 8;
+const CHUNK_VERSION_RANS_LIT: u8 = 7;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -871,10 +878,23 @@ impl Models {
     }
 
     fn write(&self, out: &mut Vec<u8>) {
+        self.write_lit(out);
+        self.write_tail(out);
+    }
+
+    /// The literal-model section: `varint(n_ctx)` + one rANS model per context.
+    /// Chunk v8 replaces this whole section with Huffman code tables (see
+    /// [`crate::entropy::huffman::serialize_tables`]).
+    fn write_lit(&self, out: &mut Vec<u8>) {
         put_varint(out, self.n_ctx as u64);
         for m in &self.lit {
             m.write(out);
         }
+    }
+
+    /// Everything after the literal section: flag, both length tables and the offset
+    /// models. Shared by the rANS-literal (v7) and Huffman-literal (v8) layouts.
+    fn write_tail(&self, out: &mut Vec<u8>) {
         self.flag.write(out);
         // Both length models ride the wire (v2): the rep table costs ~200 bytes
         // per chunk but pays for itself wherever reps cluster (see E8 log).
@@ -2608,12 +2628,26 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
 ///
 /// The raw extra bits go to [`BitWriter`] in pass 1, unchanged: that stream is genuinely
 /// forward-only, because bit fields are not a reversed coder.
+/// The coded streams for one chunk, plus the chunk-level literal-coder choice.
+///
+/// `bytes` is the framed payload (flag, literal, length, offset, repeat, extra-bits
+/// streams, each length-prefixed) in wire order. When `lit_huffman` is set the literal
+/// stream was coded with per-context Huffman tables (`huff_tables`) instead of rANS
+/// literal models, and the chunk is written as v8; otherwise it is v7 and `huff_tables`
+/// is empty. The choice is made per chunk by comparing actual encoded sizes, so switching
+/// to Huffman can never enlarge a chunk.
+struct EncodedStreams {
+    bytes: Vec<u8>,
+    lit_huffman: bool,
+    huff_tables: Vec<u8>,
+}
+
 /// Encode a sequence list into the five streams.
 ///
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
 /// will see them — see [`lit_ctx`].
-fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats) -> Result<Vec<u8>> {
+fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats) -> Result<EncodedStreams> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
@@ -2691,6 +2725,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // The decoder knows the expected symbol count for every stream already (from the flags),
     // so an empty stream can only mean zero symbols.
     let mut out = Vec::with_capacity(seqs.len() * 2);
+    let mut lit_huffman = false;
+    let mut huff_tables: Vec<u8> = Vec::new();
 
     let flag_syms: Vec<usize> = flags.iter().map(|&f| f as usize).collect();
     if !flag_syms.is_empty() {
@@ -2708,7 +2744,46 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
         let mut enc = RansEncoder::default();
         enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
-        stats.stream_lit += put_stream(&mut out, &enc.finish()?) as u64;
+        let rans_lit = enc.finish()?;
+
+        // Alternative: per-context Huffman tables (chunk v8). Build a codec for each
+        // literal context from the exact counts in this run, then code the literal stream
+        // with them. Compare the *total* footprint (stream + tables) against rANS and keep
+        // whichever is smaller, so this can never enlarge the chunk.
+        let huff = {
+            let n_ctx = 1usize << bits;
+            let mut hists = vec![[0u32; 256]; n_ctx];
+            for &v in &lits {
+                hists[ctx_of(v)][(v & 0xFF) as usize] += 1;
+            }
+            let codecs: Vec<HuffmanCodec> =
+                hists.iter().map(|h| HuffmanCodec::new(h)).collect();
+            let mut w = BitWriter::new();
+            for &v in &lits {
+                codecs[ctx_of(v)].encode_into(&mut w, (v & 0xFF) as u8)?;
+            }
+            let lit_bytes = w.finish();
+            let mut tables = Vec::new();
+            serialize_tables(&codecs, &mut tables);
+            (lit_bytes, tables)
+        };
+
+        let mut rans_tables = Vec::new();
+        models.write_lit(&mut rans_tables);
+        // Both layouts write the same `varint(n_ctx)`; account for it on the Huffman side
+        // so the comparison is apples-to-apples (and Huffman can never be picked by a
+        // one-byte bookkeeping error).
+        let mut nctx_bytes = Vec::new();
+        put_varint(&mut nctx_bytes, (1usize << bits) as u64);
+        let huff_total = huff.0.len() + huff.1.len() + nctx_bytes.len();
+        let rans_total = rans_lit.len() + rans_tables.len();
+        if huff_total < rans_total {
+            lit_huffman = true;
+            huff_tables = huff.1;
+            stats.stream_lit += put_stream(&mut out, &huff.0) as u64;
+        } else {
+            stats.stream_lit += put_stream(&mut out, &rans_lit) as u64;
+        }
     } else {
         put_stream(&mut out, &[]);
     }
@@ -2742,7 +2817,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     }
 
     stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
-    Ok(out)
+    Ok(EncodedStreams { bytes: out, lit_huffman, huff_tables })
 }
 
 /// Pack an order-1 context and a symbol into one `u16`.
@@ -2793,16 +2868,16 @@ fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
 
 /// Prefix a payload with the chunk header and the frequency tables.
 fn assemble(
-    payload: &[u8],
+    streams: &EncodedStreams,
     models: &Models,
     params: &ParseParams,
     n_seq: usize,
     orig_len: usize,
     dict_len: usize,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(payload.len() + 512);
+    let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    out.push(CHUNK_VERSION);
+    out.push(if streams.lit_huffman { CHUNK_VERSION_HUFF } else { CHUNK_VERSION_RANS_LIT });
     put_varint(&mut out, orig_len as u64);
     put_varint(&mut out, params.ldm.enabled as u64);
     put_varint(&mut out, (params.mz.min_match as u64) | ((REP_COUNT as u64) << 8));
@@ -2810,8 +2885,16 @@ fn assemble(
     put_varint(&mut out, n_seq as u64);
     put_varint(&mut out, dict_len as u64);
     write_filter_header(&params.filter, &mut out);
-    models.write(&mut out);
-    out.extend_from_slice(payload);
+    if streams.lit_huffman {
+        // v8: the literal section is `varint(n_ctx)` + Huffman code tables, then the
+        // usual flag/length/offset models.
+        put_varint(&mut out, models.n_ctx as u64);
+        out.extend_from_slice(&streams.huff_tables);
+        models.write_tail(&mut out);
+    } else {
+        models.write(&mut out);
+    }
+    out.extend_from_slice(&streams.bytes);
     out
 }
 
@@ -2879,11 +2962,21 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     if n_ctx != (1usize << bits) {
         return Err(Error::CorruptStream("literal context count mismatch".into()));
     }
-    let mut lit_models = Vec::with_capacity(n_ctx);
-    for _ in 0..n_ctx {
-        let (m, rest) = Model::read_split(p)?;
-        lit_models.push(m);
+    let mut lit_models = Vec::new();
+    let mut lit_codecs: Vec<HuffmanCodec> = Vec::new();
+    // v8 replaces the literal-model section with Huffman code tables.
+    let lit_huffman = version >= CHUNK_VERSION_HUFF;
+    if lit_huffman {
+        let (codecs, rest) = deserialize_tables(p, n_ctx)?;
+        lit_codecs = codecs;
         p = rest;
+    } else {
+        lit_models = Vec::with_capacity(n_ctx);
+        for _ in 0..n_ctx {
+            let (m, rest) = Model::read_split(p)?;
+            lit_models.push(m);
+            p = rest;
+        }
     }
     let (flag_model, rest) = Model::read_split(p)?;
     p = rest;
@@ -2958,17 +3051,20 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
-    let mut lit_dec = if n_lit > 0 {
+    let mut lit_dec = if !lit_huffman && n_lit > 0 {
         Some(RansDecoder::new(lit_bytes)?)
     } else {
         // The encoder drops empty streams (a rANS payload needs its 4-byte state
         // word, so "no symbols" has no encoding); a non-empty payload here means
         // the container disagrees with its own flag stream.
-        if !lit_bytes.is_empty() {
+        if !lit_huffman && !lit_bytes.is_empty() {
             return Err(Error::CorruptStream("unexpected literal stream bytes".into()));
         }
         None
     };
+    // v8 literal stream: a Huffman bit stream decoded one symbol at a time, with the
+    // codec chosen by the same `lit_ctx` the encoder used.
+    let mut lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
     let mut len_dec = if n_len > 0 {
         Some(RansDecoder::new(len_bytes)?)
     } else {
@@ -3024,10 +3120,17 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                 } else {
                     lit_ctx_legacy(bits, prev_was_lit, b1, b2)
                 };
-                let b = lit_dec
-                    .as_mut()
-                    .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                    .decode(&lit_models[ctx])?;
+                let b = if lit_huffman {
+                    let r = lit_bits
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?;
+                    lit_codecs[ctx].decode_one(r)?
+                } else {
+                    lit_dec
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(&lit_models[ctx])?
+                };
                 out.push(b);
                 prev_was_lit = true;
                 lit_i += 1;

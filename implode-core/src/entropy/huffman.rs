@@ -20,7 +20,7 @@
 //! Everything here is deterministic: the same histogram always yields byte-identical
 //! output.
 
-use crate::entropy::rans::{BitReader, BitWriter};
+use crate::entropy::rans::BitWriter;
 use crate::{Error, Result};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -354,61 +354,222 @@ impl HuffmanCodec {
         self.max_len
     }
 
+    /// The canonical code length per symbol (0 = absent). This is the serialized form:
+    /// the decoder rebuilds identical codes from it via [`HuffmanCodec::from_lengths`].
+    pub fn lengths(&self) -> [u32; 256] {
+        let mut l = [0u32; 256];
+        for s in 0..256 {
+            l[s] = self.enc[s].1;
+        }
+        l
+    }
+
+    /// Build a codec directly from code lengths (the inverse of [`Self::lengths`]).
+    ///
+    /// The caller is responsible for `lengths` describing a valid prefix code (it came
+    /// from [`build_huffman_codes`]); the canonical assignment here is the same one
+    /// `build_huffman_codes` performs, so encoder and decoder agree bit-for-bit.
+    pub fn from_lengths(lengths: &[u32; 256]) -> Self {
+        let mut bl_count = [0u32; (MAX_CODE_LEN as usize) + 1];
+        for &l in lengths.iter() {
+            if l > 0 {
+                bl_count[l as usize] += 1;
+            }
+        }
+        let mut next_code = [0u32; (MAX_CODE_LEN as usize) + 1];
+        let mut code = 0u32;
+        for len in 1..=MAX_CODE_LEN {
+            code = (code + bl_count[(len - 1) as usize]) << 1;
+            next_code[len as usize] = code;
+        }
+
+        let mut codes = [(0u32, 0u32); 256];
+        for (sym, &len) in lengths.iter().enumerate() {
+            if len > 0 {
+                codes[sym] = (next_code[len as usize], len);
+                next_code[len as usize] += 1;
+            }
+        }
+
+        let mut enc = [(0u32, 0u32); 256];
+        for sym in 0..256 {
+            let (c, len) = codes[sym];
+            if len > 0 {
+                enc[sym] = (reverse_bits(c, len), len);
+            }
+        }
+        let mut fast: Vec<Option<(u8, u32)>> = vec![None; 1 << FAST_BITS];
+        for sym in 0..256 {
+            let (_, len) = codes[sym];
+            if len > 0 && len <= FAST_BITS {
+                let rev = enc[sym].0;
+                let fill = 1u32 << (FAST_BITS - len);
+                for i in 0..fill {
+                    let idx = (rev | (i << len)) as usize;
+                    fast[idx] = Some((sym as u8, len));
+                }
+            }
+        }
+        let max_len = lengths.iter().copied().max().unwrap_or(0);
+        let used = codes.iter().filter(|(_, len)| *len > 0).count() as u32;
+        Self { enc, fast, max_len, used }
+    }
+
+    /// Write one symbol into an in-progress bit stream. Errors if the symbol is absent
+    /// from this codec's alphabet.
+    #[inline]
+    pub fn encode_into(&self, w: &mut BitWriter, b: u8) -> Result<()> {
+        let (code, len) = self.enc[b as usize];
+        if len == 0 {
+            return Err(Error::CorruptStream(format!(
+                "huffman: symbol {b} not in literal alphabet"
+            )));
+        }
+        w.put(code, len);
+        Ok(())
+    }
+
+    /// Decode one symbol from a Huffman bit stream.
+    #[inline]
+    pub fn decode_one(&self, r: &mut HuffmanBitReader) -> Result<u8> {
+        r.ensure(FAST_BITS);
+        let bits = r.peek(FAST_BITS);
+        if let Some((sym, len)) = self.fast[bits as usize] {
+            r.drop_bits(len);
+            return Ok(sym);
+        }
+        // Slow path: an LSB-first canonical code longer than FAST_BITS.
+        for len in (FAST_BITS + 1)..=self.max_len {
+            r.ensure(len);
+            let v = r.peek(len);
+            for sym in 0..256usize {
+                let (c, l) = self.enc[sym];
+                if l == len && c == v {
+                    r.drop_bits(len);
+                    return Ok(sym as u8);
+                }
+            }
+        }
+        Err(Error::CorruptStream(
+            "huffman: no code matched the bit stream".into(),
+        ))
+    }
+
     /// Encode `data` into a bit payload. Symbols absent from the alphabet are an error
     /// (the caller must have built the codec from this exact data).
     pub fn encode(&self, data: &[u8]) -> Result<Vec<u8>> {
         let mut w = BitWriter::new();
         for &b in data {
-            let (code, len) = self.enc[b as usize];
-            if len == 0 {
-                return Err(Error::CorruptStream(format!(
-                    "huffman: symbol {b} not in literal alphabet"
-                )));
-            }
-            w.put(code, len);
+            self.encode_into(&mut w, b)?;
         }
         Ok(w.finish())
     }
 
     /// Decode exactly `n` symbols from `payload`.
     ///
-    /// `BitReader::peek` reads past the end as zero, so no trailing padding is needed:
-    /// the loop stops after `n` symbols and never consults the extra bits.
+    /// The reader yields zero bits past the end, so no trailing padding is needed: the
+    /// loop stops after `n` symbols and never consults the extra bits.
     pub fn decode(&self, payload: &[u8], n: usize) -> Result<Vec<u8>> {
-        let mut r = BitReader::new(payload);
+        let mut r = HuffmanBitReader::new(payload);
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
-            let bits = r.peek(FAST_BITS);
-            if let Some((sym, len)) = self.fast[bits as usize] {
-                r.advance(len);
-                out.push(sym);
-                continue;
-            }
-            // Slow path: an LSB-first canonical code longer than FAST_BITS.
-            let mut found = false;
-            for len in (FAST_BITS + 1)..=self.max_len {
-                let v = r.peek(len);
-                for sym in 0..256usize {
-                    let (c, l) = self.enc[sym];
-                    if l == len && c == v {
-                        r.advance(len);
-                        out.push(sym as u8);
-                        found = true;
-                        break;
-                    }
-                }
-                if found {
-                    break;
-                }
-            }
-            if !found {
-                return Err(Error::CorruptStream(
-                    "huffman: no code matched the bit stream".into(),
-                ));
-            }
+            out.push(self.decode_one(&mut r)?);
         }
         Ok(out)
     }
+}
+
+/// A fast LSB-first bit reader for Huffman decoding: a 64-bit accumulator refilled a
+/// byte at a time. Reads past the end return zero bits, so no trailing padding is needed
+/// (the caller stops after a known symbol count).
+#[derive(Debug, Clone)]
+pub struct HuffmanBitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    buf: u64,
+    nbits: u32,
+}
+
+impl<'a> HuffmanBitReader<'a> {
+    /// A reader over `data`.
+    pub fn new(data: &'a [u8]) -> Self {
+        HuffmanBitReader { data, pos: 0, buf: 0, nbits: 0 }
+    }
+
+    /// Refill until at least `need` (<= 32) bits are buffered.
+    #[inline(always)]
+    fn ensure(&mut self, need: u32) {
+        while self.nbits < need {
+            let b = if self.pos < self.data.len() { self.data[self.pos] } else { 0 };
+            self.pos += 1;
+            self.buf |= (b as u64) << self.nbits;
+            self.nbits += 8;
+        }
+    }
+
+    /// Low `n` buffered bits (valid after `ensure(n)`).
+    #[inline(always)]
+    fn peek(&self, n: u32) -> u32 {
+        (self.buf as u32) & (if n == 32 { u32::MAX } else { (1u32 << n) - 1 })
+    }
+
+    /// Consume `n` buffered bits.
+    #[inline(always)]
+    fn drop_bits(&mut self, n: u32) {
+        self.buf >>= n;
+        self.nbits -= n;
+    }
+}
+
+/// Serialize a per-context codec list: per context, `varint(n_used)` followed by
+/// `(varint(sym delta), byte length)` pairs in symbol order. Zero-bit (absent) symbols
+/// are skipped, so a sparse context costs a handful of bytes instead of 256. The context
+/// count is *not* stored here — the chunk header already carries `n_ctx`.
+pub fn serialize_tables(codecs: &[HuffmanCodec], out: &mut Vec<u8>) {
+    for c in codecs {
+        let lengths = c.lengths();
+        let used: Vec<(u32, u32)> = (0..256)
+            .filter_map(|s| if lengths[s] > 0 { Some((s as u32, lengths[s])) } else { None })
+            .collect();
+        crate::entropy::rans::put_varint(out, used.len() as u64);
+        let mut last: i64 = -1;
+        for (sym, len) in used {
+            crate::entropy::rans::put_varint(out, (sym as i64 - last - 1) as u64);
+            out.push(len as u8);
+            last = sym as i64;
+        }
+    }
+}
+
+/// Inverse of [`serialize_tables`] for exactly `n_ctx` contexts. Returns the codecs and
+/// the unread tail.
+pub fn deserialize_tables(data: &[u8], n_ctx: usize) -> Result<(Vec<HuffmanCodec>, &[u8])> {
+    let mut p = data;
+    let mut codecs = Vec::with_capacity(n_ctx);
+    for _ in 0..n_ctx {
+        let n_used = crate::entropy::rans::get_varint(&mut p)? as usize;
+        let mut lengths = [0u32; 256];
+        let mut last: i64 = -1;
+        for _ in 0..n_used {
+            let delta = crate::entropy::rans::get_varint(&mut p)? as i64;
+            let sym = last + 1 + delta;
+            if !(0..256).contains(&sym) {
+                return Err(Error::CorruptStream("huffman table symbol out of range".into()));
+            }
+            if p.is_empty() {
+                return Err(Error::CorruptStream("huffman table truncated".into()));
+            }
+            let len = p[0] as u32;
+            p = &p[1..];
+            if len == 0 || len > MAX_CODE_LEN {
+                return Err(Error::CorruptStream("huffman code length out of range".into()));
+            }
+            lengths[sym as usize] = len;
+            last = sym;
+        }
+        codecs.push(HuffmanCodec::from_lengths(&lengths));
+    }
+    Ok((codecs, p))
 }
 
 #[cfg(test)]
@@ -490,6 +651,45 @@ mod tests {
         freqs[1] = 10;
         let codec = HuffmanCodec::new(&freqs);
         assert!(codec.encode(&[2]).is_err());
+    }
+
+    #[test]
+    fn table_serialization_round_trips() {
+        let mut freqs_a = [0u32; 256];
+        freqs_a[b'a' as usize] = 90;
+        freqs_a[b'b' as usize] = 7;
+        freqs_a[b'c' as usize] = 3;
+        let mut freqs_b = [0u32; 256];
+        freqs_b[b'a' as usize] = 1;
+        freqs_b[b'b' as usize] = 90;
+        freqs_b[b'c' as usize] = 9;
+        let codecs = vec![
+            HuffmanCodec::new(&freqs_a),
+            HuffmanCodec::new(&freqs_b),
+            HuffmanCodec::new(&[0u32; 256]), // empty context
+        ];
+
+        let mut buf = Vec::new();
+        serialize_tables(&codecs, &mut buf);
+        let (back, rest) = deserialize_tables(&buf, codecs.len()).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(back.len(), 3);
+        for (a, b) in codecs.iter().zip(back.iter()) {
+            assert_eq!(a.lengths(), b.lengths());
+        }
+
+        // A per-context interleaved round trip through the rebuilt codecs.
+        let data = b"aabbaaacbaabcabbaa";
+        let ctx: [usize; 18] = [0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0];
+        let mut w = BitWriter::new();
+        for (i, &byte) in data.iter().enumerate() {
+            codecs[ctx[i]].encode_into(&mut w, byte).unwrap();
+        }
+        let payload = w.finish();
+        let mut r = HuffmanBitReader::new(&payload);
+        for (i, &byte) in data.iter().enumerate() {
+            assert_eq!(back[ctx[i]].decode_one(&mut r).unwrap(), byte);
+        }
     }
 
     #[test]

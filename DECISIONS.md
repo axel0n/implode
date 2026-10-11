@@ -25,6 +25,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | `MAX_MATCH_LEN = 273` | Single token never exceeds; fits in 8-bit length code |
 | `OFF_CTX = 6` (7 contexts) | Bit-length of offset; 7 rows × 224 alphabet = 1568 model entries |
 | `OFF_ALPHABET = 224` | Covers high bits of offset with low 4 bits raw |
+| Chunk v8 = per-context Huffman literals | Trial-encoded against rANS and kept only when smaller (stream+tables), so ratio can never regress; code lengths serialized as delta-symbol/byte pairs; v≤7 rANS path unchanged |
 
 ---
 

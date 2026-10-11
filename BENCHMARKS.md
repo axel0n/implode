@@ -4,7 +4,32 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 > Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v7).
+> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
+
+---
+
+## 2026-10-11: Huffman literals, chunk v8 (idea 86) — KEPT (ratio win, decode neutral)
+
+**Built**: `entropy::huffman` — canonical LSB-first codes, zlib length-limit repair with a
+validated balanced fallback, an 11-bit fast decode table and a 64-bit refill reader. The
+encoder builds the literal stream *both* ways (rANS models and per-context Huffman tables)
+and writes v8 only when the Huffman stream + tables is strictly smaller, so a chunk can
+never grow. The decoder dispatches on the version byte: v≤7 reads rANS literal models, v8
+rebuilds per-context codecs from the serialized code lengths. New golden
+`v8balanced_rep.vdx`; 156 lib + 8 golden green both profiles.
+
+**Measured** (bench, level 0, medians):
+- text: fast 242,678 (unchanged), balanced 219,682→218,964 (−0.33%),
+  neutron 202,706→201,665 (−0.5%).
+- repetitive: fast 2,715→2,695, balanced 2,386→2,073 (−13%), neutron 2,562→1,678 (−34%).
+- incompressible: unchanged (200,121/200,123/200,125).
+- decode (text, balanced): ~205 MB/s → ~207 MB/s — **neutral**. Literal decode is not the
+  dominant cost; the flag stream is one rANS symbol per sequence (171k/chunk).
+
+**Analysis**: Huffman literals are a genuine ratio win on text and repetitive (sparse
+contexts beat rANS-with-uniform-prior) and are ratio-safe by construction. They do **not**
+move C8 because flags, not literals, dominate decode. Next C8 lever: Huffman the flag
+stream (small alphabet, highest symbol count).
 
 ---
 

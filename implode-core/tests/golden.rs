@@ -14,6 +14,7 @@
 //! - v5: v4 streams + fixed-width-numbers prefilter (filter tag + strict undo).
 //! - v6: v5 streams + pad-then-transpose line filter (tag 3: width/stride/head).
 //! - v7: v6 streams + direct long lengths (codes 70..=116 for 227..=273).
+//! - v8: v7 streams + per-context Huffman literal tables (when smaller than rANS).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -88,4 +89,16 @@ fn version_7_file_still_decodes() {
     let want = include_bytes!("data/fixture_rep.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v7 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v7 round trip diverged");
+}
+
+/// v8balanced_rep.vdx exercises the Huffman-literal gate (chunk version 8): the
+/// literal stream is per-context Huffman tables instead of rANS literal models,
+/// so decode must rebuild the codecs from the on-wire code lengths and decode the
+/// bit stream. Generated with verify-on by the v8 encoder.
+#[test]
+fn version_8_huffman_literals_still_decode() {
+    let file = include_bytes!("data/v8balanced_rep.vdx");
+    let want = include_bytes!("data/fixture_rep.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v8 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v8 round trip diverged");
 }

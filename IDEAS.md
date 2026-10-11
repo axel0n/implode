@@ -365,13 +365,17 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     (always valid, deterministic, linear). Status: `DONE` (2026-10-11: fixed
     the transpose corruption; byte-neutral on old corpora by construction;
     pinned by `windowed_parse_replays_through_global_rep_state`).
-86. **Huffman literals (chunk v7)** `[S decode, C8]` — table-lookup literal
-    decode instead of the rANS state machine. Scalar rANS decode is already
-    division-free (AND + loads + mult — Barrett unneeded, verified by reading
-    the loop), and BitReader/renorm/dispatch are lean, so remaining scalar
-    headroom is far short of the 80% C8 needs. Huffman needs a version gate +
-    dual decoder. Status: `TODO` (the C8 path; needs design + dual-decoder
-    tests before any build).
+86. **Huffman literals (chunk v8)** `[S decode, C8; R, C3/C5]` — table-lookup literal
+    decode instead of the rANS state machine. **SHIPPED as chunk v8**: per-context
+    canonical Huffman codecs built from the exact literal counts, length-limited to 16
+    bits (validated balanced fallback), with a 64-bit refill reader. The encoder builds
+    both the rANS and Huffman literal streams and keeps Huffman only when the *total*
+    (stream + tables) is smaller, so it can never enlarge a chunk. Measured: text
+    balanced 0.1220→0.1216 (−0.33%), neutron 0.1126→0.1120 (−0.5%), repetitive
+    balanced 0.0008→0.0007 (2386→2073 B); decode neutral (~207 MB/s, literal decode is
+    not the sole cost — the flag stream (one rANS symbol per sequence) dominates).
+    Golden `v8balanced_rep.vdx` anchors it; 156 lib + 8 golden green both profiles.
+    Next for C8: Huffman the flag stream (highest symbol count, 171k/chunk) and offsets.
 87. **Extra-bits entropy probe → modeled extra bits (chunk v7)** `[R, C3/C5-text]` —
     the raw `bits` stream is **48,575 B = 24% of text/neutron (204,211 B)**: ~20.7 KB
     offset low nibbles (near-uniform, floor) + offset-slot and length-slot extra bits.

@@ -375,7 +375,7 @@ impl Model {
 // varint helpers (used for on-disk frequency tables only, not in the hot loop)
 // ---------------------------------------------------------------------------------------
 
-fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);
         v >>= 7;
@@ -383,7 +383,7 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 
-fn get_varint(b: &mut &[u8]) -> Result<u64> {
+pub(crate) fn get_varint(b: &mut &[u8]) -> Result<u64> {
     let mut v: u64 = 0;
     let mut shift = 0u32;
     loop {
