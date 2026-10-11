@@ -8,6 +8,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-11: richer adaptive literal context, chunk v13 — KEPT (text fast −4.4%)
+
+**Built**: an alternative adaptive literal context — **exact previous byte + flag** (512
+contexts) instead of the class-based `lit_ctx`. The encoder trials both adaptive contexts
+(and rANS/Huffman) and sets mode bit 5 when the exact one wins, so it can never regress
+(repetitive keeps the class context). v13 supersedes v12 for adaptive-literal chunks;
+v10–v12 still decode on the class context.
+
+**Measured** (bench, level 0, payload bytes):
+- text: fast 224,199→**214,317 (−4.4%)**, balanced 195,761→**192,264 (0.1087→0.1068)**,
+  neutron 178,139→**177,087 (0.0989→0.0984)**.
+- repetitive: unchanged (1,576 / 1,666 / 1,312) — class context retained.
+- incompressible unchanged; 164 lib + 12 golden green both profiles; deterministic.
+- 512 KiB text fixture: balanced **v13 exact context**, 60,983 B.
+
+**Criteria**: **C3 balanced ✅ 0.1068 ≤ 0.1075**, best mode 0.0984 vs 0.0982 (0.2% short).
+**Session text: 0.1126 → 0.0984 (−12.6% relative)**.
+
+---
+
 ## 2026-10-11: adaptive length + offset streams, chunk v12 — KEPT (text −2.3..−2.8%)
 
 **Built**: the length (`len`+`rep`) and offset streams are now trial-coded with the

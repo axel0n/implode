@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 12;
+const CHUNK_VERSION: u8 = 13;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -139,8 +139,12 @@ const MODE_LIT_ADAPT: u8 = 1 << 2;
 const MODE_LEN_ADAPT: u8 = 1 << 3;
 /// The offset stream is coded with the adaptive range coder (v12). No offset tables.
 const MODE_OFF_ADAPT: u8 = 1 << 4;
+/// Adaptive literals use the richer exact-previous-byte context (v13; else class-based).
+const MODE_LIT_ACTX: u8 = 1 << 5;
 /// Version written when adaptive length/offset streams are used (v12).
 const CHUNK_VERSION_ADAPT2: u8 = 12;
+/// Version written when adaptive literals use the richer exact-previous-byte context (v13).
+const CHUNK_VERSION_ACTX: u8 = 13;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -2660,6 +2664,7 @@ struct EncodedStreams {
     lit_huffman: bool,
     huff_tables: Vec<u8>,
     lit_adaptive: bool,
+    lit_actx_exact: bool,
     len_adapt: bool,
     off_adapt: bool,
     flag_order1: bool,
@@ -2678,6 +2683,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // Per-literal "matched byte": the byte a preceding explicit match would have produced
     // (LZMA-style). `-1` means none. Used only by the adaptive literal coder.
     let mut lit_pred: Vec<i16> = Vec::with_capacity(seqs.len());
+    // Richer context for the adaptive literal coder only: exact previous byte + flag
+    // (512 contexts). No table cost, so it can be finer than the class-based `lit_ctx`.
+    let mut lit_actx: Vec<u16> = Vec::with_capacity(seqs.len());
     // Lengths split by kind (idea E8): explicit-distance matches here, repeat
     // lengths in `rep_lens` (second adaptive table, own stream — see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
@@ -2711,6 +2719,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                     -1
                 };
                 lit_pred.push(pred);
+                lit_actx.push(((b1 as u16) << 1) | (prev_was_lit as u16));
                 prev_was_lit = true;
                 has_match = false;
                 pos += 1;
@@ -2780,6 +2789,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lit_huffman = false;
     let mut huff_tables: Vec<u8> = Vec::new();
     let mut lit_adaptive = false;
+    let mut lit_actx_exact = false;
     let mut len_adapt = false;
     let mut off_adapt = false;
     let mut flag_order1 = false;
@@ -2863,6 +2873,17 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // transmitted — the model is rebuilt identically by the decoder — so it competes
         // on the stream bytes alone.
         let adaptive_lit = {
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut model = crate::entropy::rc::LitModel::new(512);
+            for (i, &v) in lits.iter().enumerate() {
+                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                model.encode(&mut rc, lit_actx[i] as usize, (v & 0xFF) as u8, matched);
+            }
+            rc.finish()
+        };
+        // Also try the class-based context (better on sparse/repetitive literals); keep
+        // whichever is smaller so switching context can never enlarge a chunk.
+        let adaptive_lit_class = {
             let n_ctx = 1usize << bits;
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut model = crate::entropy::rc::LitModel::new(n_ctx);
@@ -2872,6 +2893,12 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             rc.finish()
         };
+        let (adaptive_lit, exact_ctx) = if adaptive_lit.len() < adaptive_lit_class.len() {
+            (adaptive_lit, true)
+        } else {
+            (adaptive_lit_class, false)
+        };
+        lit_actx_exact = exact_ctx;
 
         let mut rans_tables = Vec::new();
         models.write_lit(&mut rans_tables);
@@ -2997,6 +3024,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         lit_huffman,
         huff_tables,
         lit_adaptive,
+        lit_actx_exact,
         len_adapt,
         off_adapt,
         flag_order1,
@@ -3061,10 +3089,10 @@ fn assemble(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    let version = if streams.len_adapt || streams.off_adapt {
+    let version = if streams.lit_adaptive {
+        CHUNK_VERSION_ACTX
+    } else if streams.len_adapt || streams.off_adapt {
         CHUNK_VERSION_ADAPT2
-    } else if streams.lit_adaptive {
-        CHUNK_VERSION_MATCHED
     } else if streams.flag_order1 {
         CHUNK_VERSION_MODES
     } else if streams.lit_huffman {
@@ -3077,6 +3105,7 @@ fn assemble(
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
             | (if streams.flag_order1 { MODE_FLAG_ORDER1 } else { 0 })
             | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 })
+            | (if streams.lit_actx_exact { MODE_LIT_ACTX } else { 0 })
             | (if streams.len_adapt { MODE_LEN_ADAPT } else { 0 })
             | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
         out.push(modes);
@@ -3214,6 +3243,10 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // The matched-literal context (LZMA-style) is only present from v11.
     let lit_matched_ok = version >= CHUNK_VERSION_MATCHED;
     let flag_order1 = modes & MODE_FLAG_ORDER1 != 0;
+    let lit_actx_exact = modes & MODE_LIT_ACTX != 0;
+    if lit_actx_exact && version < CHUNK_VERSION_ACTX {
+        return Err(Error::CorruptStream("exact literal context needs chunk version 13".into()));
+    }
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
         return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
     }
@@ -3372,8 +3405,15 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     // codec chosen by the same `lit_ctx` the encoder used.
     let mut lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
     // v10 literal stream: adaptive binary range coder, model rebuilt from scratch.
-    let mut lit_adapt_model =
-        if lit_adaptive { Some(crate::entropy::rc::LitModel::new(n_ctx)) } else { None };
+    let mut lit_adapt_model = if lit_adaptive {
+        Some(crate::entropy::rc::LitModel::new(if lit_actx_exact {
+            512
+        } else {
+            n_ctx
+        }))
+    } else {
+        None
+    };
     let mut lit_adapt_rc =
         if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
     let mut len_dec = if !len_adapt && n_len > 0 {
@@ -3455,6 +3495,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                     } else {
                         None
                     };
+                    let actx = if lit_actx_exact {
+                        ((b1 as usize) << 1) | (prev_was_lit as usize)
+                    } else {
+                        ctx
+                    };
                     lit_adapt_model
                         .as_mut()
                         .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
@@ -3462,7 +3507,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
                             lit_adapt_rc
                                 .as_mut()
                                 .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
-                            ctx,
+                            actx,
                             matched,
                         )
                 } else if lit_huffman {

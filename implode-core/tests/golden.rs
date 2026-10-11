@@ -18,6 +18,7 @@
 //! - v9: v8 + modes byte; flag stream may use an order-1 (previous-flag) context.
 //! - v10: v9 + adaptive binary literal coder (LZMA-style range coder, no tables).
 //! - v11: v10 + matched-literal context. v12: v11 + adaptive length/offset streams.
+//! - v13: v12 + richer exact-previous-byte adaptive literal context (mode bit 5).
 
 use implode_core::parallel::{decompress, DecompressOptions};
 
@@ -141,4 +142,15 @@ fn version_12_adaptive_len_off_still_decode() {
     let want = include_bytes!("data/fixture_text256k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v12 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v12 round trip diverged");
+}
+
+/// v13balanced_text512k.vdx exercises the richer exact-previous-byte adaptive literal
+/// context (chunk version 13, mode bit 5), on top of all the v12 adaptive streams.
+/// Generated with verify-on by the v13 encoder on a 512 KiB text prefix.
+#[test]
+fn version_13_exact_literal_context_still_decode() {
+    let file = include_bytes!("data/v13balanced_text512k.vdx");
+    let want = include_bytes!("data/fixture_text512k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v13 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v13 round trip diverged");
 }
