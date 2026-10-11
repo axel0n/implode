@@ -46,18 +46,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `feat(entropy): adaptive binary literal coder, chunk v10 (LZMA-style)`.
-  Text best 0.1037→**0.1022**; rep also down; deterministic; 163+10 green.
-- **Criteria**: C1 ✅ (163 lib + 10 golden both profiles); C2 ✅ (no regression);
-  **C3 ⚠️** text neutron **0.1022** vs 0.0982 (gap ~4.1%); **C4 ✅** rep 0.0005;
-  **C5 ⚠️** rep ok, text 0.1118/0.1022 vs 0.0949; **C6/C7** ok; **C8 ❌** ~250 MB/s;
-  **C10 ✅** (auto-dict default).
-- **Text pipeline now**: auto-dict + Huffman/adaptive literals (trial) + order-1 flags.
-  Lit contexts optimal at order-1 even with adaptive (6-bit worse). Remaining gap is
-  literals; next ideas: richer *adaptive* context (exact prev byte, match-byte context),
-  mixed-order adaptive model, or apply the same adaptive coder to other streams.
-- **Next 3 actions**: 1) try exact-byte / match-aware adaptive literal context; 2) adaptive
-  offsets/lengths; 3) ILP decode rewrite for C8 (MASTER_PLAN TODO).
+- **HEAD**: `feat(entropy): matched-literal context, chunk v11 (LZMA-style)`.
+  Text best 0.1037→**0.1018**; rep balanced −4%; deterministic; 164+10 green.
+- **Criteria**: C1 ✅ (164 lib + 10 golden both profiles); C2 ✅ (no regression);
+  **C3 ⚠️** text neutron **0.1018** vs 0.0982 (gap ~3.7%); **C4 ✅** rep 0.0005;
+  **C5 ⚠️** rep ok, text 0.1113/0.1018 vs 0.0949; **C6/C7** ok; **C8 ❌** ~250 MB/s;
+  **C10 ✅**.
+- **Text pipeline**: auto-dict + adaptive LZMA-style literals (matched context) +
+  order-1 flags. Chunk versions: v8 Huffman lit, v9 order-1 flags, v10 adaptive lit,
+  v11 adaptive+matched lit. All older versions still decode (goldens v1..v11).
+- **Next 3 actions**: 1) richer adaptive literal context (exact prev byte / position
+  bits) or a proper mixed-order model; 2) adaptive coder for offsets/lengths (currently
+  rANS); 3) ILP decode rewrite for C8 (MASTER_PLAN TODO).
 - **In-flight**: none (tree clean).
 - **Blockers**: parallel sessions may commit — `git pull --rebase`; never force-push.
 <!-- HANDOFF:END -->
