@@ -4,8 +4,10 @@
 //! kept behind this façade so a second backend (arithmetic coding, an
 //! "experimental max" coder) can be added without touching the pipelines.
 
+pub mod huffman;
 pub mod rans;
 
+pub use huffman::{build_huffman_codes, HuffmanCode, HuffmanCodec, MAX_CODE_LEN};
 pub use rans::{
     BitReader, BitWriter, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN, MAX_OFFSET,
     PROB_TOTAL, RENORM_SHIFT, SCALE_BITS, SLOT_MASK, STATE_BYTES, STATE_LO, UNIFORM_PRIOR,
@@ -27,6 +29,8 @@ pub enum Backend {
     /// Reserved for an arithmetic coder ("Neutron Extrah"). Never written by v0.1, and
     /// reserved on the wire so a future backend does not need a new chunk format.
     Arith = 2,
+    /// Huffman literals with rANS for other streams. Chunk v7+.
+    Huff = 3,
 }
 
 impl Backend {
@@ -35,6 +39,7 @@ impl Backend {
         match v {
             0 => Ok(Backend::Store),
             1 => Ok(Backend::Rans),
+            3 => Ok(Backend::Huff),
             other => Err(crate::Error::CorruptStream(match other {
                 2 => "chunk uses an entropy backend this build does not implement".into(),
                 _ => "unknown entropy backend tag".into(),
@@ -48,6 +53,7 @@ impl Backend {
             Backend::Store => "store",
             Backend::Rans => "rans",
             Backend::Arith => "arith",
+            Backend::Huff => "huff",
         }
     }
 }

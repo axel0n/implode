@@ -733,6 +733,38 @@ impl<'a> BitReader<'a> {
         Ok(out)
     }
 
+    /// Zero-padded peek at the next `n` bits (max 32) without consuming.
+    ///
+    /// Bits past the end of the payload read as zero. This is what lets a Huffman decoder
+    /// look at a full fast-table window even when fewer bits remain: the caller stops
+    /// after a known symbol count, so the padding is never interpreted as data.
+    #[inline]
+    pub fn peek(&self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        debug_assert!(n <= 32);
+        let need_bytes = ((self.bit + n + 7) / 8) as usize;
+        let avail = self.data.len().saturating_sub(self.byte);
+        let take = need_bytes.min(avail);
+        let mut v: u64 = 0;
+        for i in 0..take {
+            v |= (self.data[self.byte + i] as u64) << (8 * i);
+        }
+        let mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+        ((v >> self.bit) as u32) & mask
+    }
+
+    /// Skip `n` bits without reading them. Inverse of consuming via [`BitReader::get`],
+    /// but silently tolerates running past the end (subsequent peeks return zero).
+    #[inline]
+    pub fn advance(&mut self, n: u32) {
+        self.bit += n;
+        let consumed_bytes = (self.bit / 8) as usize;
+        self.byte += consumed_bytes;
+        self.bit -= consumed_bytes as u32 * 8;
+    }
+
     /// Bits still unread. Zero-width reads do not consume anything.
     pub fn remaining(&self) -> usize {
         (self.data.len().saturating_sub(self.byte)) * 8 - self.bit as usize

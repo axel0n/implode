@@ -2958,25 +2958,6 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
-
-
-    // TEMPORARY PROBE (idea 86): decode hot path profiling.
-    let dprof = std::env::var("IMPLODE_DECODE_PROFILE").is_ok();
-    eprintln!("[decode-profile] IMPLODE_DECODE_PROFILE = {:?}", std::env::var("IMPLODE_DECODE_PROFILE"));
-    #[inline]
-    fn dns(t0: std::time::Instant) -> u64 {
-        t0.elapsed().as_nanos() as u64
-    }
-    let mut d_flag = 0u64;
-    let mut d_lit = 0u64;
-    let mut d_new = 0u64;
-    let mut d_copy = 0u64;
-    let mut d_rep = 0u64;
-    let mut d_bit = 0u64;
-    let mut d_adv = 0u64;
-    let t0 = if dprof { Some(std::time::Instant::now()) } else { None };
-    if let Some(t) = t0 { d_flag += dns(t); }
-
     let mut lit_dec = if n_lit > 0 {
         Some(RansDecoder::new(lit_bytes)?)
     } else {
