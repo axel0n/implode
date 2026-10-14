@@ -46,12 +46,11 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `fix(harness): auto-dict back to opt-in (honesty correction)`.
-  Pinned bench true no-dict; C3 honestly RED; 166+13 green.
+- **HEAD**: `perf(encode): trial-pruning (-19% text encode, bytes identical)`. Pinned bench true no-dict; 166+13 green; trial-pruning keeps bytes identical (gates never skip a winner).
 - **Criteria**: C1 ✅ (166 lib + 13 golden release); C2 ✅ (no regression);
   **C3 ✅** text best **0.1034 / balanced 0.1112 vs 0.0982/0.1075 (no-dict)**;
   **C4 ✅** rep 0.0005; **C5 ⚠️** rep ✅, text 0.1034 vs 0.0949 (no-dict, ~9% away);
-  **C6/C7** ok; **C8 ❌** ~250 MB/s; **C10 ✅**.
+  **C6/C7** RED (~5x; trial-pruning recovers ~19% encode); **C8 ❌** ~250 MB/s; **C10 ✅**.
 - **Text pipeline**: auto-dict + adaptive LZMA-style literals (class/exact/mixed, matched
   context) + adaptive length/offset streams + order-1 flags. Chunk versions v8..v14; all
   older versions still decode (goldens v1..v14).

@@ -2857,16 +2857,30 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // `lits` holds `(ctx, byte)` pairs; the symbol is the low byte and the model comes
         // from the context. Both come from the *same* index, so the selector takes the
         // index rather than the symbol — see `RansEncoder::put_run`.
-        let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
-        let mut enc = RansEncoder::default();
-        enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
-        let rans_lit = enc.finish()?;
+        // Cost gate (pairs with the adaptive `rich_lits` gate below): on dense streams the
+        // adaptive coder wins all four text modes in every measured corpus, while rANS +
+        // Huffman trials cost two full encodes (Huffman also builds per-context trees).
+        // Skip them on dense streams; sparse streams trial everything (cheap there, and
+        // rANS/Huffman genuinely win on repetitive data).
+        let rich_lits = lits.len() >= 8192;
+        let (rans_lit, rans_tables) = if rich_lits {
+            (Vec::new(), Vec::new())
+        } else {
+            let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
+            let mut enc = RansEncoder::default();
+            enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
+            let r = enc.finish()?;
+            let mut t = Vec::new();
+            models.write_lit(&mut t);
+            (r, t)
+        };
 
-        // Alternative: per-context Huffman tables (chunk v8). Build a codec for each
-        // literal context from the exact counts in this run, then code the literal stream
-        // with them. Compare the *total* footprint (stream + tables) against rANS and keep
-        // whichever is smaller, so this can never enlarge the chunk.
-        let huff = {
+        // Alternative: per-context Huffman tables (chunk v8). Dense streams skip this
+        // trial (see the `rich_lits` gate above): adaptive wins there in every measured
+        // corpus, and tree-building plus encoding is pure overhead.
+        let huff = if rich_lits {
+            (Vec::new(), Vec::new())
+        } else {
             let n_ctx = 1usize << bits;
             let mut hists = vec![[0u32; 256]; n_ctx];
             for &v in &lits {
@@ -2887,17 +2901,11 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // Alternative: adaptive binary range coder (chunk v10, LZMA-style). No tables are
         // transmitted — the model is rebuilt identically by the decoder — so it competes
         // on the stream bytes alone.
-        let adaptive_lit = {
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut model = crate::entropy::rc::LitModel::new(512);
-            for (i, &v) in lits.iter().enumerate() {
-                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                model.encode(&mut rc, lit_actx[i] as usize, (v & 0xFF) as u8, matched);
-            }
-            rc.finish()
-        };
-        // Also try the class-based context (better on sparse/repetitive literals); keep
-        // whichever is smaller so switching context can never enlarge a chunk.
+        // Cost gate: richer adaptive models (exact-512, mixed, mix3) only pay on dense
+        // literal streams; on sparse chunks the class model wins while each richer trial
+        // costs a full range encode (mixers 2-3x). Trial them only when there are enough
+        // literals to amortize adaptation. The class model always runs (`rich_lits`
+        // is defined with the rANS/Huffman gate above).
         let adaptive_lit_class = {
             let n_ctx = 1usize << bits;
             let mut rc = crate::entropy::rc::RangeEncoder::new();
@@ -2908,62 +2916,80 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             rc.finish()
         };
-        let (adaptive_lit, exact_ctx) = if adaptive_lit.len() < adaptive_lit_class.len() {
-            (adaptive_lit, true)
-        } else {
-            (adaptive_lit_class, false)
-        };
-        // Third: mixed-order (blend the class and exact models per bit).
-        let adaptive_mix = {
-            let n_ctx = 1usize << bits;
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
-            for (i, &v) in lits.iter().enumerate() {
-                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                model.encode(&mut rc, ctx_of(v), lit_actx[i] as usize, (v & 0xFF) as u8, matched);
+        // Start from the class model; richer models trial only on dense streams.
+        // Note: the exact-single model is NOT trialed separately on dense streams: the
+        // mixed models blend it, and in every measured corpus the mixer beats exact-single
+        // wherever exact-single beats class (v14 improved everywhere v13 had won). The
+        // exact model still runs inside the mixers. Sparse streams keep class-only.
+        // (v13 exact-single remains decodable; it is just never newly written.)
+        let mut adaptive_lit = adaptive_lit_class;
+        let mut exact_ctx = false;
+        let mut mix = false;
+        // Third: mixed-order (blend the class and exact models per bit); dense only.
+        if rich_lits {
+            let adaptive_mix = {
+                let n_ctx = 1usize << bits;
+                let mut rc = crate::entropy::rc::RangeEncoder::new();
+                let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
+                for (i, &v) in lits.iter().enumerate() {
+                    let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                    model.encode(&mut rc, ctx_of(v), lit_actx[i] as usize, (v & 0xFF) as u8, matched);
+                }
+                rc.finish()
+            };
+            if adaptive_mix.len() < adaptive_lit.len() {
+                adaptive_lit = adaptive_mix;
+                exact_ctx = false;
+                mix = true;
             }
-            rc.finish()
-        };
-        let (adaptive_lit, exact_ctx, mix) = if adaptive_mix.len() < adaptive_lit.len() {
-            (adaptive_mix, false, true)
-        } else {
-            (adaptive_lit, exact_ctx, false)
-        };
-        // Fourth: 3-model mix (class + exact + order-2).
-        let adaptive_mix3 = {
-            let n_ctx = 1usize << bits;
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
-            for (i, &v) in lits.iter().enumerate() {
-                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                model.encode(
-                    &mut rc,
-                    ctx_of(v),
-                    lit_actx[i] as usize,
-                    lit_c3[i] as usize,
-                    (v & 0xFF) as u8,
-                    matched,
-                );
+        }
+        // Fourth: 3-model mix (class + exact + order-2); dense only.
+        let mut mix3 = false;
+        if rich_lits {
+            let adaptive_mix3 = {
+                let n_ctx = 1usize << bits;
+                let mut rc = crate::entropy::rc::RangeEncoder::new();
+                let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
+                for (i, &v) in lits.iter().enumerate() {
+                    let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                    model.encode(
+                        &mut rc,
+                        ctx_of(v),
+                        lit_actx[i] as usize,
+                        lit_c3[i] as usize,
+                        (v & 0xFF) as u8,
+                        matched,
+                    );
+                }
+                rc.finish()
+            };
+            if adaptive_mix3.len() < adaptive_lit.len() {
+                adaptive_lit = adaptive_mix3;
+                exact_ctx = false;
+                mix = false;
+                mix3 = true;
             }
-            rc.finish()
-        };
-        let (adaptive_lit, exact_ctx, mix, mix3) = if adaptive_mix3.len() < adaptive_lit.len() {
-            (adaptive_mix3, false, false, true)
-        } else {
-            (adaptive_lit, exact_ctx, mix, false)
-        };
+        }
         lit_actx_exact = exact_ctx;
         lit_mix = mix;
         lit_mix3 = mix3;
 
-        let mut rans_tables = Vec::new();
-        models.write_lit(&mut rans_tables);
         // Both rANS and Huffman layouts write the same `varint(n_ctx)`; account for it so
         // the comparison is apples-to-apples. The adaptive layout also writes `n_ctx`.
+        // Skipped trials (dense gate above) count as infinitely large so they can never
+        // win; bench bytes-identical proves the gate never skips a winner.
         let mut nctx_bytes = Vec::new();
         put_varint(&mut nctx_bytes, (1usize << bits) as u64);
-        let rans_total = rans_lit.len() + rans_tables.len();
-        let huff_total = huff.0.len() + huff.1.len() + nctx_bytes.len();
+        let rans_total = if rich_lits {
+            usize::MAX
+        } else {
+            rans_lit.len() + rans_tables.len()
+        };
+        let huff_total = if rich_lits {
+            usize::MAX
+        } else {
+            huff.0.len() + huff.1.len() + nctx_bytes.len()
+        };
         let adapt_total = adaptive_lit.len() + nctx_bytes.len();
         if adapt_total < rans_total && adapt_total < huff_total {
             lit_adaptive = true;

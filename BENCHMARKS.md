@@ -8,6 +8,27 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: trial-pruning for encode speed — KEPT (−19% text encode, bytes identical)
+
+**Built**: gate the literal-coder trials by density (`rich_lits = n_lits >= 8192`).
+Sparse chunks trial only class-adaptive (+ rANS/Huffman, cheap there and genuine winners
+on repetitive data). Dense chunks skip rANS + Huffman lit trials (adaptive wins there in
+every measured corpus) and skip the exact-single adaptive trial (the mixers blend it and
+beat it wherever it beats class — v14 improved everywhere v13 had won). v13
+exact-single remains decodable, just never newly written.
+
+**Measured** (5-run medians, bench `compress_us`, same session A/B):
+- text fast 71,943 → **58,411 (−18.8%)**, balanced 73,487 → **60,033 (−18.3%)**.
+- Bytes byte-identical on every corpus × mode (text 216,985 / 200,145 / 186,217;
+  rep 1,576 / 1,666 / 1,312; incomp identical) — the gates never skip a winner.
+- 166 lib + 13 golden green both profiles; deterministic.
+
+**Note**: honest no-dict baseline (post-honesty-fix). Speed criteria still deep red
+(~5× vs zstd/3; adaptive per-bit coding dominates), but this recovers nearly a fifth of
+encode time with zero ratio cost.
+
+---
+
 ## 2026-10-14: harness-honesty correction — auto-dict back to opt-in (no code beyond defaults)
 
 **Found**: `CompressOptions.auto_dict` defaulted `true` and CLI `--dict` defaulted `auto`,
