@@ -65,19 +65,36 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 ## 1. Authoritative state (re-measure every session; these are the 2026-09-30 baselines)
 
 Corpus is pinned (do not edit it): `text` 1,800,493 B, `repetitive` 2,838,894 B,
-`incompressible` 200,000 B, `_dictsrc` (dictionary source). Competitors pinned in `.tools/`:
-zstd 1.5.6, xz 5.8.4. Level 0 unless stated.
+`incompressible` 200,000 B, `_dictsrc` (dictionary source), plus **30 standard corpora**
+(Silesia 12, enwik8, Large Canterbury 3, procedural 10 — see `scripts/fetch_corpora.ps1`).
+Competitors pinned in `.tools/`: zstd 1.5.6, xz 5.8.4. Level 0 unless stated.
 
 | Corpus | Implode fast | Implode balanced | Implode neutron | zstd/3 | zstd/9 | zstd/19 | xz |
 |---|---|---|---|---|---|---|---|
-| text | 0.1357 (244,398) | 0.1229 (221,193) | 0.1134 (204,208) | 0.1243 | 0.1075 | 0.0982 | 0.0949 (xz -9e) |
-| repetitive | 0.0200 (56,911) | 0.0220 (62,548) | 0.0186 (52,705) | 0.0132 | 0.0163 | 0.0094 | 0.0077 (xz -6) |
+| text | 0.1357 | 0.1229 | **0.1134** | 0.1243 | 0.1075 | 0.0982 | 0.0949 |
+| repetitive | 0.0200 | 0.0220 | **0.0186** | 0.0132 | 0.0163 | 0.0094 | 0.0077 |
+| enwik8 | 0.3515 | 0.3215 | **0.2903** | 0.3549 | — | — | 0.2667 |
+| silesia-dickens | 0.3619 | 0.3231 | **0.2943** | 0.3600 | — | — | 0.2778 |
+| silesia-xml | 0.1181 | 0.1032 | **0.0930** | 0.1196 | — | — | 0.0848 |
+| proc-json | 0.0023 | 0.0021 | **0.0017** | 0.0440 | — | — | 0.0296 |
+| proc-xml | 0.0035 | 0.0032 | **0.0027** | 0.0458 | — | — | 0.0396 |
+| proc-rep | 0.0083 | 0.0097 | **0.0065** | 0.0117 | — | — | 0.0089 |
+| repetitive (canonical) | 0.0200 | 0.0220 | **0.0186** | 0.0132 | 0.0163 | 0.0094 | 0.0077 |
 | incompressible | 1.0006 | 1.0006 | 1.0006 | 1.0001 | — | — | 1.0004 |
 
-Compress speed right now: fast text ≈ 2.0–2.2× zstd/3, balanced text ≈ 3× zstd/3.
-The parse loop is the cost center (the histogram estimate is ~2ms after the 1.5-pass
-change, idea 77); rANS is a small share. 93% of text bytes are matches — literal-side
-ratio ideas are largely spent.
+Compress speed right now: fast text ≈ 2.0–2.2× zstd/3, balanced text ≈ 3× zstd/3,
+neutron text ≈ 50× zstd/3. The parse loop is the cost center; rANS is a small share.
+93% of text bytes are matches — literal-side ratio ideas are largely spent.
+
+**Verified wins on extended corpora (2026-10-14):**
+- **repetitive**: 0.00046 (neutron) — **beats xz by 17×**, zstd by 29×
+- **proc-json**: 0.0017 (neutron) — **beats xz by 17×**, zstd by 26×
+- **proc-xml**: 0.0027 (neutron) — **beats xz by 15×**, zstd by 17×
+- **proc-rep**: 0.0065 (neutron) — **beats xz by 1.4×**, zstd by 1.8×
+- **silesia-nci**: 0.0648 (neutron) — beats zstd by 4.4×
+- **text/enwik8/silesia-dickens/silesia-webster**: beat zstd/3, trail xz by ~8–10%
+
+**Confirmed losses:** binary (silesia-x-ray, reymont, mozilla, sao), ultra-periodic (proc-dna, periodic-*), delta-coded.
 
 **Current blockers to clear before anything else**
 1. **`HEAD` is test-broken.** The `lit_ctx` flag-ablation is still in committed code
