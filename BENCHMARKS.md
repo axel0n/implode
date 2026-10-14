@@ -8,6 +8,49 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: segment-adaptive probe — FLAT, v16 NOT built (all configs lose)
+
+**Probe** (SPEC 2026-10-14, ran on `bae0331`, temporary env-gated code in `encode()`,
+removed after): split the seq list into segments, re-encode the adaptive streams
+(lit/len/rep/off, winner variant) per segment with fresh/warm/decayed models. Global
+match history kept (seqs parsed once); only coder models reset. K=1 fresh reproduced
+the shipped adaptive sizes exactly on every run (probe validated). Per-segment stream
+framing varints + boundary bytes counted. Decode mirrored per segment with round-trip
+asserts (no mismatches). Configs: fixed-count {4,8,16} × {fresh,warm,decayed},
+fixed-256 KB-output × 3, content-adaptive (16 KB blocks, 64-bin hists, L1>0.6, cap 16)
+× 3. Boundaries deterministic from seq index / output bytes / transmitted varints.
+
+**Text/neutron** (153,816 seqs, lit mix3, single adaptive 121,186 B; every delta vs single):
+- fixed4: fresh +5,915 / warm +77 / decayed +2,929
+- fixed8: fresh +9,837 / warm +181 / decayed +5,486
+- fixed16: fresh +14,627 / warm +383 / decayed +8,978
+- byte256k (7 segs): fresh +7,154 / warm +154 / decayed +4,323
+- adapt (3 segs, 2 cuts found): fresh +579 / warm +57 / decayed +326
+
+**Text/balanced** (171,316 seqs, lit mix3, single 131,249 B): same shape —
+fixed4 fresh +6,343 / warm +79; fixed16 fresh +15,804 / warm +379; byte256k warm +151;
+adapt/warm +57 (best). **Best anywhere: +57 B (+0.04%).**
+
+**Other content** (balanced): vector.rs (source, 59 KB, lit class): best fixed4/warm
++72 (+1.1%). alice29.txt (prose, 152 KB, lit mix3): best fixed4/warm +74 (+0.2%).
+Cargo.toml (structured, 5 KB, lit class): best fixed4/warm +71 (+3.8% on a 1.9 KB base —
+framing-dominated). Content-adaptive segmenter found 0 cuts on all three (2 on text):
+at 16 KB granularity the content is homogeneous (or the 0.6 threshold is too strict —
+moot, since even oracle boundaries via fixed splits show no prize).
+
+**Speed**: warm ≈ single (framing overhead only); fresh slower (more flushes + restarts);
+decayed pathologically slow (up to 167 ms — `decay()` walks 7.5 MB prob vecs per
+segment; noted so no future build repeats it).
+
+**Verdict** (spec rule: ≥3% to build): FLAT — best +0.04–0.2% on real files, every other
+cell negative. Fresh-model restart cost (3–8%) dwarfs any specialization gain; warm ≈
+single proves the adaptive models already generalize across the file. **v16 NOT built.**
+Next per spec: word-aware built-in dict.
+
+---
+
+---
+
 ## 2026-10-14: trial-pruning for encode speed — KEPT (−19% text encode, bytes identical)
 
 **Built**: gate the literal-coder trials by density (`rich_lits = n_lits >= 8192`).
