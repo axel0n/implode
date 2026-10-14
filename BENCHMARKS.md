@@ -8,6 +8,47 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: Pareto curve vs zstd, Phase 1 (report, no code change)
+
+**Harness**: `scripts/pareto.ps1` (matrix) + `scripts/pareto_plot.ps1` (SVG + crossings),
+`MANIFEST.sha256` (11 files, verified before every run; bench reads only those paths).
+Single thread (affinity mask 0x4 = CPU 2, implode `-j1`, zstd `-T1`, xz is ST), headline
+no-dict, median of 3 runs, every cell hash-roundtripped (script aborts on mismatch —
+385/385 held). Implode Fast/Balanced/Neutron L0 vs zstd 1–19 + ultra 20–22
+(`--long=27`) vs xz 1–9,9e. CSV+SVG in TEMP (regenerable, not committed).
+
+**Where our curve crosses zstd's** (zstd-curve interpolation on bucket medians):
+- **repetitive: outright WIN all modes** (0.0005–0.0006 @ 35–41 MB/s; zstd best 0.0094 —
+  zstd cannot reach our size at any speed; at equal ~40 MB/s we are ~20× smaller).
+- **prose fast/balanced: WIN-size** (0.4012/0.3911 vs zstd 0.4355/0.4106 at equal speed).
+- **Everything else: zstd leads both ways** — mixed-text all modes, source, structured,
+  prose-neutron, incompressible. Text neutron (0.1034 @ 0.6 MB/s) is dominated outright
+  by zstd/22u (0.0981 @ 2.4) and xz/5 (0.0967 @ 5.0).
+
+**Structural findings**:
+- Small files (<10 KB): our fixed overhead (~150–300 B: 56 B header + TLV + table +
+  model tables) vs zstd's ~20 B frame — ratio crushed before coding starts.
+- Incompressible: 1.0006 vs 1.0001 (C9 marginal fail stands — 121 B header on 200 KB).
+- Decode MB/s in this rig are spawn-diluted (~25–32 ms spawn vs ms-scale decodes);
+  no decode conclusions drawn here — decode needs the in-process harness.
+- Gaps: no executables anywhere in the repo (BCJ zone unmeasurable without adding
+  files); no 10–100 KB structured sample; xz/8 text-decode cell (7.6 MB/s) looks like
+  noise.
+- Dict contamination note: `_dictsrc` samples are training data for the built-ins, but
+  headline cells are no-dict so the split is clean by construction; applies to future
+  dict-assisted columns (Phase 2E) only.
+- Method deviation: 3-run medians, not 5 (matrix 385 cells; crossings are wide-margin,
+  none borderline).
+
+**Phase 2 attack order per the goal spec**: slow-end premise ("already beat -15..-22 on
+ratio") is FALSE on text — zstd/19 and xz/5 dominate neutron outright. Closest zones:
+prose fast/balanced (extend the WIN-size into WIN-speed via decode/encode speed) and
+text (needs ratio: ~0.005–0.007 to reach zstd/19, ~0.009 to xz/9e).
+
+---
+
+---
+
 ## 2026-10-14: word-aware dictionaries — REVERTED (strict subset, cannot win)
 
 **Built** (then fully reverted): `train_words()` (words + space-joined bigrams/trigrams as
