@@ -1731,10 +1731,12 @@ fn parse_greedy_range(
     let pprof = std::env::var("IMPLODE_PARSE_PROFILE").is_ok();
     let mut t_adv = 0u64;
     let mut t_rep = 0u64;
-    let mut t_walk = 0u64;
+    let mut t_walk_ldm = 0u64;
+    let mut t_walk_chain = 0u64;
     let mut t_choice = 0u64;
     let mut t_lazy = 0u64;
-    let mut t_consume = 0u64;
+    let mut t_consume_emit = 0u64;
+    let mut t_consume_catch = 0u64;
     let mut t_total = 0u64;
     let mut t_prev = if pprof { Some(std::time::Instant::now()) } else { None };
     #[inline]
@@ -1763,9 +1765,13 @@ fn parse_greedy_range(
         }
         let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
         let ldm_hit = ldm.as_ref().and_then(|l| l.find(pos)).filter(|m| m.len as usize >= min_match);
+        if pprof {
+            t_walk_ldm += ns(t0.unwrap());
+        }
+        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
         let mf_hit = mf.best_match(pos).filter(|m| m.len as usize >= min_match);
         if pprof {
-            t_walk += ns(t0.unwrap());
+            t_walk_chain += ns(t0.unwrap());
         }
         let t_choice0 = if pprof { Some(std::time::Instant::now()) } else { None };
 
@@ -1915,7 +1921,7 @@ fn parse_greedy_range(
             prev_was_lit = true;
             pos += 1;
             if pprof {
-                t_consume += ns(t_consume0.unwrap());
+                t_consume_emit += ns(t_consume0.unwrap());
             }
             continue;
         };
@@ -1925,7 +1931,7 @@ fn parse_greedy_range(
             prev_was_lit = true;
             pos += 1;
             if pprof {
-                t_consume += ns(t_consume0.unwrap());
+                t_consume_emit += ns(t_consume0.unwrap());
             }
             continue;
         }
@@ -1940,13 +1946,17 @@ fn parse_greedy_range(
                 prev_off = off;
                 // Everything the token covers is not in the tables yet; `pos` itself was
                 // inserted at the top of the loop.
+                let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
                 mf.catch_up(pos + 1, pos + used as usize);
                 if let Some(l) = ldm.as_mut() {
                     l.advance_to(pos + used as usize);
                 }
+                if let Some(t) = t_catch0 {
+                    t_consume_catch += ns(t);
+                }
                 pos += used as usize;
                 if pprof {
-                    t_consume += ns(t_consume0.unwrap());
+                    t_consume_emit += ns(t_consume0.unwrap());
                 }
                 continue;
             }
@@ -1986,26 +1996,36 @@ fn parse_greedy_range(
             }
         }
         // `pos` itself is already in the tables; everything it covers is not.
+        let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
         mf.catch_up(pos + 1, pos + len as usize);
         if let Some(l) = ldm.as_mut() {
             l.advance_to(pos + len as usize);
         }
+        if let Some(t) = t_catch0 {
+            t_consume_catch += ns(t);
+        }
         pos += len as usize;
         if pprof {
-            t_consume += ns(t_consume0.unwrap());
+            t_consume_emit += ns(t_consume0.unwrap());
         }
     }
     if pprof {
+        // walk/consume are split so matcher work (chain walk, catch-up inserts) reads
+        // separately from decision/emission work; that split is what A1-A3 price against.
+        let t_walk = t_walk_ldm + t_walk_chain;
+        let t_consume = t_consume_emit + t_consume_catch;
         let t_other = t_total.saturating_sub(t_adv + t_rep + t_walk + t_choice + t_lazy + t_consume);
         eprintln!(
-            "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk={:.1}ms choice={:.1}ms lazy={:.1}ms consume={:.1}ms other={:.1}ms total={:.1}ms",
+            "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk_ldm={:.1}ms walk_chain={:.1}ms choice={:.1}ms lazy={:.1}ms emit={:.1}ms catchup={:.1}ms other={:.1}ms total={:.1}ms",
             end - start,
             t_adv as f64 / 1e6,
             t_rep as f64 / 1e6,
-            t_walk as f64 / 1e6,
+            t_walk_ldm as f64 / 1e6,
+            t_walk_chain as f64 / 1e6,
             t_choice as f64 / 1e6,
             t_lazy as f64 / 1e6,
-            t_consume as f64 / 1e6,
+            t_consume_emit as f64 / 1e6,
+            t_consume_catch as f64 / 1e6,
             t_other as f64 / 1e6,
             t_total as f64 / 1e6,
         );
