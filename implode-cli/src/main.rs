@@ -66,7 +66,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     version,
     about = "Implode Engine: a general purpose data compressor (.vdx)",
     long_about = "Implode Engine — compress, decompress and benchmark data using the .vdx container.\n\n\
-                  Three modes: fast (speed), balanced (default) and neutron (max ratio)."
+                  Three modes: fast (speed), balanced (default) and neutron (long-range, repetitive, dict-assisted)."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -113,7 +113,8 @@ struct CompressArgs {
     /// Encoder mode.
     #[arg(short, long, value_enum, default_value_t = ModeArg::Balanced)]
     mode: ModeArg,
-    /// Effort within the mode, 0..=9.
+    /// Effort within the mode, 0..=9. 0 means the mode default (Fast/Balanced 0,
+    /// Neutron 2 — the ratio/time knee; pass an explicit 1 to force Neutron L1).
     #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
     level: u8,
     /// Allow lossy compression. v0.1 stores the parameters but is lossless end to end.
@@ -226,7 +227,14 @@ struct DictTrainArgs {
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let (data, input_name) = read_input(&a.input)?;
 
-    let mut opts = CompressOptions::new(a.mode.into(), a.level);
+    // Level 0 is the mode default: Fast/Balanced stay at 0, Neutron uses 2 (the
+    // ratio/time knee — L0→L2 takes ~half the L0→L9 prize for ~1/3 of the max time;
+    // post-L2 gains are <250 B/level on text). Documented on the --level flag.
+    let level = match (a.mode, a.level) {
+        (ModeArg::Neutron, 0) => 2,
+        _ => a.level,
+    };
+    let mut opts = CompressOptions::new(a.mode.into(), level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
     opts.name = input_name.clone();

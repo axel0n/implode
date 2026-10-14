@@ -46,18 +46,24 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: `perf(encode): trial-pruning (-19% text encode, bytes identical)`. Pinned bench true no-dict; 166+13 green; trial-pruning keeps bytes identical (gates never skip a winner). Segment-adaptive probe FLAT (best +0.04%); v16 not built; next: Phase 2 per Pareto report (prose WIN-size extension; text ratio gap 0.005-0.009). Pareto Phase 1 DONE (curve crosses at rep + prose F/B only).
-- **Criteria**: C1 ✅ (166 lib + 13 golden release); C2 ✅ (no regression);
-  **C3 ✅** text best **0.1034 / balanced 0.1112 vs 0.0982/0.1075 (no-dict)**;
-  **C4 ✅** rep 0.0005; **C5 ⚠️** rep ✅, text 0.1034 vs 0.0949 (no-dict, ~9% away);
-  **C6/C7** RED (~5x; trial-pruning recovers ~19% encode); **C8 ❌** ~250 MB/s; **C10 ✅**.
-- **Text pipeline**: auto-dict + adaptive LZMA-style literals (class/exact/mixed, matched
-  context) + adaptive length/offset streams + order-1 flags. Chunk versions v8..v14; all
-  older versions still decode (goldens v1..v14).
-- **Next 3 actions**: 1) extra-bits adaptive probe (bits 28% stream);
-  2) adaptive flags + position states; 3) trial-pruning for C6/C7 speed.
+- **HEAD**: neutron L2 default + repositioning (Track D verdict).
+- **Criteria (honest, no-dict, -j1 where noted)**: C1 GREEN (166+13 both profiles);
+  C3 RED (best 0.1034/L2 0.1028, balanced 0.1112); C4 GREEN (rep 0.0005);
+  C5 RED text (rep ok); C6/C7 RED (~5x; trial-pruning banked -19% encode);
+  C8 RED (~250MB/s CLI; decode rig spawn-diluted); C10 GREEN (opt-in auto -4.3%);
+  C9 marginal fail stands (1.0006 vs 1.0005).
+- **Phase 2 status**: Phase 1 DONE (curve crosses at rep + prose F/B only, 9875c86).
+  A0 DONE (walk_chain top; other=profiler overhead; e4f4f2f). Trial timers kept (2a0fa94).
+  Neutron L2 default set (this commit). A1 NOT started (gated on matcher>25%: walk_chain
+  qualifies as parse-top, but parse is ~1/4 of wall on small files — see turn notes).
+  B: baselines measured (100B:+124B, 1KB:-267, 10KB:-4984, 100KB:-63800); build pending.
+  C: throughput.rs harness built (in-process median-20 + spawn-corrected zstd/xz refs).
+  D: DONE (dominated end to end; knee L2).
+- **Next**: A1 bucketed hash (byte-identical rule) OR trial-prediction (lit ~75% of
+  trial cost); then B compact header; report after A1-A2 and after B.
 - **In-flight**: none (tree clean).
-- **Blockers**: parallel sessions may commit — `git pull --rebase`; never force-push.
+- **Blockers**: parallel session fetching corpora + pushing to master (a45273e landed);
+  untracked corpus/silesia-*, proc-*, enwik8, large-*, fetch scripts are THEIRS — hands off.
 <!-- HANDOFF:END -->
 
 ---

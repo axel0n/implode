@@ -8,6 +8,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: Neutron default L2 + repositioning (Track D verdict)
+
+**Pareto check** (text/all.bin, `-j1`, no-dict — D sweep): L0 186,220 B / 2,641 ms,
+L2 185,165 / 3,444, L9 184,244 / 5,006. L0→L2 takes −1,055 B (0.57%, ~half the L0→L9
+prize) for +30% time; post-L2 gains <250 B/level. Knee confirmed at L2.
+
+**Built**: CLI maps neutron level 0 → 2 (documented on `--level`: "0 = mode default").
+Fast/Balanced L0 untouched. No library change (L0–L9 all still addressable; goldens
+byte-identical). Pinned bench neutron cells move to L2 (ratio −0.57%, time +30%;
+no neutron speed criterion exists, C2 holds as improvement).
+
+**Repositioned**: CLI `long_about` + handbook line: Neutron = long-range, repetitive,
+dict-assisted — its whole text level curve is dominated end to end by zstd/22u
+(0.0981 @ 2.4 MB/s) and xz/5 (0.0967 @ 5.0 MB/s), both faster AND smaller than
+neutron L0 (0.1034 @ 0.6 MB/s). Neutron's job is data where LDM + deep chains win
+(repetitive 20×) and dict-assisted maxima, not plain-text ratio.
+
+---
+
 ## 2026-10-14: trial timers + real-profile verdict (samply blocked, WSL bare)
 
 **Built**: per-trial timers under `IMPLODE_PROFILE` (`trial!` macro, 11 slots, one now()
