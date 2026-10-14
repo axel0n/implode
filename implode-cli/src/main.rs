@@ -122,8 +122,8 @@ struct CompressArgs {
     /// Lossy quality, 1..=100. Implies --lossy.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
     quality: Option<u8>,
-    /// Dictionary: `auto` (trial-select, default), `none`, `text`, `prose`, `code`, `rust`, or a path to a .dict file.
-    #[arg(long, default_value = "auto")]
+    /// Dictionary: `none` (default, pinned bench), `auto` (trial-select), `text`, `prose`, `code`, `rust`, or a path to a .dict file.
+    #[arg(long, default_value = "none")]
     dict: String,
     /// Worker threads. 0 (the default) means "decide for me".
     #[arg(short = 'j', long, default_value_t = 0)]

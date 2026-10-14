@@ -165,7 +165,7 @@ impl Default for CompressOptions {
             lossy: None,
             threads: 0,
             verify: true,
-            auto_dict: true,
+            auto_dict: false,
             name: String::new(),
         }
     }

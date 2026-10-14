@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: harness-honesty correction — auto-dict back to opt-in (no code beyond defaults)
+
+**Found**: `CompressOptions.auto_dict` defaulted `true` and CLI `--dict` defaulted `auto`,
+so pinned bench `implode/*` rows were auto-selecting id 4 on text. That contradicts the
+binding `DECISIONS.md` row (default-auto stays opt-in; pinned bench stays no-dict) and
+makes every C3/C5 claim since `2d6d944` harness creep: reported text neutron 0.0979 and
+balanced 0.1064–0.1066 were dict-assisted, not core coding.
+
+**Fix**: defaults reverted (`auto_dict: false`, CLI `--dict none`). Bench `None` rows are
+true no-dict again; `--dict auto` remains opt-in for the C10 track.
+
+**Honest re-measure** (level 0, no-dict, this binary):
+- text fast 0.1205 (216,985), balanced 0.1112 (200,145), neutron 0.1034 (186,217).
+- C3 RED (best 0.1034 > 0.0982, balanced 0.1112 > 0.1075). C5-text RED.
+- C10 still GREEN (opt-in auto balanced 0.1064 vs no-dict 0.1112 = −4.3%).
+- Repetitive/incompressible unchanged (auto-selects none there).
+- 166 lib + 13 golden green.
+
+**Lesson**: all post-`2d6d944` ratio deltas must be re-read as dict-assisted; the core
+coding task (v8–v15 adaptive work) still stands on its no-dict merits below.
+
+---
+
 ## 2026-10-11: mixed-order adaptive literals, chunk v14 — KEPT (C3 MET)
 
 **Built**: `MixedLitModel` — blends the class-based and exact-previous-byte adaptive models
