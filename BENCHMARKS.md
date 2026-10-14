@@ -8,6 +8,47 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: Track C in-process harness + fixed-cost fit + neutron-L2/trial data
+
+**Built**: `implode-core/examples/throughput.rs` — warm in-process compress/decompress,
+threads=1, verify outside timing, median of N (default 20). `--ref` adds spawned
+zstd/19 + xz/6 + xz/9e columns with spawn subtraction (26/25 ms .NET medians) and
+memory-only I/O (no timed disk writes). Decode always runs on a fixed fresh-text blob
+(distinct `_dictsrc` files to ≥8 MB): repeat-staging measured memcpy-regime (xz 2.2 GB/s
+absurdity), distinct bytes keep it representative. Ratio always from the real file.
+
+**Measured** (text/all.bin, in-process):
+- compress: Fast 0.1204 @ 63–68 ms, Balanced 0.1111 @ ~70 ms, Neutron 0.1034 @ 2.34 s.
+- decode (fresh 8 MB): Fast **76**, Balanced **92**, Neutron **100 MB/s**. Fast decodes
+  slowest: 129K vs 106K literals (greedy emits +21% literals; range-coded literals
+  dominate decode) — structural, confirmed twice.
+- refs: xz/6 ≈ 507, xz/9e ≈ 540 MB/s (clean); zstd decode faster than the spawn floor
+  on every input tried (only lower bounds: >300–600 MB/s). **C8 lost ~5× to xz, more
+  to zstd.** Small-file ref cells are spawn-noise; read ≥1 MB rows only.
+
+**Fixed-cost fit** (prose prefixes, Fast L5, in-process): 1 KB 0.32 ms, 10 KB 1.19 ms,
+100 KB 13.99 ms (7.3 MB/s), 1 MB 41 ms, 10 MB 369 ms (29 MB/s). Phase split: 100 KB =
+parse 3.8 + encode 12.0 ms; 10 MB = parse 168 + encode 182 ms (hist 0, fast skips it).
+Fitted intercept ≈ 0.3 ms — **no large fixable constant exists** (table zeroing is
+sub-ms). The 7→29 MB/s slope change is lit-density: small files are literal-heavy
+(cold tables, no byte-skipping) and pay full trial cost per literal; large files skip
+bytes via matches. Fix direction is trial cost, not init cost.
+
+**Trial split** (trial-profile, `-j1`): lit class/mix/mix3 dominate — alice29
+1.9/4.6/5.5 ms, 10 MB chunk 4.1/8.1/9.3 ms, neutron 4.8/7.5/9.3 ms (≈70–75% of trial
+cost); flags ~3 ms, len/off adaptive ~4–6 ms total. Item-4 prize: predicting the lit
+winner from a prefix cuts lit trials ~65% (≈10–15% wall on encode-heavy inputs, ~1%
+on neutron where DP dominates).
+
+**Track B status**: NOT built. Baselines: 100 B → 224 B (+124), 1 KB → 757, 10 KB → 5256,
+100 KB → 38600 (Fast L5). Design queued: compat header variant (flag bit, varint sizes,
+4 B checksum, omit TLV + chunk table on single-chunk), FORMAT_VERSION bump, golden for
+old versions. Target ≤60 B fixed on <10 KB files.
+
+---
+
+---
+
 ## 2026-10-14: Neutron default L2 + repositioning (Track D verdict)
 
 **Pareto check** (text/all.bin, `-j1`, no-dict — D sweep): L0 186,220 B / 2,641 ms,

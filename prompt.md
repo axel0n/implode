@@ -46,24 +46,25 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: neutron L2 default + repositioning (Track D verdict).
-- **Criteria (honest, no-dict, -j1 where noted)**: C1 GREEN (166+13 both profiles);
-  C3 RED (best 0.1034/L2 0.1028, balanced 0.1112); C4 GREEN (rep 0.0005);
-  C5 RED text (rep ok); C6/C7 RED (~5x; trial-pruning banked -19% encode);
-  C8 RED (~250MB/s CLI; decode rig spawn-diluted); C10 GREEN (opt-in auto -4.3%);
-  C9 marginal fail stands (1.0006 vs 1.0005).
-- **Phase 2 status**: Phase 1 DONE (curve crosses at rep + prose F/B only, 9875c86).
-  A0 DONE (walk_chain top; other=profiler overhead; e4f4f2f). Trial timers kept (2a0fa94).
-  Neutron L2 default set (this commit). A1 NOT started (gated on matcher>25%: walk_chain
-  qualifies as parse-top, but parse is ~1/4 of wall on small files — see turn notes).
-  B: baselines measured (100B:+124B, 1KB:-267, 10KB:-4984, 100KB:-63800); build pending.
-  C: throughput.rs harness built (in-process median-20 + spawn-corrected zstd/xz refs).
-  D: DONE (dominated end to end; knee L2).
-- **Next**: A1 bucketed hash (byte-identical rule) OR trial-prediction (lit ~75% of
-  trial cost); then B compact header; report after A1-A2 and after B.
+- **HEAD**: Track C harness + fixed-cost fit (this commit).
+- **Criteria (honest, no-dict)**: C1 GREEN (166+13 both profiles); C3 RED (0.1034/L2
+  0.1028 vs 0.0982; balanced 0.1112); C4 GREEN (rep 0.0005); C5 RED text (rep ok);
+  C6/C7 RED (~2-5x single-thread; trial-pruning banked -19% encode);
+  C8 RED (in-process fresh-text decode F76/B92/N100 MB/s vs xz 500+, zstd lower-bound
+  300-600+); C10 GREEN; C9 marginal fail (1.0006).
+- **Phase 2 status**: Phase 1 DONE (rep + prose F/B crossings only). A0 DONE (walk_chain
+  top; other=profiler overhead). Trial timers kept. Neutron L2 default set. Track C
+  DONE (throughput.rs: in-process median-20 + spawn-corrected refs + fresh-blob decode).
+  Fixed-cost fit DONE (intercept ~0.3ms; slope is lit-density, no fixable constant).
+  B: baselines only (100B:+124B); build pending. A1 QUEUED (matcher ~30% of parse but
+  walk_chain alone ~10% — trial-prediction first: lit trials ~75% of trial cost).
+  D: DONE (neutron dominated end to end; knee L2).
+- **Next**: lit-winner prediction from 64KB prefix (bytes-lost must be ~0); then B
+  compact header; report after A1-A2 and after B per spec order.
 - **In-flight**: none (tree clean).
-- **Blockers**: parallel session fetching corpora + pushing to master (a45273e landed);
-  untracked corpus/silesia-*, proc-*, enwik8, large-*, fetch scripts are THEIRS — hands off.
+- **Blockers**: parallel session active (own corpora commits landing: a45273e);
+  their untracked corpus/*/scripts files are hands-off. Release target dir is
+  lock-contended — use CARGO_TARGET_DIR=C:\Users\porta\AppData\Local\Temp\itarget for local release builds.
 <!-- HANDOFF:END -->
 
 ---
