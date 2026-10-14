@@ -8,6 +8,34 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: word-aware dictionaries — REVERTED (strict subset, cannot win)
+
+**Built** (then fully reverted): `train_words()` (words + space-joined bigrams/trigrams as
+candidates; same `df*(len-cost)` scoring and majority-fresh selection via an exact-motion
+`assemble_payload`/`train_preamble` extraction) + `--dict-train --words` + 2 unit tests.
+
+**Measured** (128 KiB, `_dictsrc/text`, text/all.bin, explicit `--dict`, `--no-verify`):
+- id4 (rust): balanced **0.1064**, neutron **0.0979**.
+- words128: balanced 0.1092 (**+2.6%**), neutron 0.1010 (**+3.2%**). LOSES both modes.
+- raw128 retrain (same method/corpus): balanced 0.1064 — ties id4, confirming the
+  refactor extraction was behavior-preserving.
+- raw256 text+prose: balanced 0.1082 (worse), neutron 0.0991 (worse).
+
+**Why it loses**: word-aligned candidates are a strict subset of raw substrings under
+identical scoring — raw already considers every whole word, plus the indented
+boilerplate (`    return`, `        let`) that actually matches source. Single-space
+phrase normalization mismatches indented code. No scoring/allocation difference can
+recover coverage that was excluded at the candidate stage.
+
+**Verdict**: no new built-in id ships; id4 stands (three independent retrains fail to beat
+it: words −2.6%, raw-retrain tie, raw256-broader worse). Fully reverted per §4 (no
+half-states); 15 dict tests green. The dict track's remaining headroom is exotic
+variants only (indentation-aware phrases — unmeasured, speculative).
+
+---
+
+---
+
 ## 2026-10-14: segment-adaptive probe — FLAT, v16 NOT built (all configs lose)
 
 **Probe** (SPEC 2026-10-14, ran on `bae0331`, temporary env-gated code in `encode()`,
