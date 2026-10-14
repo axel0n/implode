@@ -8,6 +8,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-14: trial timers + real-profile verdict (samply blocked, WSL bare)
+
+**Built**: per-trial timers under `IMPLODE_PROFILE` (`trial!` macro, 11 slots, one now()
+pair per trial block — no inflation issue). Kept as diagnostics alongside parse timers.
+
+**Measured** (trial-profile, `-j1`, no-dict):
+- alice29 fast L5: lit class 1.9 / mix 4.6 / mix3 5.5 ms; flags ~1.1, len/off ~1.1.
+- alice29 balanced L5: class 1.8 / mix 3.3 / mix3 4.5.
+- 10 MB balanced L5 (single chunk): class 4.1 / mix 8.1 / mix3 9.3; len+off ~6; flags 3.
+- text neutron L0: class 4.8 / mix 7.5 / mix3 9.3; len+off ~4.6; flags 3.
+- Lit adaptive trials ≈ 70–75% of trial cost; mix+mix3 ≈ 2/3 of that.
+
+**Real profiler verdict**: samply installs but cannot run (needs xperf/WPT, absent);
+WSL2/Ubuntu present but bare (no rust, no valgrind — provisioning + build + 20–50×
+callgrind ≈ an hour for 4 configs). Deferred. Instead: calibrated in-tree ranking
+(pprof wall +54%: 101.3 vs 65.8 ms, so absolutes ~1.5× inflated, ranking preserved)
+plus these zero-overhead trial splits. Top-5 hot spots (Track A target, prose):
+walk_chain > emit > adv ≈ rep > walk_ldm/choice/lazy; catchup tiny (0.7 ms).
+
+---
+
+---
+
 ## 2026-10-14: Comprehensive standard corpora benchmark (no code change)
 
 **Harness**: `target/release/implode.exe bench --corpus . --modes fast --modes balanced --modes neutron --level 0 --zstd-levels 3 --xz-presets '-6'`

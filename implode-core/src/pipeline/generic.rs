@@ -2830,37 +2830,65 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut flag_order1 = false;
     let mut flag_models: Vec<u8> = Vec::new();
 
+    // Trial timers (diagnostic only, IMPLODE_PROFILE): one now() pair per trial block,
+    // i.e. ~11 syscalls per chunk — no inflation issue unlike the per-iteration parse
+    // timers. Slots: 0 flag0, 1 flag1, 2 lit_rans, 3 lit_huff, 4 lit_class, 5 lit_mix,
+    // 6 lit_mix3, 7 len_rans, 8 len_adapt, 9 off_rans, 10 off_adapt. Gated trials read
+    // 0.0 without extra branches in hot code (the env check runs once per chunk).
+    let tprof = std::env::var("IMPLODE_PROFILE").is_ok();
+    let mut tt = [0u64; 11];
+    macro_rules! trial {
+        ($slot:expr, $body:block) => {{
+            let t0 = if tprof {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            let r = $body;
+            if let Some(t) = t0 {
+                tt[$slot] += t.elapsed().as_nanos() as u64;
+            }
+            r
+        }};
+    }
+
     let flag_syms: Vec<usize> = flags.iter().map(|&f| f as usize).collect();
     if !flag_syms.is_empty() {
         // Order-0 rANS: one model for all flags.
-        let mut enc0 = RansEncoder::default();
-        enc0.put_run(&flag_syms, |_| &models.flag);
-        let rans0 = enc0.finish()?;
-        let mut tab0 = Vec::new();
-        models.flag.write(&mut tab0);
+        let (rans0, tab0) = trial!(0, {
+            let mut enc0 = RansEncoder::default();
+            enc0.put_run(&flag_syms, |_| &models.flag);
+            let rans0 = enc0.finish()?;
+            let mut tab0 = Vec::new();
+            models.flag.write(&mut tab0);
+            (rans0, tab0)
+        });
 
         // Order-1: one model per previous flag. Same symbols, cheaper bits where flags
         // cluster (runs of literals / matches). Trial-coded against order-0 and kept only
         // when stream + tables is smaller, so it can never enlarge a chunk.
-        let mut hists = [[0u32; flags::N]; flags::N];
-        let mut ctxs: Vec<usize> = Vec::with_capacity(flags.len());
-        {
-            let mut prev = 0usize;
-            for &f in &flags {
-                hists[prev][f as usize] += 1;
-                ctxs.push(prev);
-                prev = f as usize;
+        let (rans1, tab1) = trial!(1, {
+            let mut hists = [[0u32; flags::N]; flags::N];
+            let mut ctxs: Vec<usize> = Vec::with_capacity(flags.len());
+            {
+                let mut prev = 0usize;
+                for &f in &flags {
+                    hists[prev][f as usize] += 1;
+                    ctxs.push(prev);
+                    prev = f as usize;
+                }
             }
-        }
-        let models1: Vec<Model> =
-            hists.iter().map(|h| Model::from_histogram(flags::N, h)).collect();
-        let mut enc1 = RansEncoder::default();
-        enc1.put_run(&flag_syms, |i| &models1[ctxs[i]]);
-        let rans1 = enc1.finish()?;
-        let mut tab1 = Vec::new();
-        for m in &models1 {
-            m.write(&mut tab1);
-        }
+            let models1: Vec<Model> =
+                hists.iter().map(|h| Model::from_histogram(flags::N, h)).collect();
+            let mut enc1 = RansEncoder::default();
+            enc1.put_run(&flag_syms, |i| &models1[ctxs[i]]);
+            let rans1 = enc1.finish()?;
+            let mut tab1 = Vec::new();
+            for m in &models1 {
+                m.write(&mut tab1);
+            }
+            (rans1, tab1)
+        });
 
         if rans1.len() + tab1.len() < rans0.len() + tab0.len() {
             flag_order1 = true;
@@ -2883,40 +2911,44 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // Skip them on dense streams; sparse streams trial everything (cheap there, and
         // rANS/Huffman genuinely win on repetitive data).
         let rich_lits = lits.len() >= 8192;
-        let (rans_lit, rans_tables) = if rich_lits {
-            (Vec::new(), Vec::new())
-        } else {
-            let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
-            let mut enc = RansEncoder::default();
-            enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
-            let r = enc.finish()?;
-            let mut t = Vec::new();
-            models.write_lit(&mut t);
-            (r, t)
-        };
+        let (rans_lit, rans_tables) = trial!(2, {
+            if rich_lits {
+                (Vec::new(), Vec::new())
+            } else {
+                let lit_syms: Vec<usize> = lits.iter().map(|&v| (v & 0xFF) as usize).collect();
+                let mut enc = RansEncoder::default();
+                enc.put_run(&lit_syms, |i| &models.lit[ctx_of(lits[i])]);
+                let r = enc.finish()?;
+                let mut t = Vec::new();
+                models.write_lit(&mut t);
+                (r, t)
+            }
+        });
 
         // Alternative: per-context Huffman tables (chunk v8). Dense streams skip this
         // trial (see the `rich_lits` gate above): adaptive wins there in every measured
         // corpus, and tree-building plus encoding is pure overhead.
-        let huff = if rich_lits {
-            (Vec::new(), Vec::new())
-        } else {
-            let n_ctx = 1usize << bits;
-            let mut hists = vec![[0u32; 256]; n_ctx];
-            for &v in &lits {
-                hists[ctx_of(v)][(v & 0xFF) as usize] += 1;
+        let huff = trial!(3, {
+            if rich_lits {
+                (Vec::new(), Vec::new())
+            } else {
+                let n_ctx = 1usize << bits;
+                let mut hists = vec![[0u32; 256]; n_ctx];
+                for &v in &lits {
+                    hists[ctx_of(v)][(v & 0xFF) as usize] += 1;
+                }
+                let codecs: Vec<HuffmanCodec> =
+                    hists.iter().map(|h| HuffmanCodec::new(h)).collect();
+                let mut w = BitWriter::new();
+                for &v in &lits {
+                    codecs[ctx_of(v)].encode_into(&mut w, (v & 0xFF) as u8)?;
+                }
+                let lit_bytes = w.finish();
+                let mut tables = Vec::new();
+                serialize_tables(&codecs, &mut tables);
+                (lit_bytes, tables)
             }
-            let codecs: Vec<HuffmanCodec> =
-                hists.iter().map(|h| HuffmanCodec::new(h)).collect();
-            let mut w = BitWriter::new();
-            for &v in &lits {
-                codecs[ctx_of(v)].encode_into(&mut w, (v & 0xFF) as u8)?;
-            }
-            let lit_bytes = w.finish();
-            let mut tables = Vec::new();
-            serialize_tables(&codecs, &mut tables);
-            (lit_bytes, tables)
-        };
+        });
 
         // Alternative: adaptive binary range coder (chunk v10, LZMA-style). No tables are
         // transmitted — the model is rebuilt identically by the decoder — so it competes
@@ -2926,7 +2958,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // costs a full range encode (mixers 2-3x). Trial them only when there are enough
         // literals to amortize adaptation. The class model always runs (`rich_lits`
         // is defined with the rANS/Huffman gate above).
-        let adaptive_lit_class = {
+        let adaptive_lit_class = trial!(4, {
             let n_ctx = 1usize << bits;
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut model = crate::entropy::rc::LitModel::new(n_ctx);
@@ -2935,7 +2967,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8, matched);
             }
             rc.finish()
-        };
+        });
         // Start from the class model; richer models trial only on dense streams.
         // Note: the exact-single model is NOT trialed separately on dense streams: the
         // mixed models blend it, and in every measured corpus the mixer beats exact-single
@@ -2947,7 +2979,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         let mut mix = false;
         // Third: mixed-order (blend the class and exact models per bit); dense only.
         if rich_lits {
-            let adaptive_mix = {
+            let adaptive_mix = trial!(5, {
                 let n_ctx = 1usize << bits;
                 let mut rc = crate::entropy::rc::RangeEncoder::new();
                 let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
@@ -2956,7 +2988,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                     model.encode(&mut rc, ctx_of(v), lit_actx[i] as usize, (v & 0xFF) as u8, matched);
                 }
                 rc.finish()
-            };
+            });
             if adaptive_mix.len() < adaptive_lit.len() {
                 adaptive_lit = adaptive_mix;
                 exact_ctx = false;
@@ -2966,7 +2998,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // Fourth: 3-model mix (class + exact + order-2); dense only.
         let mut mix3 = false;
         if rich_lits {
-            let adaptive_mix3 = {
+            let adaptive_mix3 = trial!(6, {
                 let n_ctx = 1usize << bits;
                 let mut rc = crate::entropy::rc::RangeEncoder::new();
                 let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
@@ -2982,7 +3014,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                     );
                 }
                 rc.finish()
-            };
+            });
             if adaptive_mix3.len() < adaptive_lit.len() {
                 adaptive_lit = adaptive_mix3;
                 exact_ctx = false;
@@ -3033,20 +3065,23 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // Length streams: rANS (with tables) vs adaptive range coding (no tables). Trial by
     // total footprint; never enlarges.
     {
-        let rans_len = if !len_syms.is_empty() {
-            let mut enc = RansEncoder::default();
-            enc.put_run(&len_syms, |_| &models.len_new);
-            enc.finish()?
-        } else {
-            Vec::new()
-        };
-        let rans_rep = if !rep_syms.is_empty() {
-            let mut enc = RansEncoder::default();
-            enc.put_run(&rep_syms, |_| &models.len_rep);
-            enc.finish()?
-        } else {
-            Vec::new()
-        };
+        let (rans_len, rans_rep) = trial!(7, {
+            let rans_len = if !len_syms.is_empty() {
+                let mut enc = RansEncoder::default();
+                enc.put_run(&len_syms, |_| &models.len_new);
+                enc.finish()?
+            } else {
+                Vec::new()
+            };
+            let rans_rep = if !rep_syms.is_empty() {
+                let mut enc = RansEncoder::default();
+                enc.put_run(&rep_syms, |_| &models.len_rep);
+                enc.finish()?
+            } else {
+                Vec::new()
+            };
+            (rans_len, rans_rep)
+        });
         let mut len_tables = 0usize;
         if !len_syms.is_empty() {
             let mut t = Vec::new();
@@ -3058,7 +3093,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             models.len_rep.write(&mut t);
             len_tables += t.len();
         }
-        let (adapt_len, adapt_rep) = {
+        let (adapt_len, adapt_rep) = trial!(8, {
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut m = crate::entropy::rc::BitTreeModel::new(1, 7);
             for &s in &len_syms {
@@ -3071,7 +3106,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 m2.encode(&mut rc2, 0, s);
             }
             (a, rc2.finish())
-        };
+        });
         let rans_total = rans_len.len() + rans_rep.len() + len_tables;
         let adapt_total = adapt_len.len() + adapt_rep.len();
         if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
@@ -3086,13 +3121,15 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
 
     {
         let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
-        let rans_off = if !off_syms.is_empty() {
-            let mut enc = RansEncoder::default();
-            enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
-            enc.finish()?
-        } else {
-            Vec::new()
-        };
+        let rans_off = trial!(9, {
+            if !off_syms.is_empty() {
+                let mut enc = RansEncoder::default();
+                enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
+                enc.finish()?
+            } else {
+                Vec::new()
+            }
+        });
         let mut off_tables = 0usize;
         if !off_syms.is_empty() {
             for m in &models.off {
@@ -3101,14 +3138,14 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 off_tables += t.len();
             }
         }
-        let adapt_off = {
+        let adapt_off = trial!(10, {
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut m = crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8);
             for &v in &offs {
                 m.encode(&mut rc, ctx_of(v), (v & 0xFF) as usize);
             }
             rc.finish()
-        };
+        });
         if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
             off_adapt = true;
             stats.stream_off += put_stream(&mut out, &adapt_off) as u64;
@@ -3121,6 +3158,22 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     stats.stream_rep += put_stream(&mut out, &rep_out) as u64;
 
     stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
+    if tprof {
+        eprintln!(
+            "[trial-profile] flag0={:.1}ms flag1={:.1}ms lit_rans={:.1}ms lit_huff={:.1}ms lit_class={:.1}ms lit_mix={:.1}ms lit_mix3={:.1}ms len_rans={:.1}ms len_adapt={:.1}ms off_rans={:.1}ms off_adapt={:.1}ms",
+            tt[0] as f64 / 1e6,
+            tt[1] as f64 / 1e6,
+            tt[2] as f64 / 1e6,
+            tt[3] as f64 / 1e6,
+            tt[4] as f64 / 1e6,
+            tt[5] as f64 / 1e6,
+            tt[6] as f64 / 1e6,
+            tt[7] as f64 / 1e6,
+            tt[8] as f64 / 1e6,
+            tt[9] as f64 / 1e6,
+            tt[10] as f64 / 1e6,
+        );
+    }
     Ok(EncodedStreams {
         bytes: out,
         lit_huffman,
