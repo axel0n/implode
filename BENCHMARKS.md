@@ -6,6 +6,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: trial prediction (item 1) — DONE as per-mode champion (`61bc509`)
+
+**Strided-sample prediction REJECTED**: sample margins razor-thin everywhere
+(0.6–2.8% on text/incomp) while full-run gaps are sub-1% — no threshold separates
+reliably, and the 3 sample trials cost more than they save.
+
+**Kept instead**: fast/balanced dense chunks run the mix3 champion only; neutron
+dense keeps all three full trials; sparse unchanged (class only). Encoder-only,
+no wire change. Validation (temporary `IMPLODE_PRED_PROBE`, since removed):
+fast/balanced champ loss **+0B** on all 4 dense streams (text, sourcetree.tar,
+6 MB concatenated Rust, incompressible); neutron champ=mixed would lose
++170–2180B, hence full trials kept. Small-file probe losses (+39–239B) are
+hypothetical only — those chunks are sparse (<8192 lits) and still run class.
+
+**Bytes**: identical everywhere (text fast 216807, balanced 200058, neutron 185165;
+rep 1517/1617; incomp 200124). **Time** (text/all.bin, -j1, medians of 5):
+fast 79.8→67.2 ms (−15.8%), balanced 90.2→75.2 ms (−16.6%), neutron unchanged.
+`IMPLODE_PROFILE` confirms lit_class/lit_mix 0.0 ms, lit_mix3 11.4 ms on balanced.
+`cargo test --workspace` green both profiles (166 lib + 13 golden).
+
+---
+
 ---
 
 ## 2026-10-15: repetitive-claim validation (item 3) — WIN is real but narrow
