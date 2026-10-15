@@ -166,3 +166,17 @@ fn version_14_mixed_literals_still_decode() {
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v14 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v14 round trip diverged");
 }
+
+/// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
+/// fixed header + TLV + chunk table, version field 1): format generation 2
+/// readers must still accept it. Frozen with the last v1-writing encoder
+/// (balanced, `--dict none`); the payload is `fixture.bin`.
+#[test]
+fn container_v1_full_header_still_decodes() {
+    let file = include_bytes!("data/container_v1_full.vdx");
+    assert_eq!(&file[0..4], b"VDX1");
+    assert_eq!(u16::from_le_bytes([file[4], file[5]]), 1);
+    let want = include_bytes!("data/fixture.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v1 container decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v1 container round trip diverged");
+}

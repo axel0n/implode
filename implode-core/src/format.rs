@@ -1,17 +1,35 @@
 //! `.vdx` container: header serialisation, chunk table, TLV extensions.
 //!
-//! The byte-level diagram lives in `FORMAT.md` at the repository root; this module is
+//! The byte-level overview lives in `ARCHITECTURE.md` §8; this module is
 //! the normative implementation of it.
 //!
 //! Everything here is little-endian so the format is trivially portable.
 
 use crate::{format_err, Error, Result};
+use crate::pipeline::generic::{get_varint, put_varint};
 
 /// File magic. `VDX1` = Implode Engine container, format generation 1.
 pub const MAGIC: [u8; 4] = *b"VDX1";
 
+/// Compact-container magic (format generation 2, tiny single-chunk files).
+/// `vx` = "VDX tiny". The two-byte form can never collide with [`MAGIC`]:
+/// `from_bytes` checks the four-byte magic first, so a file starting with `vx..`
+/// is compact and anything starting with `VDX1` is a full header.
+pub const COMPACT_MAGIC: [u8; 2] = *b"vx";
+
+/// Largest original size eligible for the compact container: files up to 10 KiB.
+/// (Compact overhead is ~15 B at any size, so the gate is about keeping the
+/// *feature* tiny-file-only, not about a size-dependent cost.)
+pub const COMPACT_MAX_ORIGINAL: u64 = 10 * 1024;
+
 /// Format version this build reads and writes.
-pub const FORMAT_VERSION: u16 = 1;
+///
+/// 1 = the original 56-byte fixed header + TLV + chunk table. 2 = same full
+/// layout (version field reads 2) *plus* the compact `vx` container for tiny
+/// files. Readers accept both; old (v1) readers reject v2 files at the version
+/// gate, which is the point of the gate. See `tests/golden.rs`
+/// (`container_v1_full.vdx`) for the frozen v1-decode anchor.
+pub const FORMAT_VERSION: u16 = 2;
 
 /// Size of the fixed header: magic + all version-1 fields, padding included.
 pub const FIXED_HEADER_LEN: usize = 56;
@@ -349,7 +367,7 @@ impl ChunkEntry {
 /// Field offsets are documented on [`Header::FIXED_LAYOUT`] and mirrored in `FORMAT.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
-    /// Format version (always [`FORMAT_VERSION`] in v0.1).
+    /// Format version (1 = original full header; 2 = full header or compact `vx`).
     pub version: u16,
     /// Content class, decided by the routing layer.
     pub content_type: ContentType,
@@ -458,11 +476,94 @@ impl Header {
         out
     }
 
+    /// Serialise as the compact tiny-file container, or `None` when this header
+    /// is not eligible.
+    ///
+    /// Wire layout (all integers little-endian, sizes LEB128):
+    /// ```text
+    /// "vx" | flags u8 | content|mode<<3 u8 | varint original_size
+    ///      | varint compressed_size | varint dict_id | u64 checksum | body...
+    /// ```
+    /// The chunk table is gone (exactly one chunk, at offset 0, is the only thing
+    /// expressible) and the informational TLVs (pipeline / source-format / encoder)
+    /// are dropped — decode never reads them; only `-v` display does, and it skips
+    /// absent tags. The checksum stays a full 8 bytes: shrinking it would fork the
+    /// verify path to save 4 bytes, a bad trade.
+    ///
+    /// Eligibility (checked here, so writer and reader agree by construction):
+    /// exactly one chunk at offset 0 whose sizes match the header totals,
+    /// original size below [`COMPACT_MAX_ORIGINAL`], no dictionary, no lossy
+    /// params, and no dictionary-fingerprint TLV (whose absence would downgrade
+    /// a wrong-dictionary decode from a loud error to silent corruption).
+    pub fn to_compact_bytes(&self) -> Option<Vec<u8>> {
+        if self.chunks.len() != 1 {
+            return None;
+        }
+        let c = self.chunks[0];
+        if c.original_offset != 0
+            || c.original_size as u64 != self.original_size
+            || c.compressed_size as u64 != self.compressed_size
+        {
+            return None;
+        }
+        if self.original_size > COMPACT_MAX_ORIGINAL {
+            return None;
+        }
+        if self.dict_id != 0 || self.lossy.is_some() || self.flags & flag::LOSSY != 0 {
+            return None;
+        }
+        if self
+            .extra
+            .iter()
+            .any(|(t, _)| *t == tlv::DICT_FINGERPRINT || *t == tlv::LOSSY_PARAMS)
+        {
+            return None;
+        }
+        let cm = (self.content_type as u8) | ((self.mode as u8) << 3);
+        if self.content_type as u8 > 0x07 || self.mode as u8 > 0x03 {
+            return None; // future enum values ride the full header until compact learns them
+        }
+        let mut out = Vec::with_capacity(16);
+        out.extend_from_slice(&COMPACT_MAGIC);
+        out.push(self.flags);
+        out.push(cm);
+        put_varint(&mut out, self.original_size);
+        put_varint(&mut out, self.compressed_size);
+        put_varint(&mut out, self.dict_id as u64);
+        out.extend_from_slice(&self.checksum.to_le_bytes());
+        Some(out)
+    }
+
     /// Parse a header from the start of `b`.
     ///
     /// Returns the header and the byte offset at which the body starts. The rest of `b`
     /// may be anything (the caller decides how much is body).
+    ///
+    /// Dispatches on magic: `VDX1` parses as a full header (format 1 or 2),
+    /// `vx` parses as a compact tiny-file header (format 2). Anything else is
+    /// [`Error::BadMagic`]; inputs too short to even hold a magic read fail as
+    /// truncated.
     pub fn from_bytes(b: &[u8]) -> Result<(Header, usize)> {
+        if b.len() >= MAGIC.len() && b[..MAGIC.len()] == MAGIC {
+            return Self::from_full_bytes(b);
+        }
+        if b.len() >= COMPACT_MAGIC.len() && b[..COMPACT_MAGIC.len()] == COMPACT_MAGIC {
+            return Self::from_compact_bytes(b);
+        }
+        if b.len() < MAGIC.len() {
+            return Err(format_err(format!(
+                "input is {} bytes, too short to be a .vdx container (need >= {})",
+                b.len(),
+                MAGIC.len()
+            )));
+        }
+        let magic: [u8; 4] = b[0..4].try_into().unwrap();
+        Err(Error::BadMagic(magic))
+    }
+
+    /// Parse a full (`VDX1`-magic) header. Format 1 and format 2 share the layout;
+    /// only the version field differs.
+    fn from_full_bytes(b: &[u8]) -> Result<(Header, usize)> {
         if b.len() < FIXED_HEADER_LEN {
             return Err(format_err(format!(
                 "input is {} bytes, too short to be a .vdx container (need >= {FIXED_HEADER_LEN})",
@@ -563,6 +664,63 @@ impl Header {
             dict_id,
             chunks,
             extra,
+        };
+        Ok((header, header_len))
+    }
+
+    /// Parse a compact (`vx`-magic) header. Single chunk at offset 0 by
+    /// construction; sizes over `u32` are corruption, not a bigger file.
+    fn from_compact_bytes(b: &[u8]) -> Result<(Header, usize)> {
+        let mut p = b
+            .get(COMPACT_MAGIC.len()..)
+            .ok_or_else(|| format_err("truncated compact header"))?;
+        if p.len() < 2 {
+            return Err(format_err("truncated compact header"));
+        }
+        let flags = p[0];
+        let cm = p[1];
+        p = &p[2..];
+        let content_type = ContentType::from_u8(cm & 0x07)?;
+        let mode = Mode::from_u8(cm >> 3)?;
+        let mut q = p;
+        let original_size = get_varint(&mut q)?;
+        let compressed_size = get_varint(&mut q)?;
+        let dict_id = get_varint(&mut q)?;
+        if q.len() < 8 {
+            return Err(format_err("truncated compact header"));
+        }
+        let checksum = u64::from_le_bytes(q[..8].try_into().unwrap());
+        let header_len = b.len() - (q.len() - 8);
+        if dict_id != 0 {
+            return Err(format_err(
+                "compact container carries a dictionary id; compact+dict is not implemented",
+            ));
+        }
+        if flags & flag::LOSSY != 0 {
+            return Err(format_err("compact container sets LOSSY without lossy params"));
+        }
+        let original_size_u32: u32 = original_size
+            .try_into()
+            .map_err(|_| format_err("compact container original size overflows u32"))?;
+        let compressed_size_u32: u32 = compressed_size
+            .try_into()
+            .map_err(|_| format_err("compact container body size overflows u32"))?;
+        let header = Header {
+            version: FORMAT_VERSION,
+            content_type,
+            mode,
+            flags,
+            lossy: None,
+            original_size,
+            compressed_size,
+            checksum,
+            dict_id: 0,
+            chunks: vec![ChunkEntry {
+                original_offset: 0,
+                original_size: original_size_u32,
+                compressed_size: compressed_size_u32,
+            }],
+            extra: Vec::new(),
         };
         Ok((header, header_len))
     }
@@ -698,5 +856,88 @@ mod tests {
         for c in ContentType::ALL {
             assert_eq!(ContentType::from_u8(c as u8).unwrap(), c);
         }
+    }
+
+    fn tiny_sample() -> Header {
+        Header {
+            version: FORMAT_VERSION,
+            content_type: ContentType::Text,
+            mode: Mode::Fast,
+            flags: 0,
+            lossy: None,
+            original_size: 100,
+            compressed_size: 60,
+            checksum: 0x1234_5678_9abc_def0,
+            dict_id: 0,
+            chunks: vec![ChunkEntry {
+                original_offset: 0,
+                original_size: 100,
+                compressed_size: 60,
+            }],
+            extra: vec![(tlv::PIPELINE, b"generic".to_vec())],
+        }
+    }
+
+    #[test]
+    fn compact_round_trip_drops_nothing_decode_needs() {
+        let h = tiny_sample();
+        let bytes = h.to_compact_bytes().expect("tiny header is eligible");
+        // 2 magic + flags + content/mode + 1+1+1 varints + 8 checksum = 15.
+        assert_eq!(bytes.len(), 15);
+        assert_eq!(&bytes[..2], &COMPACT_MAGIC);
+        let (back, off) = Header::from_bytes(&bytes).unwrap();
+        assert_eq!(off, bytes.len());
+        assert_eq!(back.version, FORMAT_VERSION);
+        assert_eq!(back.content_type, ContentType::Text);
+        assert_eq!(back.mode, Mode::Fast);
+        assert_eq!(back.flags, 0);
+        assert_eq!(back.original_size, 100);
+        assert_eq!(back.compressed_size, 60);
+        assert_eq!(back.checksum, 0x1234_5678_9abc_def0);
+        assert_eq!(back.dict_id, 0);
+        assert_eq!(back.chunks.len(), 1);
+        assert_eq!(back.chunks[0].original_offset, 0);
+        // Informational TLVs are gone by design; decode never reads them.
+        assert!(back.extra.is_empty());
+    }
+
+    #[test]
+    fn compact_gate_rejects_everything_it_cannot_express() {
+        // Multi-chunk.
+        let mut h = tiny_sample();
+        h.chunks.push(h.chunks[0]);
+        assert!(h.to_compact_bytes().is_none());
+        // Large.
+        let mut h = tiny_sample();
+        h.original_size = COMPACT_MAX_ORIGINAL + 1;
+        h.chunks[0].original_size = (COMPACT_MAX_ORIGINAL + 1) as u32;
+        assert!(h.to_compact_bytes().is_none());
+        // Dictionary (fingerprint TLV would be dropped -> silent wrong-dict risk).
+        let mut h = tiny_sample();
+        h.dict_id = 1;
+        assert!(h.to_compact_bytes().is_none());
+        let mut h = tiny_sample();
+        h.extra.push((tlv::DICT_FINGERPRINT, vec![0u8; 8]));
+        assert!(h.to_compact_bytes().is_none());
+        // Lossy.
+        let mut h = tiny_sample();
+        h.flags |= flag::LOSSY;
+        assert!(h.to_compact_bytes().is_none());
+        // Size mismatch between table and totals.
+        let mut h = tiny_sample();
+        h.chunks[0].compressed_size = 61;
+        assert!(h.to_compact_bytes().is_none());
+    }
+
+    #[test]
+    fn compact_truncations_fail_not_panic() {
+        let bytes = tiny_sample().to_compact_bytes().unwrap();
+        for cut in 0..bytes.len() {
+            assert!(Header::from_bytes(&bytes[..cut]).is_err(), "cut={cut} should fail");
+        }
+        // Unknown content/mode nibbles are corruption, not a guess.
+        let mut bad = bytes.clone();
+        bad[3] = 0xFF;
+        assert!(Header::from_bytes(&bad).is_err());
     }
 }

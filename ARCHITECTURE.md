@@ -90,13 +90,17 @@ no decode timers — structurally it is pass 1 (flag decode + counts) then pass 
 
 ## 8. Wire format (`format.rs`, chunk payload in `pipeline/generic.rs`)
 
-Container `VDX1`, `FORMAT_VERSION = 1` (u16, readers reject greater). 56-byte
+Container `VDX1`, `FORMAT_VERSION = 2` (u16, readers reject greater). 56-byte
 little-endian fixed header: magic 0–4, version 4–6, content_type 6, mode 7, flags 8,
 lossy_quality 9, header_len 10–12, dict_id 12–16, original_size 16–24,
 compressed_size 24–32, xxh64 checksum 32–40, chunk_count 40–44, tlv_len 44–48. TLV
 region (`PIPELINE`, `DICT_FINGERPRINT`, …; unknown tags skipped), then the chunk table:
 16-byte entries (`u64` original offset, `u32` original size, `u32` compressed size)
-exactly tiling the body. `dict_id`: 0 none, 1 text (64 KiB), 2 prose (64 KiB), 3 code
+exactly tiling the body. Format 2 adds the compact `vx` container for tiny
+single-chunk files (original ≤ 10 KiB, no dict, no lossy): `vx` | flags | content∪mode
+| varint orig | varint body | varint dict_id(0) | u64 checksum | body — ~15 B
+overhead, no chunk table, informational TLVs dropped (decode never reads them).
+`dict_id`: 0 none, 1 text (64 KiB), 2 prose (64 KiB), 3 code
 (128 KiB), 4 rust (128 KiB); the fingerprint TLV must match the resolved dictionary or
 decode errors; unknown ids error. Chunk payload: backend byte (0 store / 1 rANS /
 2 arith-reserved / 3 Huffman), version byte, modes byte if ≥9, varints (orig_len,

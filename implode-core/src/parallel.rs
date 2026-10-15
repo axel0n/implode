@@ -328,7 +328,9 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
             chunks: vec![ChunkEntry { original_offset: 0, original_size: total as u32, compressed_size }],
             extra: passthrough_tlvs(&route, opts),
         };
-        let head = header.to_bytes();
+        // Tiny files ride the compact container (drops the chunk table and the
+        // informational TLVs; decode never reads them).
+        let head = header.to_compact_bytes().unwrap_or_else(|| header.to_bytes());
         let file_size = head.len() + body.len();
         let report = CompressReport {
             route,
@@ -438,7 +440,9 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
         chunks,
         extra: extra_tlvs(&route, opts, dict),
     };
-    let head = header.to_bytes();
+    // Tiny single-chunk files ride the compact container (drops the chunk table
+    // and the informational TLVs; decode never reads them).
+    let head = header.to_compact_bytes().unwrap_or_else(|| header.to_bytes());
     let file_size = head.len() + body.len();
     let compress_us = t0.elapsed().as_micros() as u64;
 
@@ -1036,6 +1040,18 @@ mod tests {
         assert_eq!(back, png);
         let (h, _) = Header::from_bytes(&f).unwrap();
         assert!(h.is_passthrough());
+        // Tiny passthrough rides the compact container, which drops informational
+        // TLVs by design; large passthrough keeps the full header with its TLVs.
+        assert_eq!(&f[..2], b"vx");
+        assert!(h.tlv(tlv::PIPELINE).is_none());
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(20_000, 0xA5);
+        let (f, _) = compress(&big, &CompressOptions::new(Mode::Neutron, 9)).unwrap();
+        let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
+        assert_eq!(back, big);
+        let (h, _) = Header::from_bytes(&f).unwrap();
+        assert!(h.is_passthrough());
+        assert_eq!(&f[..4], b"VDX1");
         assert_eq!(h.tlv(tlv::PIPELINE).unwrap(), b"passthrough");
     }
 
