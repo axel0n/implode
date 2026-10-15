@@ -6,6 +6,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: Fast lit-coder 3-way (decode check) — mix3 stays champion
+
+**Method**: temporary `IMPLODE_LIT_FORCE=1|3|4` override forcing the dense
+fast/balanced winner (all variants remain wire-decodable), measured in-process
+(`throughput` example, median-20, decode on the 8 MB fresh-text blob), then the
+override was **fully reverted** (`git diff` empty — no code change, no commit).
+Text/all.bin, no-dict, `-j1`:
+
+| coder | Fast ratio | Fast enc | Fast dec | Bal ratio | Bal enc | Bal dec |
+|---|---|---|---|---|---|---|
+| class | 0.1266 | 41.7 ms | 84.4 ms (94.8 MB/s) | 0.1143 | 51.4 ms | 71.4 ms (112.0) |
+| 2-mix | 0.1214 | 42.3 ms | 95.5 ms (83.8) | 0.1116 | 53.6 ms | 80.7 ms (99.2) |
+| mix3 | 0.1204 | 44.8 ms | 104.9 ms (76.3) | 0.1111 | 55.0 ms | 87.2 ms (91.7) |
+
+**Verdict**: neither cheaper coder meets both bars. Fast class decodes 19.5% faster
+but costs +5.1% size (bar: <1%); 2-mix costs +0.83% size but decodes only 9.0%
+faster (bar: >15%). Champion unchanged. Side signal for the decode-split question:
+per-bit model-update cost (1 vs 2 vs 3 models) moves total decode ~10–20% — the
+adaptive range decode itself (present in all three) is the bigger share.
+
+---
+
 ## 2026-10-15: Track B tiny container (item 2) — DONE (`53de791`)
 
 **Design**: format generation 2. Full `VDX1` layout byte-identical (version field now
