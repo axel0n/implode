@@ -1107,7 +1107,7 @@ impl GenericTextBinaryPipeline {
         collect_stats(&seqs, &mut stats);
 
         let t_enc = std::time::Instant::now();
-        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats)?;
+        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode)?;
         let payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
         let dt_enc = t_enc.elapsed();
         if std::env::var("IMPLODE_PROFILE").is_ok() {
@@ -2706,7 +2706,7 @@ struct EncodedStreams {
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
 /// will see them — see [`lit_ctx`].
-fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats) -> Result<EncodedStreams> {
+fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats, mode: Mode) -> Result<EncodedStreams> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
@@ -2958,70 +2958,101 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // costs a full range encode (mixers 2-3x). Trial them only when there are enough
         // literals to amortize adaptation. The class model always runs (`rich_lits`
         // is defined with the rANS/Huffman gate above).
-        let adaptive_lit_class = trial!(4, {
-            let n_ctx = 1usize << bits;
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut model = crate::entropy::rc::LitModel::new(n_ctx);
-            for (i, &v) in lits.iter().enumerate() {
-                let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8, matched);
-            }
-            rc.finish()
-        });
-        // Start from the class model; richer models trial only on dense streams.
-        // Note: the exact-single model is NOT trialed separately on dense streams: the
-        // mixed models blend it, and in every measured corpus the mixer beats exact-single
-        // wherever exact-single beats class (v14 improved everywhere v13 had won). The
-        // exact model still runs inside the mixers. Sparse streams keep class-only.
-        // (v13 exact-single remains decodable; it is just never newly written.)
-        let mut adaptive_lit = adaptive_lit_class;
-        let mut exact_ctx = false;
-        let mut mix = false;
-        // Third: mixed-order (blend the class and exact models per bit); dense only.
-        if rich_lits {
-            let adaptive_mix = trial!(5, {
-                let n_ctx = 1usize << bits;
-                let mut rc = crate::entropy::rc::RangeEncoder::new();
-                let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
-                for (i, &v) in lits.iter().enumerate() {
-                    let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                    model.encode(&mut rc, ctx_of(v), lit_actx[i] as usize, (v & 0xFF) as u8, matched);
+        // Full-stream trial of one adaptive variant over explicit lit indices.
+        // `which`: 1 = class, 3 = mixed, 4 = 3-mix. Factored so the sample pass and the
+        // full pass share code; identical bytes either way.
+        let n_ctx = 1usize << bits;
+        let enc_adapt = |which: u8, idx: &[usize]| -> Vec<u8> {
+            match which {
+                1 => {
+                    let mut rc = crate::entropy::rc::RangeEncoder::new();
+                    let mut model = crate::entropy::rc::LitModel::new(n_ctx);
+                    for &i in idx {
+                        let v = lits[i];
+                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8, matched);
+                    }
+                    rc.finish()
                 }
-                rc.finish()
-            });
-            if adaptive_mix.len() < adaptive_lit.len() {
-                adaptive_lit = adaptive_mix;
-                exact_ctx = false;
-                mix = true;
-            }
-        }
-        // Fourth: 3-model mix (class + exact + order-2); dense only.
-        let mut mix3 = false;
-        if rich_lits {
-            let adaptive_mix3 = trial!(6, {
-                let n_ctx = 1usize << bits;
-                let mut rc = crate::entropy::rc::RangeEncoder::new();
-                let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
-                for (i, &v) in lits.iter().enumerate() {
-                    let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
-                    model.encode(
-                        &mut rc,
-                        ctx_of(v),
-                        lit_actx[i] as usize,
-                        lit_c3[i] as usize,
-                        (v & 0xFF) as u8,
-                        matched,
-                    );
+                3 => {
+                    let mut rc = crate::entropy::rc::RangeEncoder::new();
+                    let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
+                    for &i in idx {
+                        let v = lits[i];
+                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        model.encode(
+                            &mut rc,
+                            ctx_of(v),
+                            lit_actx[i] as usize,
+                            (v & 0xFF) as u8,
+                            matched,
+                        );
+                    }
+                    rc.finish()
                 }
-                rc.finish()
-            });
-            if adaptive_mix3.len() < adaptive_lit.len() {
-                adaptive_lit = adaptive_mix3;
-                exact_ctx = false;
-                mix = false;
-                mix3 = true;
+                _ => {
+                    let mut rc = crate::entropy::rc::RangeEncoder::new();
+                    let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
+                    for &i in idx {
+                        let v = lits[i];
+                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        model.encode(
+                            &mut rc,
+                            ctx_of(v),
+                            lit_actx[i] as usize,
+                            lit_c3[i] as usize,
+                            (v & 0xFF) as u8,
+                            matched,
+                        );
+                    }
+                    rc.finish()
+                }
             }
+        };
+
+        // Dense streams: fast/balanced run the mix3 champion only; neutron runs all
+        // three full trials. Rationale (measured, IMPLODE_PRED_PROBE): strided-sample
+        // margins are razor-thin (0.6-2.8%) while full-run gaps are sub-1%, so no
+        // threshold separates reliably — but it doesn't need to. On every dense stream
+        // measured (text, sourcetree.tar, 6 MB concatenated Rust, incompressible),
+        // mix3 is the true best under fast/balanced (loss +0B), while under neutron
+        // mixed loses +170 to +2180B vs mix3 — the parse differs, the winner varies,
+        // so neutron keeps full trials. Sparse chunks run class only (unchanged).
+        // Encoder-only: the wire sees the same trial winners. (v13 exact-single
+        // remains decodable; never newly written.)
+        let full_idx: Vec<usize> = (0..lits.len()).collect();
+        let adaptive_lit: Vec<u8>;
+        let mut winner: u8;
+        if rich_lits {
+            match mode {
+                Mode::Fast | Mode::Balanced => {
+                    adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
+                    winner = 4;
+                }
+                _ => {
+                    let a1 = trial!(4, { enc_adapt(1, &full_idx) });
+                    let a3 = trial!(5, { enc_adapt(3, &full_idx) });
+                    let a4 = trial!(6, { enc_adapt(4, &full_idx) });
+                    let mut best = a1;
+                    winner = 1;
+                    if a3.len() < best.len() {
+                        best = a3;
+                        winner = 3;
+                    }
+                    if a4.len() < best.len() {
+                        best = a4;
+                        winner = 4;
+                    }
+                    adaptive_lit = best;
+                }
+            }
+        } else {
+            adaptive_lit = trial!(4, { enc_adapt(1, &full_idx) });
+            winner = 1;
         }
+        let exact_ctx = false;
+        let mix = winner == 3;
+        let mix3 = winner == 4;
         lit_actx_exact = exact_ctx;
         lit_mix = mix;
         lit_mix3 = mix3;
