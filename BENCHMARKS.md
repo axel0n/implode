@@ -8,6 +8,39 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 
 ---
 
+## 2026-10-15: repetitive-claim validation (item 3) — WIN is real but narrow
+
+**Method**: ad-hoc script (TEMP, uncommitted): single thread (affinity CPU 2), medians of
+3 (2 for enwik8), every cell hash-roundtripped. xz via stdin mode (file-operand mode
+measured +25 KB on matched data — matches the pinned harness convention). Opponents at
+max windows: zstd `-19 --long=27`, `--ultra -22 --long=31` (2 GB), xz `-9e` (64 MB dict).
+
+**rep/all.bin (2.8 MB, pinned)**: imp/fast **1517** (0.0005, 54 ms), imp/bal 1617,
+imp/neu 1298; zstd/19+long27 **26703** (0.0094, 2.0 s), zstd/22u+long31 **26703**
+(0.0094, 5.6 s), xz/9e **25008** (0.0088, 4.2 s). Max windows change NOTHING for zstd
+(byte-identical 26703). **17–20× smaller at equal-or-better speed. Claim VALIDATED.**
+
+**sourcetree.tar (638 KB real source)**: imp/neu 0.2340/1213 ms vs zstd/19 0.2160/220 ms
+vs xz/9e 0.2123/228 ms. **Lose both (~10% bigger, ~5× slower).**
+
+**dictsrctext.bin (6.2 MB concatenated Rust)**: imp/neu 0.0948/14.9 s vs zstd/19
+0.0909/1.47 s vs xz/9e 0.0880/1.7 s. **Lose both (~4–8% bigger, ~9× slower).**
+
+**enwik8 (100 MB real)**: imp/fast 0.3407/11.2 s, imp/bal 0.3098/17.9 s, imp/neu
+0.2745/575 s vs zstd/19+long27 0.2649/69 s, zstd/22u+long31 0.2527/88 s, xz/9e
+0.2483/87 s. **Lose ratio everywhere**; fast is quick (11 s) but zstd fast levels were
+not measured here — no fair Pareto read on speed without them (gap noted). Neutron on
+100 MB single-thread is brutal (9.6 min) for a losing ratio.
+
+**Pitch adjustment**: the 20× holds on line-structured periodic data (the transpose
+filter's home turf), NOT on general repetitive content. Say exactly that: "wins 20× on
+periodic/line-structured data; loses on general text/source." No logs corpus exists in
+the repo (gap stands); enwik8 read-only (parallel session's fetch, untouched).
+
+---
+
+---
+
 ## 2026-10-14: Track C in-process harness + fixed-cost fit + neutron-L2/trial data
 
 **Built**: `implode-core/examples/throughput.rs` — warm in-process compress/decompress,
