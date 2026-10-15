@@ -75,6 +75,10 @@ pub struct Chunk {
 /// *count* (parallelism). The rule is "use the target size, but never fewer chunks than
 /// there are threads to run them on", rounded so a chunk boundary lands on a multiple of
 /// 64 KiB — cheap alignment that measurably helps the hash chains.
+///
+/// `IMPLODE_ONE_CHUNK=1` forces a single chunk regardless (measurement only: isolates
+/// the chunk-boundary ratio cost for E1-style experiments; never set in production —
+/// it serializes the whole file through one worker).
 pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
     if total == 0 {
         return vec![Chunk { offset: 0, len: 0 }];
@@ -86,6 +90,9 @@ pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
     } else {
         threads
     };
+    if std::env::var_os("IMPLODE_ONE_CHUNK").is_some_and(|v| v == "1") {
+        return vec![Chunk { offset: 0, len: total }];
+    }
     if total <= PARALLEL_THRESHOLD || t <= 1 {
         return vec![Chunk { offset: 0, len: total }];
     }
