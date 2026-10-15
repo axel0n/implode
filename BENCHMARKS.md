@@ -6,6 +6,57 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: root-cause E1–E3 + android outlier — descriptors are the gap
+
+**Android 5× decode gap: NOISE, closed.** Curve cell (bal 828 ms) never reproduced;
+fresh medians fast 198 / balanced 142 ms. Residual gap is the known structural
+effect with evidence: fast emits 529k literals vs balanced 146k (3.6×) on android —
+more adaptive-lit decodes, slower decode. No profiler needed.
+
+**E1 chunking** (`IMPLODE_ONE_CHUNK`, kept as zero-default infra, `e56b6ab`):
+one-chunk saves 1.4–7.4% on logs (apache B −7.4%, N −4.7%; hdfs B −3.2%, N −2.3%;
+zk B −7.3%, N −1.4%) — boundary loss is real but far from a 10–60% gap. Energy
+INVERTS (chunked wins B −1.7%, N −3.7%), proven true locality not a windowing
+artifact: one-chunk `-j1` vs `-j8` byte-identical on both files. Side cost:
+one-chunk neutron ~5× slower wall (apache 25.9 s vs 5.1 s). Chunking is NOT the
+root cause.
+
+**E2 xz lc/lp/pb oracle** (36 valid cells × 5 files, stdin, all roundtripped;
+lc+lp≤4 constraint found the hard way): pos-bits dominate — spans 2–8 KB vs
+hundreds of bytes for lc/lp. Best: apache/linux pb=1 (−0.3%/−1.9%), hdfs/energy
+pb=0 (−0.6%/−0.3%), ghcn pb=2 (−0.75%, lone file where pos context wins —
+fixed-width periodicity). Default pb=2 never best otherwise. Literal modeling is
+fine; position/distance modeling is the dimension. Directly motivates E5-pos.
+
+**E3 stream breakdown** (Neutron L2 `-v`, per-unit costs computed, not estimated):
+
+| file | lits | avg match | bits/lit | desc/match¹ | gap vs z19 | lit excess | match excess |
+|---|---|---|---|---|---|---|---|
+| apache | 22k | 110.3 B | 3.01 | 19.2 | 29,202 | −5,761 | +34,963 |
+| linux | 47k | 65.8 B | 2.83 | 17.7 | 27,982 | −756 | +28,738 |
+| hdfs | 310k | 76.1 B | 3.27 | 23.5 | 288,276 | +62,957 | +225,319 |
+| energy | 699k | 36.6 B | 3.33 | 21.4 | 1,072,972 | +157,155 | +915,817 |
+| ghcn | 40k | 48.5 B | 3.28 | 19.9 | 292,777 | +1,454 | +291,323 |
+
+¹ (flag+len+off+rep+bits) ÷ matches. zstd lit bytes via `--no-compress-literals`
+probe (63.8K/133K/14.8K vs ours 126.8K/290K/16.3K on hdfs/energy/ghcn;
+zstd counts unobservable via CLI — stated limit).
+
+Reading: literals at parity-or-better on apache/linux/ghcn (we WIN 0.8–5.8 KB
+there); match descriptors carry 78–120% of every gap at 17.7–23.5 bits/match.
+The `bits` (extra-bits) stream alone is 40–42% of output on energy/ghcn
+(1.29 MB / 333 KB); offsets another 26–28%. Short matches (36–76 B avg) each pay
+full flag+len+off+bits. THIS is the 10–60%.
+
+**E4/E5 call by data**: E4 (4-byte keys → more short matches) trades 3–7 literals
+(~10–23 bits at ~3.3 b/lit) for one more ~20-bit descriptor — break-even at best
+while descriptors cost what they cost. DEPRIORITIZE E4 until descriptors are
+cheaper. PROCEED E5 (flag state contexts + pos-state len/off, behind v16 with
+old-version goldens), then re-measure; extra-bits adaptive is the queued E6 if
+the `bits` stream still dominates after E5.
+
+---
+
 ## 2026-10-15: step-3 structured curve — lose everywhere, zero Pareto wins (`curve.ps1`)
 
 **Method**: `scripts/curve.ps1 -Runs 2` (median-2, single thread CPU 2, all 812 cells
