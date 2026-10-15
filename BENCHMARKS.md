@@ -6,6 +6,79 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: step-3 structured curve — lose everywhere, zero Pareto wins (`curve.ps1`)
+
+**Method**: `scripts/curve.ps1 -Runs 2` (median-2, single thread CPU 2, all 812 cells
+roundtrip-held). imp F/B/N `-l0 --dict none -j1`; zstd 1–19, 19+long27, 20u–22u+long27,
+22u+long31 `-T1`; xz 1–9e stdin mode. Times below are spawn-corrected (imp−30,
+zstd−27, xz−31 ms, floor 0.5; raw in TEMP `curve.csv`, uncommitted). Neutron skipped
+on files >20 MB (zookeeper, edgehtml). Full headline table, corrected ms:
+
+| file | imp/F | imp/B | imp/N | zstd/1 | zstd/best2-9 | zstd/maxfam | xz/1 | xz/best |
+|---|---|---|---|---|---|---|---|---|
+| apache 10.4M | .0276@130 | .0259@84 | .0225@23280 | .0311@43 | .0236@56 (9) | .0196@5951 (21u) | .0232@125 | .0161@5607 (9e) |
+| linux 4.8M | .0442@86 | .0426@49 | .0368@9874 | .0507@43 | .0365@38 (9) | .0309@2552 (19) | .0359@74 | .0233@2500 (9e) |
+| zookeeper 20.9M | .0222@183 | .0212@160 | n/a | .0244@55 | .0185@122 (9) | .0155@25759 (21u) | .0178@210 | .0130@52976 (9e) |
+| mac 14.5M | .0364@159 | .0309@136 | .0256@33457 | .0462@53 | .0285@80 (9) | .0229@20273 (22u) | .0340@187 | .0194@9641 (9e) |
+| proxifier 5.1M | .0392@61 | .0358@46 | .0301@11001 | .0446@38 | .0325@33 (9) | .0268@5304 (22u) | .0351@74 | .0230@2864 (9e) |
+| hdfs 14.1M | .1031@361 | .0953@492 | .0797@64437 | .0915@60 | .0738@135 (8) | .0592@7863 (19L27) | .0780@326 | .0550@10994 (9e) |
+| openssh 11.2M | .0308@143 | .0316@164 | .0297@28081 | .0341@77 | .0282@78 (9) | .0239@14221 (22u) | .0252@146 | .0147@10222 (9e) |
+| android 11.8M | .1193@544 | .0954@671 | .0739@117977 | .1068@59 | .0630@146 (9) | .0500@9384 (22uL31) | .0761@277 | .0460@7141 (9e) |
+| gh-2012.json 1.9M | .1860@96 | .1631@116 | .1516@11437 | .1575@27 | .1299@29 (8) | .1197@1088 (21u) | .1401@82 | .1160@592 (9e) |
+| energy.csv 9.2M | .4072@707 | .3936@924 | .3532@103408 | .2703@68 | .2644@202 (8) | .2368@5756 (22uL31) | .2695@532 | .2262@6585 (9e) |
+| co2.csv 14.4M | .4236@1003 | .4055@1401 | .3556@155050 | .2860@90 | .2799@369 (8) | .2403@9714 (19L27) | .2757@965 | .2161@10756 (9e) |
+| iem-2023 2.4M | .2520@105 | .2221@130 | .1964@13202 | .1943@48 | .1591@68 (9) | .1311@891 (19L27) | .1646@109 | .1242@1193 (9e) |
+| chinook.sql 0.6M | .2487@40 | .2293@38 | .2152@1921 | .2504@8 | .2229@72 (9) | .1971@205 (19) | .2079@47 | .1698@169 (7) |
+| ghcn.dly 4.8M | .1938@217 | .1804@234 | .1642@35298 | .1518@54 | .1309@94 (8) | .1028@2244 (22u) | .1228@151 | .0921@2926 (9e) |
+| appliances 12M | .1797@490 | .1563@604 | .1380@61998 | .1631@66 | .1344@179 (8) | .1043@6223 (22uL31) | .1326@364 | .0960@6019 (9e) |
+| edgehtml 26M | .3875@2276 | .3704@4154 | n/a | .4757@116 | .3820@512 (9) | .3361@9761 (20u) | .3610@2467 | .3150@10897 (7) |
+| xaml 17.9M | .3764@1757 | .3558@4540 | .3378@88701 | .4590@143 | .3624@386 (9) | .3200@7749 (22u) | .3446@1245 | .2999@6900 (9e) |
+| notepad 0.36M | .5547@36 | .5508@43 | .5445@347 | .6022@4 | .5645@7 (8) | .5264@67 (19L27) | .5195@39 | .5046@110 (9e) |
+| git.elf 4.5M | .4753@483 | .4569@811 | .4462@12467 | .5786@49 | .4708@110 (9) | .4310@1314 (20u) | .4505@386 | .4108@1956 (7) |
+| sourcetree 0.64M | .2705@224 | .2519@87 | .2340@1760 | .2919@118 | .2349@50 (9) | .2160@239 (19) | .2418@58 | .2123@276 (9e) |
+| dictsrctext 6.2M | .1161@187 | .1047@304 | .0948@16102 | .1593@57 | .1023@78 (9) | .0909@1786 (19L27) | .1072@201 | .0880@1897 (9e) |
+| enwik8-10M | .3440@881 | .3126@1730 | .2821@42960 | .4106@84 | .3143@270 (9) | .2793@5162 (20u) | .3364@796 | .2720@5409 (9e) |
+
+(ratio@corrected-comp-ms; decode ms in CSV. 7 frontier tags: zk/B, mac/B, ssh/F+B,
+chinook/B, sourcetree/B, enwik8/B = MIXED = on-frontier but strictly winning nowhere.)
+
+**Verdicts per class**:
+- Logs: lose everywhere, all 8 files, every mode DOMINATED except 4 frontier tags.
+  Neutron 10–40% bigger than zstd-max at 2–4× xz-best time. Template redundancy
+  (the thing a log-template split would exploit) goes entirely to zstd/xz today.
+- JSON: lose (N 0.152@11s vs 21u 0.120@1.1s vs 9e 0.116@0.6s). Repeated keys/IDs
+  favor long-range matching we don't do.
+- CSV: lose BADLY — zstd/1 alone beats our neutron (energy z/1 0.270@68ms vs
+  imp/N 0.353@103s; co2 same pattern). Row-major LZ cannot touch columnar
+  redundancy. CSV column split is the confirmed #1 filter candidate.
+- Weather: lose (N 0.196@13s vs 19L27 0.131@0.9s). Slow-varying numerics + timestamps.
+- SQL: closest class — B 0.229@38ms on-frontier vs z/9 0.223@72ms, xz/1 0.208@47ms.
+  Sub-1MB cells live in spawn noise; call it a tie, not a win.
+- Fixed-width: lose big (N 0.164@35s vs 22u 0.103@2.2s). Chooser never emits Delta —
+  timestamps/counters sit raw. Delta grid is step-4 target #2.
+- Sensor: lose (N 0.138@62s vs 22uL31 0.104@6.2s). Same Delta story (12 f32-ish
+  columns, zero delta applied).
+- Exes: lose everywhere incl. fast (z/9 beats imp/F on both axes on git.elf;
+  notepad within noise on time, xz/9e wins ratio). No BCJ, no win. Neutron on
+  18 MB xaml: 89 s for a losing ratio.
+- Text trio: sourcetree B on-frontier (0.252@87 vs z/9 0.235@50); dictsrctext all
+  dominated (z/9 0.102@78 beats B 0.105@304 on both); enwik8 B on-frontier
+  (0.313@1730 vs z/9 0.314@270 — we take size by 0.002 at 6× time, not a win).
+- Neutron: every neutron row DOMINATED, 23–155 s for ratios 10–60% worse than
+  rivals at 1–11 s. No new neutron work (as decided).
+- Decode: ours 2–5× slower than zstd on big files (enwik8 281 vs 83 ms, edgehtml
+  1052 vs 81 ms), slower than xz too. C8 stands.
+- Outlier (follow-up, not conclusion): android imp/B decode 798 ms vs imp/F
+  164 ms for the same bytes class — 5× mode-dependent decode gap worth one
+  profiling look.
+
+**Pitch impact**: the "20× periodic" claim stands (rep/all.bin, untouched here);
+"wins on structured data" is FALSE everywhere measured. Nothing structured goes
+in launch material. Step 4 (filter brute-force vs chooser) now has ranked targets:
+(1) CSV column split, (2) Delta distances, (3) log-template split, (4) BCJ.
+
+---
+
 ## 2026-10-15: Fast lit-coder 3-way (decode check) — mix3 stays champion
 
 **Method**: temporary `IMPLODE_LIT_FORCE=1|3|4` override forcing the dense
