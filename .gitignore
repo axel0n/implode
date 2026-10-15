@@ -50,3 +50,9 @@ test_*.dict
 final_test.txt
 final_test.txt.vdx
 final_test_restored.txt
+
+# Structured eval corpus: data gitignored, MANIFEST committed (see scripts/fetch_corpus.ps1)
+corpus-pinned/*
+!corpus-pinned/structured/
+corpus-pinned/structured/*
+!corpus-pinned/structured/MANIFEST
