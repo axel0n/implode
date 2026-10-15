@@ -6,6 +6,42 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: P0 context-entropy gate — FAILED for all components, v16 NOT built
+
+**Method**: temporary env-gated probe (`IMPLODE_PROBE_CTX`, exact per-symbol sidecars
+in pass 1, conditional-entropy ideal-UBs vs actually-chosen stream sizes, balanced
+`-j1`), 7 files, then **fully reverted** (tree == `e56b6ab`, binary rebuilt).
+Two probe bugs caught by its own sanity checks: per-kind bits pooling mixes widths
+(invalid bound — dropped for per-code), and adaptive len/off trials already beat
+static H0, so pos-state only counts vs the *chosen* size. Ideal UBs (% of file):
+
+| file | bits-adapt | flag-state2 | len-pos | off-prevctx | off-prevctx+pos | combined |
+|---|---|---|---|---|---|---|
+| apache | 0.23 | 0.01 | 0.02 | 0.01 | 0.02 | 0.28 |
+| linux | 0.39 | 0.04 | 0.01 | 0.02 | 0.04 | 0.48 |
+| hdfs | 0.63 | 0.01 | 0.01 | 0.15 | 0.16 | 0.80 |
+| energy | 0.86 | 0.08 | 0.00 | 0.09 | 0.11 | 1.05 |
+| ghcn | 0.51 | 0.01 | 0.00 | 0.00 | 0.00 | 0.52 |
+| appliances | 1.31 | 0.16 | 0.01 | 0.20 | 0.22 | 1.70 |
+| notepad | 0.22 | 0.15 | 0.02 | 0.10 | 0.23 | 0.62 |
+
+Gate (≥1% on 3+ files): only bits-on-appliances passes (1.31%, one file); combined
+clears 1% on just energy+appliances. **No component passes. v16 NOT built.**
+P1's premise (pos-state worth a chunk param) independently refuted: len/off pos
+ideals sit at or above chosen sizes nearly everywhere. Off-low align 3.90–3.99/4.0
+bits (uniform — align-style coding saves nothing); only extras are ever candidates.
+
+**Redirect** (proposal, not started): the 10–60% gap is not in these contexts.
+Remaining suspects: (i) the parse itself — fewer/longer matches (our optimal DP is
+optimal only under our prices; zstd's match profile unobservable via CLI);
+(ii) structural match-coding wins invisible to context enrichment (cheap
+small-offset families, rep-offset handling). Next: encoder-only price-model
+sweep (retune parse prices, measure size — no wire change) and an offset-VALUE
+histogram (are small offsets paying full code+4raw+extras?). E4 stays
+deprioritized (E3: more ~20-bit descriptors is break-even at best).
+
+---
+
 ## 2026-10-15: root-cause E1–E3 + android outlier — descriptors are the gap
 
 **Android 5× decode gap: NOISE, closed.** Curve cell (bal 828 ms) never reproduced;
