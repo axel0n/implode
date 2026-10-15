@@ -6,6 +6,39 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: Track B tiny container (item 2) — DONE (`53de791`)
+
+**Design**: format generation 2. Full `VDX1` layout byte-identical (version field now
+2); new compact `vx` container for single-chunk files ≤ 10 KiB, no dict, no lossy:
+`vx` | flags | content∪mode | varint orig | varint body | varint dict(0) | u64
+checksum | body ≈ 15 B overhead. No chunk table; PIPELINE/SOURCE_FORMAT/ENCODER TLVs
+dropped (decode never reads them; CLI `-v` skips absent tags). Checksum kept full
+8 B — forking verify to save 4 B is a bad trade, targets still met 2–3× over.
+Gate rejects dict (fingerprint TLV would be dropped → silent wrong-dict risk),
+lossy, multi-chunk, size mismatches. Old-version golden: `container_v1_full.vdx`
+(frozen v1 full header, `fixture.bin` payload) decodes under the v2 reader.
+`cargo test --workspace` green both profiles (169 lib + 14 golden).
+
+**Before/after** (text prefixes + seeded random, `-j1`, all roundtrips held):
+
+| file | imp before | imp after | zstd -1 | zstd -19 | xz -9e |
+|---|---|---|---|---|---|
+| t100 B | 224/226 | **117/117** (+17 ovh) | 86 | 81 | 140 |
+| t1 KiB | 510/521 | **405/414** | 351 | 316 | 380 |
+| t10 KiB | 4065/3981 | **3874** (`vx`) | 3687 | 3431 | 3456 |
+| t100 KiB | 25897/25117 | = (full container) | 26381 | 21769 | 21204 |
+| r100 B random | 224/226 | **117** (stored via compact) | 113 | 113 | 168 |
+
+Targets: ≤40 B overhead ≤256 B files ✓ (17 B); ≤60 B <10 KB ✓ (~15 B).
+Honest misses: the "~104 B" aspiration for 100 B stored is **117 B** (full 8 B
+checksum + 2 B magic kept deliberately); 100 B–1 KiB text still loses to zstd -19
+(81/316 vs 117/405 — zstd's fixed ~9–13 B frame wins at this scale, nothing to do
+about it below ~300 B); large-file payloads byte-identical (text 200058/216807,
+rep 1517, incomp 200124). Bonus: t100 KiB imp/fast 25897 beats zstd -1 26381 at
+28.7 vs 34.6 ms — a Pareto point vs zstd -1 on text.
+
+---
+
 ## 2026-10-15: trial prediction (item 1) — DONE as per-mode champion (`61bc509`)
 
 **Strided-sample prediction REJECTED**: sample margins razor-thin everywhere
