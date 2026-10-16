@@ -393,7 +393,9 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
 
     let encode_one = |c: &Chunk| -> Result<(Vec<u8>, Stats, u8)> {
         let slice = &prepared[c.offset..c.offset + c.len];
-        let r = encode_chunk(&engine, slice, dict, mode, level, total_for_ldm, prefilter_of(c))?;
+        let candidate = prefilter_of(c);
+        let filter = trial_filter(&engine, slice, dict, mode, level, total_for_ldm, candidate)?;
+        let r = encode_chunk(&engine, slice, dict, mode, level, total_for_ldm, filter)?;
         Ok((r.payload, r.stats, r.flag_bits))
     };
 
@@ -538,6 +540,52 @@ fn encode_chunk(
     let mut params = crate::pipeline::generic::parse_params(mode, level, total);
     params.filter = filter;
     engine.compress_chunk_with(slice, dict, mode, total, params.filter)
+}
+
+/// Trial prefix for the filter gate: the first 256 KiB of the chunk (the whole
+/// chunk when smaller). Big enough to amortize per-chunk tables (~200 B noise
+/// against a 1% margin on 256 KiB = 2.5 KiB), small enough to stay cheap.
+const FILTER_TRIAL_SAMPLE: usize = 256 << 10;
+
+/// Decide a chunk's filter by trial: the chooser's candidate must beat `none`
+/// by at least 1% on the sample, else `none` (the default for anything
+/// unproven). Both trials run the real chunk encoder, so headers and tables
+/// are compared apples-to-apples. Deterministic: same bytes, same verdict.
+/// Public so measurement harnesses can report production behavior.
+pub fn trial_filter(
+    engine: &GenericTextBinaryPipeline,
+    slice: &[u8],
+    dict: &Dictionary,
+    mode: Mode,
+    level: u8,
+    total: usize,
+    candidate: Filter,
+) -> Result<Filter> {
+    if candidate.is_none() {
+        return Ok(Filter::None);
+    }
+    let sample = &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)];
+    // A Transpose built for the full chunk carries its padded buffer; rebuild
+    // the descriptor without the cache so the trial pads the sample, not the
+    // chunk. Reusing the stale buffer would "trial" 2 MB as a 256 KB sample.
+    // Padding is a pure function of (data, width), so the bytes are identical
+    // to a fresh decision on the sample.
+    let trial_candidate = match &candidate {
+        Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
+            width: *width,
+            stride: *stride,
+            head: *head,
+            padded: std::sync::Arc::new(Vec::new()),
+        },
+        f => f.clone(),
+    };
+    let cand = encode_chunk(engine, sample, dict, mode, level, total, trial_candidate)?;
+    let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+    if (cand.payload.len() as u64) * 100 <= (none.payload.len() as u64) * 99 {
+        Ok(candidate)
+    } else {
+        Ok(Filter::None)
+    }
 }
 
 fn generic_pipeline_for(content: ContentType, level: u8) -> Box<dyn ContentPipeline> {
