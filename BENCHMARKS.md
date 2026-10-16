@@ -6,6 +6,76 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-15: parse oracle O1–O3 — gap is PARSE, E4 justified, filter own-goals
+
+**O1 method**: throwaway lzma-rs clone in TEMP with a `LZMA_TOKLOG` sink at the
+4 decode emission points (`L <byte>`, `M <len> <dist0> <kind=N,R0S,R0-R3>`);
+xz -9e stdin files decoded, outputs hash-verified. Our side: temporary
+`IMPLODE_DUMP_SEQS` probe (same format, resolved dists) + `IMPLODE_NO_FILTER`
+gate so both parses see raw bytes; 4 re-dumps after discovering the prefilter
+fired on hdfs/energy/ghcn/appliances. 14/14 token logs replay-verified
+byte-exact. All temp code reverted after; tree == `e56b6ab`, tests green both
+profiles (169+14). O3: temporary `oracle_encode_tokens` (xz tokens → our Seq,
+rep slots re-resolved, sub-min_match→literals, no filter/fallback) + untracked
+example, roundtrip-asserted per file, then reverted.
+
+**O2 token streams** (xz -9e vs imp Neutron L2; rep=[s0,s1,s2,s3]+short):
+
+| file | side | lits | matches | avglen | len<8% | rep% | matchcov |
+|---|---|---|---|---|---|---|---|
+| apache | xz | 72k | 112k | 92.1 | 31.1 | 59 | 99.3 |
+| | imp | 22k | 94k | 110.3 | 2.5 | 24 | 99.8 |
+| linux | xz | 74k | 96k | 48.9 | 35.8 | 75 | 98.4 |
+| | imp | 47k | 72k | 65.8 | 11.5 | 41 | 99.0 |
+| hdfs | xz | 263k | 303k | 45.7 | 2.9 | 25 | 98.1 |
+| | imp | 272k | 320k | 43.2 | 2.2 | 15 | 98.1 |
+| energy | xz | 960k | 743k | 11.1 | 62.2 | 36 | 89.6 |
+| | imp | 2171k | 423k | 16.7 | 14.7 | 19 | 76.5 |
+| ghcn | xz | 134k | 214k | 21.8 | 29.1 | 38 | 97.2 |
+| | imp | 39k | 243k | 19.6 | 2.8 | 6 | 99.2 |
+| appliances | xz | 448k | 537k | 21.5 | 25.5 | 50 | 96.3 |
+| | imp | 543k | 465k | 24.6 | 1.5 | 17 | 95.5 |
+| notepad | xz | 135k | 33k | 6.8 | 82.2 | 44 | 62.4 |
+| | imp | 209k | 10k | 15.0 | 31.6 | 48 | 42.0 |
+
+xz lives on short matches (len<8: 31–82% of its matches vs 1.5–32% ours) and
+rep slots (25–75% vs 6–48%). Energy: xz covers 89.6% with 743k matches; we
+cover 76.5% with 423k + 2.17M literals — ~320k unfound short matches.
+
+**O3 sizes** (orig | xz | ours-nofilter-N-L2 | oracle+hdr | short-fallback):
+
+| file | xz | ours | oracle | fb | gap | parse% | coder% |
+|---|---|---|---|---|---|---|---|
+| apache | 167,016 | 233,903 | 195,905 | 19,166 | 66,887 | 57 | 43→~25¹ |
+| linux | 110,624 | 174,964 | 134,431 | 25,153 | 64,340 | 63 | 37→~15¹ |
+| hdfs | 775,548 | 973,902 | 812,869 | 3,958 | 198,354 | 81 | 19 |
+| energy | 2,087,668 | 2,213,876 | 2,166,550 | 133,382 | 126,208 | 37→~100¹ | 63→~0¹ |
+| ghcn | 442,716 | 574,257 | 492,085 | 1,917 | 131,541 | 62 | 38 |
+| appliances | 1,150,288 | 1,420,819 | 1,200,335 | 31,123 | 270,531 | 81 | 19→~12¹ |
+| notepad | 181,876 | 196,276 | 190,985 | 7,095 | 14,400 | 37→~65¹ | 63→~35¹ |
+
+¹ fallback-adjusted: fallback matches (≈len 2, unrepresentable under our
+min_match=3) cost ~0.6 B each as literals inside oracle; energy's 133k
+fallbacks (≈55–110 KB) can fully evaporate its coder share.
+
+**Filter own-goals** (production vs no-filter, Neutron L2): hdfs +150K, energy
++1,046K, ghcn +215K, appliances +233K — the prefilter HURTS on every file it
+touches. Brute-force grid (fast, 12 configs) names it: chooser picks max-run
+width (numbers-14/18/19) while best is none (energy/ghcn/appliances) or
+numbers-2 (hdfs, −7K). Chooser-vs-best: hdfs +252K (+21%), energy +1.37M
+(+58%), ghcn +245K (+36%), appliances +400K (+23%). Delta-* never wins anywhere.
+The width heuristic (max run) is the bug; the gate needs a real trial.
+
+**Verdict**: PARSE gap dominates (60–100% adjusted); coder residue is real but
+secondary (hdfs ~35K, ghcn ~48K). E4 REVERSED back in: short-key matches
+(our len<8 shares far below xz even above the floor) + rep machinery (xz rep
+rates 2–6× ours) + len-2 format support are the levers; E5-contexts stay dead
+(P0). Order: (1) price sweep with rep-price focus (DP optimal only under our
+prices), (2) E4 short keys, (3) offset-VALUE histogram → small-offset family
+for the hdfs/ghcn coder residue, (4) filter trial-gate (width bug).
+
+---
+
 ## 2026-10-15: P0 context-entropy gate — FAILED for all components, v16 NOT built
 
 **Method**: temporary env-gated probe (`IMPLODE_PROBE_CTX`, exact per-symbol sidecars
