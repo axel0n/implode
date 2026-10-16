@@ -6,6 +6,72 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-16: STEP 2 rep audit + Q1/Q2/Q3 probes — one keeper (`79a8108`)
+
+Baseline `2258093`. No-dict, held-out, single-thread (affinity 0x4), one change
+per commit. Probes are encoder-only (no wire change) on the 7 O2 files, Neutron
+L2 unless noted.
+
+**Rep-machinery audit.** All four repeat slots are already checked at every DP
+position, and a rep survives intervening literals — "match → literal → rep0" is
+already priced. Baseline rep share of matches (Neutron L2 / Balanced L4):
+apache 26.0/27.1, linux 41.5/42.6, hdfs 15.1/15.4, energy 19.9/16.6,
+ghcn 6.4/5.2, appliances 17.4/17.3, notepad 47.6/41.2. The only rep lever the
+wire lacked was **match length 2**.
+
+**Q1 line-relative offsets — FAIL, not built.** Net saving of coding a match's
+offset as "same column k lines up (k=1..4) ± small d" under the adaptive model:
+apache 0.10%, linux 0.15%, hdfs 0.11%, appliances 0.24%; **negative** on energy
+(−0.12%), ghcn (−0.24%), json (−0.20%), notepad (−0.18%). Gate ≥1.5% on 3+
+files; max 0.24%.
+
+**Q2 above-byte literal context — FAIL, not built.** Ideal literal-stream saving
+from adding the previous line's same-column byte (+neighbour) as context: apache
+0.02%, linux 0.07%, hdfs 0.07%, energy 0.20%, ghcn 0.05%, appliances 0.26%, json
+0.71%; notepad 16.9% is a spurious `\n`-column artifact on binary data. Gate ≥1%
+on 3+ real files; max 0.71%.
+
+**Length-2 repeats (chunk v16) — built, measured, REVERTED.** Two-byte rep
+opportunities are large (token boundaries where some slot matches exactly two
+bytes: apache 7.2K, linux 8.0K, hdfs 20.6K, energy 145K, ghcn 48K, appliances
+110K, json 3.1K, notepad 7.2K). Appending one length code (117) and offering a
+2-byte rep at every DP position was implemented behind chunk v16 with a decode
+golden. It is a **no-op**: a zero-count symbol gets only `UNIFORM_PRIOR` (1/4096
+⇒ ~12 bits), dearer than the two literals it replaces, so the DP never picks it
+(sizes within ±50 B, pure alphabet-117→118 perturbation). Seeding the estimate
+histogram from the measured opportunities makes the DP pick them but over-fires
+and **regresses** (appliances +12 KB Neutron / +10 KB Balanced, hdfs +6.8 KB,
+linux +3.5 KB; energy/ghcn marginally better). Fully reverted: no version bump,
+no golden.
+
+**Q3 iterated parse — KEPT (Neutron only, `79a8108`).** The DP optimizes against
+models built from a *greedy* estimate that does not describe the DP's own output.
+Rebuild the models from the parsed sequences, reparse once, and keep whichever
+assembled payload is smaller (a chunk can never grow). **No wire change.**
+
+| file | base B | Q3 B | Δ | base ms → Q3 ms |
+|---|---|---|---|---|
+| linux | 174964 | 162341 | −7.21% | 11.4 → 23.6 |
+| hdfs | 973902 | 946398 | −2.82% | 38.2 → 88.0 |
+| ghcn | 574257 | 559414 | −2.58% | 12.3 → 26.8 |
+| apache | 233903 | 227998 | −2.52% | 25.4 → 47.2 |
+| appliances | 1420819 | 1399469 | −1.50% | 31.1 → 63.9 |
+| energy | 2213876 | 2202367 | −0.52% | 35.2 → 71.3 |
+| notepad | 196276 | 196266 | −0.005% | 0.37 → 0.68 |
+
+Balanced L4 byte-identical (gated to Neutron). Cost ≈2× Neutron parse. Round-trip
+verified with full verify + SHA-256 match, single- and multi-chunk. Gate ≥0.7%
+met on 5 of 7 (all but notepad). `IMPLODE_NO_Q3=1` disables it.
+
+**Caveat.** Q3 improves the *deep* mode only; the 22-file curve's Neutron rows
+stay dominated (xz is smaller and faster), so this does not yet move the Pareto
+frontier. It is an engine-quality win. The parse gap that matters is still short
+*new* matches (E4), not repeats.
+
+**Next:** STEP 3 (E4 short new-match keys). Do not start until reviewed.
+
+---
+
 ## 2026-10-16: STEP 1 filter trial gate — new baseline (`1e4a561`)
 
 **Brute force vs trial chooser: 0.00% gap on all 20 runs** (balanced all 19 files
