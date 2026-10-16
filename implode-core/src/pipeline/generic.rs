@@ -1108,7 +1108,36 @@ impl GenericTextBinaryPipeline {
 
         let t_enc = std::time::Instant::now();
         let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode)?;
-        let payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
+        let mut payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
+        // --- iterated parse (Q3), neutron only ---------------------------------
+        // The DP prices against models built from a *greedy* estimate whose length and
+        // offset distributions differ from the DP's own output, so the model it is
+        // scored against is not the one that describes what it produced. Rebuild the
+        // models from the sequences the DP actually chose and re-parse once. Both
+        // candidate sequence lists round-trip, so keeping whichever payload is smaller
+        // is safe by construction (it can never enlarge a chunk). Measured on the
+        // structured corpus: -0.1% (json) to -2.8% (hdfs). The price is one extra
+        // parse, which is why this stays on the deep mode and skips small chunks.
+        // No wire change: the decoder never learns the parse was iterated.
+        if mode == Mode::Neutron
+            && buf.len() - start >= Q3_MIN_BYTES
+            && std::env::var_os("IMPLODE_NO_Q3").is_none()
+        {
+            let m2 = Models::build(
+                &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
+                &dict.payload,
+            );
+            let s2 = parse(&buf, start, &params, mode, Some(&m2));
+            let mut st2 = Stats::default();
+            collect_stats(&s2, &mut st2);
+            let streams2 = encode(&s2, &m2, params.lit_ctx_bits, &buf, start, &mut st2, mode)?;
+            let payload2 =
+                assemble(&streams2, &m2, &params, s2.len(), data.len(), dict.payload.len());
+            if payload2.len() < payload.len() {
+                stats = st2;
+                payload = payload2;
+            }
+        }
         let dt_enc = t_enc.elapsed();
         if std::env::var("IMPLODE_PROFILE").is_ok() {
             eprintln!(
@@ -2613,6 +2642,10 @@ impl Probe {
 /// misfire the gate, never the parse structure. The encode models stay exact
 /// (built from the full parse's own histogram).
 const PROVISIONAL_PREFIX: usize = 64 << 10;
+
+/// Minimum chunk size for the neutron iterated-parse pass (Q3). Below this the extra
+/// parse costs more wall-clock than the ratio it recovers, so small chunks skip it.
+const Q3_MIN_BYTES: usize = 256 << 10;
 
 /// Whether `parse()` will run the optimal DP for this mode/level (must match the
 /// dispatch in [`parse`]: these modes need exact price tables, so they keep
