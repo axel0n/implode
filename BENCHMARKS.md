@@ -91,7 +91,8 @@ But it is a *new* configuration rather than an improvement to one, and the cost 
 exactly where the saving is: `git.elf` +24.0 % bytes for −71.2 % decode, `enwik8` +15.4 %
 for −57.9 %, `notepad` +11.6 % for −77.7 %. Where the byte cost is acceptable
 (`apache` +0.32 %) the decode saving is small (−10.3 %). No existing Pareto point improves,
-so the knob was reverted (`git stash`-equivalent: the three probe edits are gone).
+so the knob was reverted - the three probe edits (`IMPLODE_DEC_TRACE`,
+`IMPLODE_DEC_SKIP_COPY`, `IMPLODE_LIT_CODEC`) are not in the tree.
 
 **Where decode work should go, given the split.** Tables are free (≈0.1 %), the flag stream
 is ~10 %, and the copy is already cheaper than a fill. The remaining ~90 % is per-symbol
