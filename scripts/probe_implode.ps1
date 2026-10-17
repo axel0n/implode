@@ -6,9 +6,14 @@
 # Usage:
 #   powershell -File scripts/probe_implode.ps1 -Mode balanced -Level 4 -Tag balanced4
 #   powershell -File scripts/probe_implode.ps1 -Mode neutron -Tag neutron-j4 -Extra @("-j","4")
+#
+# `-Level 0` is the *mode default* (Fast/Balanced greedy, Neutron level 2) and is what the
+# curve's spine uses, so probes at the default compare against the curve's own cells. Pass a
+# real level (`-Level 4`, `-Level 9`) only when measuring a non-default effort on purpose:
+# levels are not interchangeable for Neutron (level 4 and level 2 differ by 0.3-0.5 %).
 param(
   [string]$Mode = "balanced",
-  [int]$Level = 4,
+  [int]$Level = 0,
   [string]$Tag = "probe",
   [string[]]$Extra = @(),
   [int]$Threads = 1,

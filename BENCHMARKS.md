@@ -6,13 +6,118 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17 (5): decode phase split, and the price of an rANS-only Fast decode
+
+Single thread (`-j1`, one chunk), affinity 0x4, fastest of 5 in-process runs. An
+`IMPLODE_DEC_TRACE` timer splits `decode_chunk` into three phases: header+tables, flag decode
+(a pure rANS stream), and expand (everything else — literal symbol decode, the
+length/offset/repeat streams, and the match copy). Cells: `%TEMP%\dec-neutron.csv`,
+`dec-fast.csv`, `rans-fast.csv`. All knobs used here are probe-only and reverted; nothing in
+this section ships.
+
+### The split: tables ≈0, flag decode ≈10 %, expand ≈90 %
+
+| file | mode | total µs | tables | flag | expand | n_seq | literals | matched B |
+|---|---|---|---|---|---|---|---|---|
+| logs/linux.log | Neutron | 12964 | 39 (0.3 %) | 1868 (14.4 %) | 11055 (85.3 %) | 150851 | 86850 | 4663658 |
+| logs/apache.log | Neutron | 16252 | 56 (0.3 %) | 1636 (10.1 %) | 14557 (89.6 %) | 128632 | 38124 | 10346596 |
+| logs/hdfs.log | Neutron | 69555 | 35 (0.1 %) | 7050 (10.1 %) | 62468 (89.8 %) | 618109 | 304162 | 13796671 |
+| logs/android.log | Neutron | 53408 | 36 (0.1 %) | 5620 (10.5 %) | 47750 (89.4 %) | 463327 | 248194 | 11585972 |
+| logs/mac.log | Neutron | 25715 | 34 (0.1 %) | 2863 (11.1 %) | 22815 (88.7 %) | 234265 | 105514 | 14384929 |
+| ghcn-centralpark.dly | Neutron | 37266 | 39 (0.1 %) | 3439 (9.2 %) | 33785 (90.7 %) | 291259 | 65484 | 4741056 |
+| owid-energy.csv | Neutron | 243546 | 53 (0.0 %) | 30131 (12.4 %) | 213359 (87.6 %) | 2584156 | 2161060 | 7068309 |
+| exe/notepad.exe | Neutron | 18016 | 36 (0.2 %) | 1871 (10.4 %) | 16107 (89.4 %) | 219290 | 209234 | 151214 |
+| exe/git.elf | Neutron | 229767 | 36 (0.0 %) | 21273 (9.3 %) | 208456 (90.7 %) | 2199059 | 1945485 | 2602283 |
+| enwik8-10m.bin | Neutron | 228725 | 37 (0.0 %) | 21604 (9.4 %) | 207081 (90.5 %) | 1934610 | 1237735 | 8762265 |
+| dictsrctext.bin | Neutron | 49468 | 37 (0.1 %) | 4492 (9.1 %) | 44936 (90.8 %) | 415926 | 243954 | 5996819 |
+
+(Fast `-l 0` is the same shape: tables 0.0–0.3 %, flag 7.7–12.1 %, expand 87.9–92.1 %.)
+
+**Decode is priced per symbol, not per byte, and the match copy is not the cost.** Ablating
+the copy — keeping `out` growing so offsets and literal contexts stay valid, but replacing
+the `memmove` with a fill of the same length — is **slower on every file**: linux.log
+12964 → 14569 µs (+12.4 %), hdfs +19.1 %, android +17.8 %, notepad +13.2 %, energy +59.8 %.
+A fill of the same bytes costs more than the copy, so the copy is cheaper than that; the
+time is in the per-symbol decoders and loop overhead. `µs per sequence` is remarkably flat
+across the whole corpus (0.082–0.128 µs for Neutron, 0.077–0.145 for Fast), which is what
+makes the sequence count the predictor:
+
+| file | Fast µs | Neutron µs | Fast vs Neutron | Fast seqs | Neutron seqs |
+|---|---|---|---|---|---|
+| logs/linux.log | 15469 | 12964 | **+19.3 %** | 116861 | 150851 |
+| logs/apache.log | 19687 | 16252 | **+21.1 %** | 135473 | 128632 |
+| logs/hdfs.log | 83472 | 69555 | +20.0 % | 715995 | 618109 |
+| logs/android.log | 82899 | 53408 | +55.2 % | 740165 | 463327 |
+| logs/mac.log | 39239 | 25715 | +52.6 % | 304002 | 234265 |
+| ghcn-centralpark.dly | 40598 | 37266 | +8.9 % | 348964 | 291259 |
+| owid-energy.csv | 304945 | 243546 | +25.2 % | 3956631 | 2584156 |
+| exe/notepad.exe | 24156 | 18016 | +34.1 % | 225305 | 219290 |
+| exe/git.elf | 263891 | 229767 | +14.8 % | 2804313 | 2199059 |
+| enwik8-10m.bin | 376534 | 228725 | **+64.6 %** | 4119101 | 1934610 |
+| dictsrctext.bin | 65620 | 49468 | +32.7 % | 626640 | 415926 |
+
+**Fast decodes slower than Neutron on every file (8.9–64.6 %)** and is also bigger, so it is
+dominated on both axes — its only advantage is encode time (linux.log 58 ms vs 20.0 s). On 10
+of 11 files the greedy parse simply emits more sequences (up to 2.1× on enwik8), which the
+per-symbol pricing explains directly. `linux.log` is the exception: Fast emits *fewer* symbols
+(116861 vs 150851) and still decodes 19.3 % slower, so there the per-sequence cost itself is
+higher (0.120 vs 0.073 µs of expand per sequence). That is recorded as an open observation,
+not explained — separating it would need the length/offset/literal streams timed individually
+(only the flag stream is separated here).
+
+### `IMPLODE_LIT_CODEC=static`: an rANS-only Fast, measured
+
+Forces static (rANS or Huffman) literals instead of the adaptive range coder that dense
+streams pick today. Bytes and in-process decode time, Fast `-l 0`, `-j1`:
+
+| file | auto B | static B | Δ bytes | auto decode | static decode | Δ decode |
+|---|---|---|---|---|---|---|
+| logs/apache.log | 286554 | 287485 | +0.32 % | 18750 µs | 16828 µs | −10.3 % |
+| ghcn-centralpark.dly | 685814 | 688463 | +0.39 % | 39280 µs | 36116 µs | −8.1 % |
+| logs/hdfs.log | 1207943 | 1217329 | +0.78 % | 79696 µs | 62623 µs | −21.4 % |
+| logs/linux.log | 209761 | 212593 | +1.35 % | 14616 µs | 11848 µs | −18.9 % |
+| logs/mac.log | 528121 | 541501 | +2.53 % | 38196 µs | 30984 µs | −18.9 % |
+| owid-energy.csv | 2384132 | 2463583 | +3.33 % | 289056 µs | 109091 µs | −62.3 % |
+| logs/android.log | 1000127 | 1072967 | +7.28 % | 79014 µs | 50056 µs | −36.6 % |
+| dictsrctext.bin | 724726 | 788392 | +8.78 % | 62661 µs | 35497 µs | −43.4 % |
+| exe/notepad.exe | 199933 | 223018 | +11.55 % | 23323 µs | 5200 µs | −77.7 % |
+| enwik8-10m.bin | 3440395 | 3969293 | +15.37 % | 355453 µs | 149611 µs | −57.9 % |
+| exe/git.elf | 2161666 | 2680508 | +24.00 % | 259261 µs | 74662 µs | −71.2 % |
+
+**Verdict: works, real, and a bad trade — measured, not shipped.** The adaptive literal
+decoder is indeed the largest single decodable cost (8–78 % of Fast decode), and an
+rANS-only Fast is the fastest decoder measured here (faster than Neutron on 9 of 11 files).
+But it is a *new* configuration rather than an improvement to one, and the cost is charged
+exactly where the saving is: `git.elf` +24.0 % bytes for −71.2 % decode, `enwik8` +15.4 %
+for −57.9 %, `notepad` +11.6 % for −77.7 %. Where the byte cost is acceptable
+(`apache` +0.32 %) the decode saving is small (−10.3 %). No existing Pareto point improves,
+so the knob was reverted (`git stash`-equivalent: the three probe edits are gone).
+
+**Where decode work should go, given the split.** Tables are free (≈0.1 %), the flag stream
+is ~10 %, and the copy is already cheaper than a fill. The remaining ~90 % is per-symbol
+decoding, and the sequence count — i.e. the *parse*, not the entropy coder — is the lever
+Fast is losing on. Speeding up Fast's decode means emitting fewer/shorter-lived sequences,
+not swapping the 8 % literal coder at the price of up to 24 % bytes.
+
 ## 2026-10-17 (4): multi-thread ratio cost — where it comes from, and the chunk-count floor
 
-Baseline `c2412a2` (v0.2.0). Neutron `-l 2`, no dict, **all 22 corpus files**, median of 2,
-every cell round-trip SHA-verified. Cells: `%TEMP%\neutron-j4.csv` / `neutron-j8.csv`,
-measured against the curve's `-j1` column; `zookeeper.log` and `edgehtml.dll` baselines were
-re-measured into `%TEMP%\neutron-j1a.csv` / `j1b.csv` because the scorecard's ≤20 MB policy
-deliberately leaves those two out of its Neutron column.
+Baseline `c2412a2` (v0.2.0). Neutron at the **mode default (`-l 0` → level 2)**, no dict, all
+20 files the scorecard's Neutron column covers (it omits `zookeeper.log`, 20.9 MB, and
+`edgehtml.dll`, 26 MB, by a documented ≤20 MB policy), median of 2, every cell round-trip
+SHA-verified. Cells: `%TEMP%\neutron-j4.csv` / `neutron-j8.csv` against the curve's `-j1`
+column. The five `mt2` cells in `SCORECARD.md` §4 reproduce exactly (`apache` +2.64 %/+5.35 %,
+`linux` +10.98 %/+18.27 %, `hdfs` +1.94 %/+4.12 %, `energy` +0.85 %/+1.25 %,
+`ghcn` +0.58 %/+1.27 %).
+
+**Both sides of a chunking comparison must be at the same level.** Neutron is not
+level-monotone once chunks are involved: level 4 is *smaller* than level 2 at `-j1`
+(`linux.log` 161753 vs 162341, `apache.log` 226894 vs 227998) but *bigger* at `-j4`
+(180297 vs 180171, 233332 vs 234027) — i.e. more per-chunk effort does not buy ratio across
+a boundary. The whole first pass of this measurement mixed the curve's level-2 `-j1` column
+with a level-4 `-j4/-j8` sweep, which moved individual cells by up to 0.5 points (and flipped
+several csv cells from "gain" to "loss"). It was re-run at level 2; the numbers below are the
+same-level ones. `scripts/probe_implode.ps1` now defaults to `-Level 0` (the mode default) so
+probes line up with the curve's spine instead of silently running at level 4.
 
 ### (a) Sharing entropy tables across chunks — measured ceiling, NOT implemented
 
@@ -27,46 +132,47 @@ its own, so the real net is less. A chunk-version bump plus a new container bloc
 
 | file | cls | `-j1` bytes | `-j4` | `-j8` |
 |---|---|---|---|---|
-| logs/android.log | logs | 655530 | +18.12 % | **+33.69 %** |
-| logs/linux.log | logs | 162341 | +11.06 % | +18.38 % |
-| logs/mac.log | logs | 359356 | +10.82 % | +21.08 % |
-| logs/proxifier.log | logs | 148318 | +4.88 % | +9.56 % |
-| logs/apache.log | logs | 227998 | +2.34 % | +4.88 % |
-| logs/hdfs.log | logs | 946398 | +1.34 % | +3.56 % |
-| logs/zookeeper.log | logs | 366890 | +0.97 % | +1.42 % |
-| logs/openssh.log | logs | 305886 | −0.40 % | +0.59 % |
-| text/dictsrctext.bin | text | 589397 | +10.86 % | **+39.85 %** |
-| text/enwik8-10m.bin | text | 2810351 | +5.91 % | +9.88 % |
-| text/sourcetree.tar | text | 144985 | −0.20 % | −0.20 % |
-| exe/git.elf | exe | 2028805 | +3.11 % | +5.45 % |
-| exe/windows-ui-xaml.dll | exe | 6059145 | +2.45 % | +4.90 % |
-| exe/edgehtml.dll | exe | 9165190 | +1.39 % | +3.31 % |
-| exe/notepad.exe | exe | 196266 | −0.02 % | −0.02 % |
-| appliances-energy.csv | csv | 1399469 | +0.50 % | +1.53 % |
-| owid-energy.csv | csv | 2202367 | +0.79 % | +1.20 % |
-| chinook.sql | sql | 117553 | +0.07 % | +0.07 % |
-| github-2012-01-01-0.json | json | 237352 | −0.13 % | −0.13 % |
-| ghcn-centralpark.dly | fixed | 559414 | −0.52 % | +0.31 % |
-| iem-nyc-2023.csv | csv | 346927 | −0.67 % | −0.67 % |
-| owid-co2.csv | csv | 3572634 | −0.63 % | **−1.25 %** |
+| logs/android.log | logs | 655530 | +18.63 % | **+34.26 %** |
+| logs/linux.log | logs | 162341 | +10.98 % | +18.27 % |
+| logs/mac.log | logs | 359356 | +11.40 % | +21.75 % |
+| logs/proxifier.log | logs | 148318 | +5.77 % | +10.22 % |
+| logs/apache.log | logs | 227998 | +2.64 % | +5.35 % |
+| logs/hdfs.log | logs | 946398 | +1.94 % | +4.12 % |
+| logs/openssh.log | logs | 305886 | −0.10 % | +0.55 % |
+| text/dictsrctext.bin | text | 589397 | +11.18 % | **+40.25 %** |
+| text/enwik8-10m.bin | text | 2810351 | +6.05 % | +9.97 % |
+| text/sourcetree.tar | text | 144985 | 0.00 % | 0.00 % |
+| exe/git.elf | exe | 2028805 | +3.18 % | +5.51 % |
+| exe/windows-ui-xaml.dll | exe | 6059145 | +2.55 % | +4.97 % |
+| exe/notepad.exe | exe | 196266 | 0.00 % | 0.00 % |
+| appliances-energy.csv | csv | 1399469 | +1.12 % | +2.11 % |
+| owid-energy.csv | csv | 2202367 | +0.85 % | +1.25 % |
+| iem-nyc-2023.csv | csv | 346927 | 0.00 % | 0.00 % |
+| owid-co2.csv | csv | 3572634 | −0.64 % | **−1.25 %** |
+| ghcn-centralpark.dly | fixed | 559414 | +0.58 % | +1.27 % |
+| chinook.sql | sql | 117553 | 0.00 % | 0.00 % |
+| github-2012-01-01-0.json | json | 237352 | 0.00 % | 0.00 % |
 
 | class | n | mean `-j4` | max | mean `-j8` | max |
 |---|---|---|---|---|---|
-| logs | 8 | +6.14 % | +18.12 % | +11.64 % | +33.69 % |
-| text | 3 | +5.52 % | +10.86 % | +16.51 % | +39.85 % |
-| exe | 4 | +1.73 % | +3.11 % | +3.41 % | +5.45 % |
-| csv | 4 | 0.00 % | +0.79 % | +0.20 % | +1.53 % |
-| json | 1 | −0.13 % | | −0.13 % | |
-| fixed | 1 | −0.52 % | | +0.31 % | |
-| sql | 1 | +0.07 % | | +0.07 % | |
+| logs | 7 | +7.32 % | +18.63 % | +13.50 % | +34.26 % |
+| text | 3 | +5.74 % | +11.18 % | +16.74 % | +40.25 % |
+| exe | 3 | +1.91 % | +3.18 % | +3.49 % | +5.51 % |
+| csv | 4 | +0.33 % | +1.12 % | +0.53 % | +2.11 % |
+| fixed | 1 | +0.58 % | | +1.27 % | |
+| json / sql | 2 | 0.00 % | | 0.00 % | |
 
-**The loss is not uniform, and on some files it is a gain.** Splitting a heterogeneous CSV
-makes it *smaller* (`owid-co2.csv` −1.25 %, `iem-nyc-2023.csv` −0.67 %, `ghcn` −0.52 % at
-`-j4`): every chunk gets a model fitted to its own local statistics, and on those files that
-beats one global model by more than the boundary costs. Files that are one homogeneous
-stream pay the full price (`android` +33.7 %, `dictsrctext` +39.9 %, `mac` +21.8 %). That is
-the honest shape of the trade: **multi-threading mostly hurts homogeneous data and can
-slightly help heterogeneous data.**
+**The loss tracks the chunk count, so it is large exactly where a file is only just big
+enough to split.** Every file under `PARALLEL_THRESHOLD` (4 MiB) is a single chunk at any
+`-jN` and is bit-identical to `-j1` (`notepad.exe`, `iem-nyc-2023.csv`, `chinook.sql`,
+`github-*.json`, `sourcetree.tar`, all exactly 0.00 %). Files just over it are shattered into
+`min(N, ...)` pieces: `linux.log` (4.5 MiB) into 8 chunks of ~570 KiB (+18.27 %),
+`dictsrctext.bin` (6.0 MiB) into 8 of ~780 KiB (+40.25 %), `mac.log` (13.8 MiB) into 8 of
+~1.7 MiB (+21.75 %). The one file that *gains* from splitting is `owid-co2.csv` (−0.64 %,
+−1.25 %): a 3.4 MiB heterogeneous CSV, where per-chunk models fitted to local statistics beat
+one global model by more than the boundary costs. That is a single measured case, not a
+class effect — the earlier draft of this table claimed `iem-nyc` and `ghcn` also gain, which
+was an artefact of the level mismatch, not a property of the files.
 
 ### (c) Larger chunk targets — the operative knob is a *minimum chunk size*
 
@@ -79,11 +185,11 @@ caps `n` at `ceil(total / floor)`:
 
 | file (size) | `-j8` | `-j8` @2 MiB | `-j8` @4 MiB | `-j4` @2 MiB |
 |---|---|---|---|---|
-| apache (9.9 MiB) | +4.88 % (8) | +3.44 % (5) | +2.11 % (3) | +2.64 % (4) |
-| linux (4.5 MiB) | +18.38 % (8) | +5.18 % (3) | +3.33 % (2) | +5.18 % (3) |
-| hdfs (13.4 MiB) | +3.56 % (8) | +3.68 % (7) | +1.94 % (4) | +1.94 % (4) |
-| energy (8.8 MiB) | +1.20 % (8) | +1.05 % (5) | +0.69 % (3) | +0.85 % (4) |
-| ghcn (4.6 MiB) | +0.31 % (8) | +0.43 % (3) | +0.23 % (2) | +0.43 % (3) |
+| apache (9.9 MiB) | +5.35 % (8) | +3.44 % (5) | +2.11 % (3) | +2.64 % (4) |
+| linux (4.5 MiB) | +18.27 % (8) | +5.18 % (3) | +3.33 % (2) | +5.18 % (3) |
+| hdfs (13.4 MiB) | +4.12 % (8) | +3.68 % (7) | +1.94 % (4) | +1.94 % (4) |
+| energy (8.8 MiB) | +1.25 % (8) | +1.05 % (5) | +0.69 % (3) | +0.85 % (4) |
+| ghcn (4.6 MiB) | +1.27 % (8) | +0.43 % (3) | +0.23 % (2) | +0.43 % (3) |
 | mac (13.8 MiB) | +21.75 % (8) | +19.17 % (7) | +11.40 % (4) | +11.40 % (4) |
 | android (11.3 MiB) | +34.26 % (8) | +26.22 % (6) | **+13.60 %** (3) | +18.63 % (4) |
 | dictsrctext (6.0 MiB) | +40.25 % (8) | +20.76 % (3) | **+2.39 %** (2) | +20.76 % (3) |
@@ -97,7 +203,7 @@ Two things the table shows:
 
 1. **The floor removes most of the worst cases.** `dictsrctext.bin` `-j8` goes from +40.25 %
    to +2.39 % with a 4 MiB floor (8 chunks → 2); `android.log` from +34.26 % to +13.60 %
-   (+3, not +2, because `ceil(11.3/4) = 3`); `linux.log` from +18.38 % to +5.18 % with 2 MiB.
+   (+3, not +2, because `ceil(11.3/4) = 3`); `linux.log` from +18.27 % to +5.18 % with 2 MiB.
 2. **The plan, not the path, is what matters.** Floor-driven plans are byte-identical to the
    matching `-jN` plan: `linux` `-j8`@4 MiB == `-j2` == 167748; `ghcn` `-j8`@4 MiB == `-j2`
    == 560683; `mac` `-j8`@4 MiB == `-j4` == 400311. Ratio depends only on the chunk count.
@@ -108,10 +214,18 @@ Two things the table shows:
 nothing to share and nothing to serialise.)
 
 **Verdict.** (a) rejected on a measured ceiling (≈4 % of the loss, needs a wire change).
-(b) nothing to change; the sign is file-dependent and the class means above are the honest
-numbers, which supersede the earlier `mt2` spot-check. (c) works and is the only real lever,
-but it trades speedup for ratio, so it is a **product choice, not a bug fix**: the knob ships
-env-gated and off, and the default is left to the user.
+(b) nothing to change — this is the honest shape of the trade, and the class means above
+reproduce the `mt2` cells in `SCORECARD.md` §4 exactly (they were already same-level).
+(c) works and is the only real lever, but it trades speedup for ratio, so it is a **product
+choice, not a bug fix**: the knob ships env-gated and off, and the default is left to the
+user.
+
+**Measurement lesson (kept).** `scripts/probe_implode.ps1` defaulted to `-Level 4`, so a probe
+that meant "the mode default" silently measured a different configuration than the curve's
+level-2 spine; Neutron levels are close but not equal, and the difference flips sign under
+chunking. The default is now `-Level 0` (mode default, printed in the log header), and every
+table above was re-run under it. The `-l 4` sweep is kept at
+`%TEMP%\neutron-j4-L4.csv` / `j8-L4.csv` for the level-vs-chunking observation only.
 
 ## 2026-10-17 (3): Q3 patience window (KEPT) + Balanced DP vs greedy (measurement)
 
