@@ -1115,9 +1115,16 @@ impl GenericTextBinaryPipeline {
         // scored against is not the one that describes what it produced. Each iteration
         // refits the models to the sequences the DP actually chose, reparses, and keeps
         // whichever payload is smallest (so a chunk can never enlarge). The loop is
-        // *adaptive*: it stops as soon as an iteration gains less than `Q3_MIN_GAIN` over
-        // the best so far — files whose refit keeps paying (linux) iterate on, files
-        // whose refit has converged stop instead of burning wall-clock. By default it
+        // *adaptive*: it stops after `Q3_PATIENCE` **consecutive** iterations that each
+        // gain less than `Q3_MIN_GAIN` over the best so far — files whose refit keeps
+        // paying (linux) iterate on, files whose refit has converged stop instead of
+        // burning wall-clock. Patience of 2 (not 1) matters: a single iteration can dip
+        // below the bar by noise while the ones after it still pay (linux at L9: iter 4
+        // gains only +0.126 %, iters 5-7 gain +0.996/+0.805/+0.341; stopping at iter 4
+        // forfeits 2.1 % — 155294 → 151992). Measured cost of the extra iterations at
+        // L9: linux −2.13 %, ghcn −0.03 %, energy −0.02 %, notepad −0.01 %, hdfs and
+        // apache exactly 0 bytes, for +20-80 % wall-clock. The output can never grow
+        // (min-of-candidates). By default it
         // runs a single refit (two parses) so Neutron's default wall-clock stays bounded
         // for equal-time tables; the full adaptive sweep only runs at the top level
         // (`params.level >= MAX_EFFORT_LEVEL`). Every candidate
@@ -1125,6 +1132,7 @@ impl GenericTextBinaryPipeline {
         // parse was iterated. The price is one extra parse per iteration, which is why
         // this stays on the deep mode and skips small chunks.
         // `IMPLODE_Q3_ITERS` caps the count, `IMPLODE_Q3_MIN_GAIN` overrides the bar,
+        // `IMPLODE_Q3_PATIENCE` overrides the consecutive-dip patience,
         // `IMPLODE_Q3_TRACE=1` prints each iteration's size/gain to stderr.
         if mode == Mode::Neutron
             && buf.len() - start >= Q3_MIN_BYTES
@@ -1147,10 +1155,18 @@ impl GenericTextBinaryPipeline {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(Q3_MIN_GAIN);
+            // Consecutive-sub-threshold patience (see `Q3_PATIENCE`); 1 reproduces the old
+            // stop-on-first-dip rule, for A/B measurement.
+            let patience: usize = std::env::var("IMPLODE_Q3_PATIENCE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(Q3_PATIENCE);
             let trace = std::env::var_os("IMPLODE_Q3_TRACE").is_some();
             let mut cur_seqs = seqs;
             let mut best = payload.len();
             let mut n = 0usize;
+            // Consecutive iterations that gained less than the bar; see `Q3_PATIENCE`.
+            let mut low_gain = 0usize;
             while n < max_iters {
                 n += 1;
                 let m = Models::build(
@@ -1178,7 +1194,12 @@ impl GenericTextBinaryPipeline {
                 }
                 cur_seqs = s;
                 if gain < min_gain {
-                    break;
+                    low_gain += 1;
+                    if low_gain >= patience {
+                        break;
+                    }
+                } else {
+                    low_gain = 0;
                 }
             }
         }
@@ -2697,7 +2718,8 @@ const Q3_DEFAULT_ITERS: usize = 1;
 
 /// Level at which the adaptive Q3 sweep is enabled (the "maximum effort" setting).
 /// Below it the loop runs `Q3_DEFAULT_ITERS`; at or above it the loop iterates until
-/// an iteration gains less than `Q3_MIN_GAIN` (bounded by `Q3_MAX_ITERS`).
+/// `Q3_PATIENCE` consecutive iterations gain less than `Q3_MIN_GAIN` (bounded by
+/// `Q3_MAX_ITERS`).
 const MAX_EFFORT_LEVEL: u8 = 9;
 
 /// Safety cap on Q3 refit iterations at the maximum-effort level. The loop is adaptive
@@ -2705,10 +2727,18 @@ const MAX_EFFORT_LEVEL: u8 = 9;
 /// pathological cases.
 const Q3_MAX_ITERS: usize = 8;
 
-/// Stop the adaptive Q3 refit loop once an iteration gains less than this fraction over
-/// the best payload so far. Files that keep paying keep iterating; once the refit has
-/// converged, the next pass is not worth its wall-clock.
+/// Gain bar for the adaptive Q3 refit loop: an iteration that improves the best payload by
+/// less than this fraction counts as "not paying". Files that keep paying keep iterating;
+/// once the refit has converged, further passes are not worth their wall-clock.
 const Q3_MIN_GAIN: f64 = 0.003;
+
+/// Consecutive sub-threshold iterations required before the adaptive Q3 loop stops. One is
+/// not enough: an iteration can dip below the bar by noise while the following ones still
+/// pay — linux at L9 gains only +0.126 % on iteration 4 but +0.996/+0.805/+0.341 on 5-7,
+/// so stopping on the first dip costs 2.1 % (155294 → 151992). Measured at L9 with
+/// patience 2: linux −2.13 %, ghcn −0.03 %, energy −0.02 %, notepad −0.01 %, hdfs and
+/// apache exactly 0, for +20-80 % wall-clock. Output can never grow (min-of-candidates).
+const Q3_PATIENCE: usize = 2;
 
 /// Whether `parse()` will run the optimal DP for this mode/level (must match the
 /// dispatch in [`parse`]: these modes need exact price tables, so they keep
