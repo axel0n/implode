@@ -6,6 +6,92 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17: Q3 default cap (`0a22381`) + cross-chunk H sweep + block-wise live-price probe
+
+Baseline `934532e`. No-dict, held-out, Neutron, `-j1`, affinity 0x4 unless noted.
+Container bytes.
+
+### Q3 default cap — KEPT (`0a22381`)
+
+The adaptive refit loop was enabled at every level, so Neutron's *default* wall-clock
+was unbounded (linux ran 7 refits, ~80 s, at L2) while the equal-time tables quoted it as
+if the cost were fixed. The default is now a **single refit** (two parses,
+`Q3_DEFAULT_ITERS = 1`); the adaptive sweep runs only at the top level
+(`MAX_EFFORT_LEVEL = 9`), the explicit maximum-effort setting. Encoder-only; no wire
+change. `IMPLODE_Q3_ITERS`/`IMPLODE_Q3_MIN_GAIN` still override.
+
+Default L2 (one refit) container bytes / wall:
+
+| file | bytes | wall s | | file | bytes | wall s |
+|---|---|---|---|---|---|---|
+| linux | 162341 | 20.2 | | apache | 227998 | 46.7 |
+| ghcn | 559414 | 25.9 | | energy | 2202367 | 74.6 |
+| hdfs | 946398 | 71.5 | | notepad | 196266 | 0.7 |
+
+So the L2 default trades ratio for time versus the old adaptive default (linux
+152479 → 162341, 80.4 s → 20.2 s; ghcn 552072 → 559414; apache 226927 → 227998).
+Verified `IMPLODE_Q3_ITERS=8` at L2 still reproduces the old adaptive result exactly
+(linux 152479, 7 iterations: +7.22/+3.74/+0.51/+0.65/+0.70/+0.40/+0.19).
+
+**Max-effort level is non-monotonic.** No-Q3 the level dial behaves (+: L2 linux
+174964, L9 174729) and one refit too (L2 162341, L9 161602), but the *adaptive* sweep
+at L9 lands at **155294 / 99.1 s — worse** than `-l 2 IMPLODE_Q3_ITERS=8`
+(152479 / ~80 s). Cause is the stop rule, not the matcher: at L9 iteration 4 gains only
+**+0.126%** (< the 0.3% bar) and the sweep halts, forfeiting the later +0.996 / +0.805 /
++0.341 iterations. With `IMPLODE_Q3_MIN_GAIN=0.001` L9 reaches **151992** (8 iterations,
+min-of-candidates). A single sub-threshold iteration is a fragile stop signal — a
+patience window (stop after 2 consecutive) would fix it.
+
+### Cross-chunk history: H sweep — premise fails for apache, not built
+
+With the new L2 default, `-j1` is apache 227998 / hdfs 946398; thread-count loss and
+per-H recovery (H = history window fed to each chunk as a dictionary prefix):
+
+| H | apache −j4 | rec | apache −j8 | rec | hdfs −j4 | rec | hdfs −j8 | rec |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 234027 (+2.64%) | — | 240186 (+5.34%) | — | 964766 (+1.94%) | — | 985382 (+4.12%) | — |
+| 0.5 M | 231844 (+1.69%) | 36% | 235678 (+3.37%) | 37% | 954912 (+0.90%) | 54% | 961510 (+1.60%) | 61% |
+| 1 M | 231268 (+1.43%) | 46% | 234077 (+2.67%) | 50% | 952462 (+0.64%) | 67% | 955277 (+0.94%) | 77% |
+| 2 M | 230874 (+1.26%) | 52% | 234052 (+2.66%) | 50% | 951041 (+0.49%) | 75% | 953885 (+0.79%) | 81% |
+| 4 M | 230795 (+1.23%) | 54% | 233059 (+2.22%) | 58% | 950052 (+0.39%) | 80% | 952362 (+0.63%) | 85% |
+| 8 M | 230656 (+1.17%) | 56% | 232939 (+2.17%) | 59% | 948815 (+0.26%) | 87% | 952267 (+0.62%) | 85% |
+
+No H reaches the ≥70% recovery bar on apache (best 59% at 8 MiB); hdfs clears it at
+H = 2 M (75%/81%). apache's residue is dominated by per-chunk entropy tables, which more
+matching history cannot fix. **Not built.**
+
+### Block-wise live-price parse — main probe, FAILS gate, reverted
+
+Parse in blocks of B; after each block fold the emitted sequences' histogram into a
+running `Hist` (carrying the `prev_was_lit`/`prev_off` state) and rebuild the DP price
+models from it, so block *i* prices against what the parse actually produced in blocks
+`< i` instead of the opening greedy estimate. One forward pass, no Q3 loop. Encoder-only;
+the final encode keeps the standard single model set; no wire change. Seeding the running
+histogram with the estimate was tried and rejected (linux 156025 → 165415 at B = 16 K).
+
+| file | no-Q3 base | live 16K | live 64K | 2-pass default | live+Q3 16K | live+Q3 64K |
+|---|---|---|---|---|---|---|
+| linux | 174964 | **156025** | 157605 | 162341 | **155550** | **154243** |
+| ghcn | 574257 | **554902** | 555175 | 559414 | **552233** | **551203** |
+| apache | 233903 | 232614 | 231174 | **227998** | 232356 | 230251 |
+| hdfs | 973902 | **945668** | **943854** | 946398 | **944425** | **943266** |
+| energy | 2202367 | 2211673 | 2211206 | **2202367** | 2211673 | 2210887 |
+| notepad | 196276 | 196227 | — | 196266 | 196207 | 196269 |
+
+vs the no-Q3 base the mechanism is strong (linux −10.8%, ghcn −3.4%, hdfs −3.1%, one
+pass, ~1.03× the base time). **Gate: ≥3% over the 2-pass default at ≤1.3× its time on
+3+ files → FAILS.** Live (B = 16 K) beats the default only on linux (−3.89%); ghcn
+−0.81%, hdfs −0.27% miss, and apache (+2.02%) and energy (+0.42%) *regress* — prefix-only
+prices misprice their early blocks. Live + one Q3 refit is the same story (linux −4.18%,
+apache +1.91%). The linux number is a strict Pareto win (156025 in ~14 s vs 162341 in
+~22 s) but the apache/energy regressions block it as a mode default. Reverted like the
+other failed probes; the mechanism is preserved here for a future opt-in.
+
+Unexplored follow-up: the probe refreshed only the *DP* prices while the coder kept the
+estimate-built model set, so the two drift apart as blocks accumulate. Making the coder's
+single model set the parse-derived one (as greedy modes already do) is the obvious next
+step if this is revisited.
+
 ## 2026-10-17: adaptive Q3 (kept) + cross-chunk history probe (`934532e`)
 
 Baseline `97d4dca`. No-dict, held-out, Neutron L2, `-j1`, affinity 0x4 unless noted.
