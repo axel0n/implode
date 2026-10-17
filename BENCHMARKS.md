@@ -6,6 +6,69 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17: adaptive Q3 (kept) + cross-chunk history probe (`934532e`)
+
+Baseline `97d4dca`. No-dict, held-out, Neutron L2, `-j1`, affinity 0x4 unless noted.
+One change per commit.
+
+**Adaptive Q3 — KEPT.** The refit loop now stops as soon as an iteration gains less
+than 0.3% over the best payload so far (cap `Q3_MAX_ITERS = 8`), still keeping the
+smallest payload at every step so a chunk can never grow. Encoder-only; no wire change.
+Container bytes / iterations (the extra trace lines seen at `IMPLODE_Q3_TRACE` are the
+filter-trial encodes, which also run Q3; the real chunk is the last group):
+
+| file | iters | 2-pass B | 3-pass B | adaptive B | Δ vs 2-pass | Δ vs 3-pass | wall s |
+|---|---|---|---|---|---|---|---|
+| linux | 7 | 162341 | 156274 | 152479 | −6.07% | −2.43% | 80.4 |
+| ghcn | 4 | 559414 | 554930 | 552072 | −1.31% | −0.51% | 59.7 |
+| hdfs | 2 | 946398 | 944338 | 944338 | −0.22% | 0 | 103.5 |
+| apache | 2 | 227998 | 226927 | 226927 | −0.47% | 0 | 90.1 |
+| energy | 2 | 2202367 | — | 2199299 | −0.14% | — | 94.6 |
+
+Per-iteration gains: linux +7.22, +3.74, +0.51, +0.65, +0.70, +0.40, +0.19 (stops at 7);
+ghcn +7.22, +1.51, +0.59, +0.16 (stops at 4); hdfs +2.82, +0.22 (stops at 2);
+apache +2.53, +0.47, −0.19 (stops at 2); energy +0.52*, +0.14 (stops at 2).
+Round-trip verified (linux 7-iteration output, SHA-256 MATCH).
+
+**hdfs-style-waste caveat.** The rule cannot pre-empt hdfs's third pass: that pass must
+be *run* to measure its 0.22% gain, and min-of-candidates keeps it, so hdfs still pays
+three passes. The adaptive loop's real effect is to let linux (7) and ghcn (4) run on
+while the rest stop at 2 — which is exactly the old fixed 3-pass default. Skipping
+hdfs's pass would need a per-file predictor; gain₁ (2.82%) does not predict gain₂
+(0.22%). `IMPLODE_Q3_MIN_GAIN` tunes the bar. `IMPLODE_Q3_ITERS` caps the count.
+
+**Cross-chunk history probe — measured, REVERTED (needs a decoder change).** With
+`IMPLODE_CROSSCHUNK=1` each chunk is encoded with the bytes before it (≤ 8 MiB) as a
+dictionary prefix, so its matcher can reach into earlier chunks. Encoder-only; the chunk
+header already records the history length.
+
+| file | `-j1` B | `-j4` base | `-j4` cross | `-j8` base | `-j8` cross |
+|---|---|---|---|---|---|
+| apache | 226927 | 232818 (+2.60%) | 228232 (+0.58%) | 238802 (+5.23%) | 230601 (+1.62%) |
+| hdfs | 944338 | 960844 (+1.75%) | 945713 (+0.15%) | 981010 (+3.88%) | 947710 (+0.36%) |
+
+It recovers 69–92% of the thread-count ratio loss (apache −j4 −78%, −j8 −69%; hdfs −j4
+−92%, −j8 −91%). The residue is the per-chunk entropy tables, which cross-chunk matching
+cannot fix. Encode wall time rises modestly (hdfs −j8 35.6 s → 41.4 s; apache −j4 37.0 →
+37.5 s).
+
+**Decode cost.** The probe output is **not decodable as-is** — the decoder errors
+(`chunk was compressed against a 2621440 byte dictionary, decoder was given 0 bytes`)
+because the container carries one dict and the history bytes are not in it. A real fix,
+with **no wire change**: when `dict_id == 0` and a chunk header's dict length is > 0,
+decode chunks **in order** and feed the last dict-length bytes of already-decoded output
+as the prefix. That removes chunk-level decode parallelism: chunk k depends on the
+`ceil(8 MiB / chunk_size)` preceding chunks (3–7 at these `-jN` chunk sizes), so decode
+becomes a shallow pipeline instead of embarrassingly parallel. Backwards compatible —
+old files record dict length 0 and still decode in parallel.
+
+**Alternative not pursued:** piping the match finder and the DP on two threads *inside*
+one chunk would keep output byte-identical to `-j1` and keep decode parallel, but caps
+encode speedup at ~2× and does not change the `-jN` chunk plan.
+
+**Verdict:** adaptive Q3 kept; cross-chunk history probe closed pending a decode
+decision (this is the only measured lever that directly attacks the `-jN` ratio loss).
+
 ## 2026-10-17: STEP 3 E4 probe (FAIL) + Q3 third pass (kept) (`880c532`)
 
 Baseline `9def404` (Q3 = two passes, Neutron). No-dict, held-out, single-thread
