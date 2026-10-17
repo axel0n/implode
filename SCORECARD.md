@@ -12,13 +12,23 @@ corpus, **equal compression time**. Plain numbers, no spin.
 - **Tools.** implode `Fast/Balanced/Neutron` at `-l 0` (`--dict none`, `-j 1`);
   zstd `-1..-19`, `-19 --long=27`, `--ultra -20..-22 --long=27`, `--ultra -22 --long=31`;
   xz `-1..-9e`.
-- **Caveat on the config names.** `-l 0` is the mode default: Fast and Balanced stay at
-  level 0, where `uses_optimal` is **false** — so the "Fast" and "Balanced" columns below
-  are both *greedy* parsers (Balanced with a wider search / larger chunks), and only
-  **Neutron is the optimal-DP path** (L2, plus one refit). Balanced's DP starts at `-l 4`.
-  Because Neutron (the deepest DP) is already the best Implode column on every class, this
-  omission cannot change the verdict — Balanced DP would land between the Balanced and
-  Neutron rows. It is flagged rather than measured.
+- **The Balanced DP path, measured.** `-l 0` is the mode default: Fast and Balanced stay
+  at level 0, where `uses_optimal` is **false** — so the "Fast" and "Balanced" columns
+  below are both *greedy* parsers (Balanced with wider search / larger chunks), and only
+  **Neutron is the optimal-DP path** (L2, plus one refit). Balanced's DP starts at `-l 4`,
+  so it was measured separately across the whole corpus
+  (`scripts/probe_implode.ps1`, `%TEMP%\balanced4.csv`). Result: Balanced DP is smaller
+  than Balanced greedy on **every** file (means: logs **−15.6 %**, csv −9.1 %, json −5.6 %,
+  fixed −8.0 %, text −7.9 %, exe −2.3 %) but **3–167× slower**. At equal compression time
+  that cost dominates, and it *loses* every win/tie Balanced greedy had:
+  `owid-energy` WINS-PT → dominated, `edgehtml` and `enwik8` WIN → LOSE,
+  `chinook`/`notepad`/`owid-co2` TIE → LOSE, and the logs' xz cells go from "no rival
+  eligible" to LOSE. The single exception is `chinook.sql`, where the smaller size buys a
+  TIE vs zstd.
+  **So the tables are not flattering Balanced by omission: on equal time, Balanced greedy
+  L0 *is* Implode's best Balanced point.** This is a real weakness, not a labelling
+  artifact — Implode's DP spends its extra CPU on parsing while the rivals spend the same
+  wall-clock raising their level, and it does not win that trade on these files.
 - **Single thread.** Affinity mask `0x4`, zstd `-T1`, xz single-thread.
 - **Verification.** Every cell is round-tripped and SHA-256 compared against the input.
 - **Timing.** Wall = median of 2 runs, **spawn-corrected** (implode −30 ms, zstd −27 ms,

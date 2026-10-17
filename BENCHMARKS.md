@@ -6,6 +6,61 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17 (3): Q3 patience window (KEPT) + Balanced DP vs greedy (measurement)
+
+Baseline `af744db`.
+
+### Q3 patience window — KEPT
+
+The adaptive Q3 sweep (enabled only at the max-effort level `-l 9`) stopped on the
+**first** iteration that gained less than the 0.3 % bar. A single iteration can dip below
+the bar on noise while the following ones still pay, so the loop now requires
+`Q3_PATIENCE = 2` **consecutive** sub-threshold iterations to stop
+(`IMPLODE_Q3_PATIENCE` overrides; 1 reproduces the old rule). Encoder-only; no wire
+change. The level-<9 default is untouched (it runs `Q3_DEFAULT_ITERS = 1` regardless) —
+verified byte-identical to the curve: linux 162341, apache 227998, notepad 196266.
+
+| file | patience 1 (old) | patience 2 (new) | Δ bytes | iters | wall |
+|---|---|---|---|---|---|
+| linux | 155294 | **151992** | **−2.13 %** | 4 → 8 | 94.7 → 172.7 s |
+| ghcn | 536942 | 536783 | −0.03 % | 11 → 16 | 119.4 → 143.0 s |
+| energy | 2196897 | 2196519 | −0.02 % | 6 → 9 | 150.5 → 199.5 s |
+| notepad | 196148 | 196135 | −0.01 % | 1 → 2 | 1.0 → 1.4 s |
+| hdfs | 923419 | 923419 | **0** | 8 → 11 | 317.8 → 389.2 s |
+| apache | 224189 | 224189 | **0** | 3 → 4 | 203.6 → 254.6 s |
+
+Output can never grow (each iteration is kept only if it is smaller). The cost is
+wall-clock: +20–80 %, and on `hdfs`/`apache` the extra iterations buy **exactly nothing** —
+their refit had already converged, so the noise-tolerance now pays for a pass it does not
+need. A convergence check (stop when an iteration reproduces the same sequences) is the
+obvious follow-up hypothesis; not implemented here. Kept because it never loses bytes and
+the user asked for it; the zero-gain cases are recorded.
+
+### Balanced DP (L4) vs Balanced greedy (L0) — measurement only, no code change
+
+Whole corpus, no-dict, `-j1`, affinity 0x4, median of 2, every cell round-trip verified
+(`scripts/probe_implode.ps1`; cells in `%TEMP%\balanced4.csv`).
+
+The curve's `-l 0` spine makes its "Balanced" column Balanced **greedy** (`uses_optimal`
+is false below Balanced L4), so the scorecard's Balanced row could have been flattering
+itself by omission. The DP path was measured across the full corpus to settle it.
+
+| class | n | mean size vs Balanced L0 | mean time | equal-time verdict change |
+|---|---|---|---|---|
+| logs | 8 | **−15.6 %** | ×105 | xz cells n/a → LOSE, MIXED → DOM |
+| csv | 5 | −9.1 % | ×17 | `owid-energy` WIN→LOSE, `owid-co2` TIE→LOSE, `chinook` LOSE→**TIE** |
+| json | 1 | −5.6 % | ×27 | vs xz WIN→LOSE |
+| fixed | 1 | −8.0 % | ×34 | none |
+| exe | 4 | −2.3 % | ×5 | `edgehtml` WIN→LOSE, `notepad` TIE→LOSE |
+| text | 3 | −7.9 % | ×13 | `enwik8` vs xz WIN→LOSE |
+
+Balanced DP is smaller on every file and slower on every file (3–167×). Because the
+equal-time rule charges for the time, **DP loses every win/tie greedy had**: 13 of 22
+cells change and only one improves (`chinook.sql`, LOSE→TIE). Balanced greedy L0 genuinely
+is Implode's best equal-time Balanced point — its DP does not win the trade of "spend CPU
+on parsing" against "the rival spends the same wall-clock raising its level". No code
+change; recorded so the scorecard is not read as a greedy-only artifact.
+
 ## 2026-10-17 (2): live-price + one refit (PROBE 1) and counter adaptation (PROBE 2) — both reverted
 
 Baseline `31b1029`. No-dict, Neutron L2 unless noted, `-j1`. PROBE 1/2 ran on affinity
@@ -30,7 +85,8 @@ default. Encoder-only; no wire change.
 | notepad | 196266 | 196222 | −0.02 % | +8 % |
 
 Gate: ≤ default size on **all** files at the same time → **FAILS** (apache +1.28 %,
-energy +0.42 %).
+energy +0.42 %). **Status: measured, not shipped** — the mechanism is recorded here for a
+future opt-in; the code is not in the tree.
 
 The linux number is the **first real Pareto move found this session** (−5.0 % size at
 ≈equal time). Why it is not shippable as a default: in the live flow candidate 0 is the
@@ -80,8 +136,8 @@ Per-stream, on Implode's own parse at Neutron L2 (payload bytes, mode 0 → mode
   but the update is one more multiply, not slower in practice).
 
 Gate: ≥ 2 % total on 3+ files → **FAILS** (best 0.71 %, on linux). A chunk-version bump
-(v16) for a uniform but sub-1 % win is not worth it. Reverted: `rc.rs` and the probe
-`ParseParams.live_block` plumbing are removed from the tree.
+(v16) for a uniform but sub-1 % win is not worth it. **Status: measured, not shipped** —
+the counter probe is reverted; `rc.rs` is unchanged from `31b1029`.
 
 ## 2026-10-17: Q3 default cap (`0a22381`) + cross-chunk H sweep + block-wise live-price probe
 
