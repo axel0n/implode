@@ -3,6 +3,20 @@
 Notable changes, newest first. The container format is defined by
 `implode-core/src/format.rs` + `implode-core/src/pipeline/generic.rs` (chunk v1–v15).
 
+## Unreleased
+
+### Added
+
+- **`IMPLODE_CHUNK_MIN_MB` — an opt-in floor on parallel chunk size.** Off by default, so
+  behaviour is unchanged unless you set it. `-jN` means "at least N chunks", which shatters a
+  file that is only a little over the 4 MiB parallel threshold: `linux.log` (4.5 MiB) at
+  `-j8` becomes 8 chunks and costs **+18.27 %** bytes, `dictsrctext.bin` (6.0 MiB) **+40.25 %**.
+  Setting `IMPLODE_CHUNK_MIN_MB=4` caps the chunk count at `ceil(total / 4 MiB)`, cutting
+  those to **+3.33 %** (2 chunks) and **+2.39 %** (2 chunks) respectively. It is a
+  parallelism-vs-ratio trade, not a free win — fewer chunks means less speedup — which is why
+  the default is left alone. Encoder-only; no wire change, and decode is parallel either way.
+  Measurements: `BENCHMARKS.md`, 2026-10-17 (4).
+
 ## 0.2.0
 
 First tagged release of the standalone engine.
