@@ -1112,30 +1112,39 @@ impl GenericTextBinaryPipeline {
         // --- iterated parse (Q3), neutron only ---------------------------------
         // The DP prices against models built from a *greedy* estimate whose length and
         // offset distributions differ from the DP's own output, so the model it is
-        // scored against is not the one that describes what it produced. Rebuild the
-        // models from the sequences the DP actually chose and re-parse once. Both
-        // candidate sequence lists round-trip, so keeping whichever payload is smaller
-        // is safe by construction (it can never enlarge a chunk). Measured on the
-        // structured corpus: -0.1% (json) to -2.8% (hdfs). The price is one extra
-        // parse, which is why this stays on the deep mode and skips small chunks.
-        // No wire change: the decoder never learns the parse was iterated.
+        // scored against is not the one that describes what it produced. Refit the
+        // models to the sequences the DP actually chose and re-parse, once per iteration,
+        // keeping whichever payload is smallest (so a chunk can never enlarge). One
+        // iteration is the two-pass parse above plus its first refit; the default is two
+        // (three passes), because a second refit still clears 0.5% on most files
+        // (linux -3.7%, ghcn -0.8%; hdfs -0.2%). Every candidate list round-trips and
+        // there is no wire change — the decoder never learns the parse was iterated. The
+        // price is one extra parse each, which is why this stays on the deep mode and
+        // skips small chunks. IMPLODE_Q3_ITERS overrides the count.
         if mode == Mode::Neutron
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
-            let m2 = Models::build(
-                &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
-                &dict.payload,
-            );
-            let s2 = parse(&buf, start, &params, mode, Some(&m2));
-            let mut st2 = Stats::default();
-            collect_stats(&s2, &mut st2);
-            let streams2 = encode(&s2, &m2, params.lit_ctx_bits, &buf, start, &mut st2, mode)?;
-            let payload2 =
-                assemble(&streams2, &m2, &params, s2.len(), data.len(), dict.payload.len());
-            if payload2.len() < payload.len() {
-                stats = st2;
-                payload = payload2;
+            let iters: usize = std::env::var("IMPLODE_Q3_ITERS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(2);
+            let mut cur_seqs = seqs;
+            for _ in 0..iters {
+                let m = Models::build(
+                    &hist_of_seqs(&buf, start, &cur_seqs, params.lit_ctx_bits),
+                    &dict.payload,
+                );
+                let s = parse(&buf, start, &params, mode, Some(&m));
+                let mut st = Stats::default();
+                collect_stats(&s, &mut st);
+                let stm = encode(&s, &m, params.lit_ctx_bits, &buf, start, &mut st, mode)?;
+                let pl = assemble(&stm, &m, &params, s.len(), data.len(), dict.payload.len());
+                if pl.len() < payload.len() {
+                    stats = st;
+                    payload = pl;
+                }
+                cur_seqs = s;
             }
         }
         let dt_enc = t_enc.elapsed();
