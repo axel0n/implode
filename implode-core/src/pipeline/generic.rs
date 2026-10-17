@@ -1117,7 +1117,10 @@ impl GenericTextBinaryPipeline {
         // whichever payload is smallest (so a chunk can never enlarge). The loop is
         // *adaptive*: it stops as soon as an iteration gains less than `Q3_MIN_GAIN` over
         // the best so far — files whose refit keeps paying (linux) iterate on, files
-        // whose refit has converged stop instead of burning wall-clock. Every candidate
+        // whose refit has converged stop instead of burning wall-clock. By default it
+        // runs a single refit (two parses) so Neutron's default wall-clock stays bounded
+        // for equal-time tables; the full adaptive sweep only runs at the top level
+        // (`params.level >= MAX_EFFORT_LEVEL`). Every candidate
         // list round-trips and there is no wire change — the decoder never learns the
         // parse was iterated. The price is one extra parse per iteration, which is why
         // this stays on the deep mode and skips small chunks.
@@ -1127,10 +1130,19 @@ impl GenericTextBinaryPipeline {
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
+            // Default is one refit (two parses), not the adaptive sweep: the extra
+            // passes buy ratio but cost wall-clock, and Neutron at its default level is
+            // quoted in equal-time tables where that cost must stay bounded. The full
+            // adaptive loop is reserved for the top level (`-l 9`), the explicit
+            // "maximum effort" setting.
             let max_iters: usize = std::env::var("IMPLODE_Q3_ITERS")
                 .ok()
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(Q3_MAX_ITERS);
+                .unwrap_or(if params.level >= MAX_EFFORT_LEVEL {
+                    Q3_MAX_ITERS
+                } else {
+                    Q3_DEFAULT_ITERS
+                });
             let min_gain: f64 = std::env::var("IMPLODE_Q3_MIN_GAIN")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -2679,8 +2691,18 @@ const PROVISIONAL_PREFIX: usize = 64 << 10;
 /// parse costs more wall-clock than the ratio it recovers, so small chunks skip it.
 const Q3_MIN_BYTES: usize = 256 << 10;
 
-/// Safety cap on Q3 refit iterations. The loop is adaptive and normally stops far
-/// earlier (linux needs ~4, hdfs ~2); this only bounds pathological cases.
+/// Q3 refit iterations at ordinary levels — one refit, i.e. two parses total. This is
+/// the default so Neutron's wall-clock stays bounded for equal-time tables.
+const Q3_DEFAULT_ITERS: usize = 1;
+
+/// Level at which the adaptive Q3 sweep is enabled (the "maximum effort" setting).
+/// Below it the loop runs `Q3_DEFAULT_ITERS`; at or above it the loop iterates until
+/// an iteration gains less than `Q3_MIN_GAIN` (bounded by `Q3_MAX_ITERS`).
+const MAX_EFFORT_LEVEL: u8 = 9;
+
+/// Safety cap on Q3 refit iterations at the maximum-effort level. The loop is adaptive
+/// and normally stops far earlier (linux needs ~7, hdfs ~2); this only bounds
+/// pathological cases.
 const Q3_MAX_ITERS: usize = 8;
 
 /// Stop the adaptive Q3 refit loop once an iteration gains less than this fraction over
