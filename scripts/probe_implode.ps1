@@ -16,6 +16,7 @@ param(
   [int]$CpuMask = 4,
   [string]$OutCsv = "",
   [string]$Filter = "",
+  [string]$Exe = "",
   [switch]$Append
 )
 
@@ -23,6 +24,7 @@ $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $Sman = Join-Path $Repo "corpus-pinned\structured\MANIFEST"
 $ImpExe = Join-Path $Repo "target\release\implode.exe"
+if ($Exe -ne "") { $ImpExe = $Exe }
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ("probe-" + [System.Diagnostics.Process]::GetCurrentProcess().Id)
 if ($OutCsv -eq "") { $OutCsv = Join-Path ([System.IO.Path]::GetTempPath()) "$Tag.csv" }
 
@@ -56,7 +58,7 @@ function Invoke-Pinned {
   $p = New-Object System.Diagnostics.Process; $p.StartInfo = $psi
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   [void]$p.Start()
-  try { $p.ProcessorAffinity = [System.IntPtr]$CpuMask } catch {}
+  if ($CpuMask -ne 0) { try { $p.ProcessorAffinity = [System.IntPtr]$CpuMask } catch {} }
   [void]$p.StandardOutput.ReadToEnd(); [void]$p.StandardError.ReadToEnd()
   $p.WaitForExit(); $sw.Stop()
   if ($p.ExitCode -ne 0) { throw "$ImpExe exited $($p.ExitCode) (args: $($ArgList -join ' '))" }

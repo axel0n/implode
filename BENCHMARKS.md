@@ -6,6 +6,113 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17 (4): multi-thread ratio cost — where it comes from, and the chunk-count floor
+
+Baseline `c2412a2` (v0.2.0). Neutron `-l 2`, no dict, **all 22 corpus files**, median of 2,
+every cell round-trip SHA-verified. Cells: `%TEMP%\neutron-j4.csv` / `neutron-j8.csv`,
+measured against the curve's `-j1` column; `zookeeper.log` and `edgehtml.dll` baselines were
+re-measured into `%TEMP%\neutron-j1a.csv` / `j1b.csv` because the scorecard's ≤20 MB policy
+deliberately leaves those two out of its Neutron column.
+
+### (a) Sharing entropy tables across chunks — measured ceiling, NOT implemented
+
+An `IMPLODE_TABLE_TRACE` probe prints each chunk's header+tables exactly: **147, 149, 150,
+150, 152, 152, 155 bytes** across `linux.log`'s chunks — **≈150 B/chunk**. `-j8` makes 8
+chunks, so even a perfect file-wide table set recovers ≈1.2 KB of the 29.7 KB loss
+(**≈4 %** of it, ≈0.6 % of the file) — and a file-wide table fits each chunk *worse* than
+its own, so the real net is less. A chunk-version bump plus a new container block to buy
+<0.6 % on one file fails the "improves the Pareto point" bar. **Rejected on measurement.**
+
+### (b) `-j4`/`-j8` size loss vs `-j1`, per file
+
+| file | cls | `-j1` bytes | `-j4` | `-j8` |
+|---|---|---|---|---|
+| logs/android.log | logs | 655530 | +18.12 % | **+33.69 %** |
+| logs/linux.log | logs | 162341 | +11.06 % | +18.38 % |
+| logs/mac.log | logs | 359356 | +10.82 % | +21.08 % |
+| logs/proxifier.log | logs | 148318 | +4.88 % | +9.56 % |
+| logs/apache.log | logs | 227998 | +2.34 % | +4.88 % |
+| logs/hdfs.log | logs | 946398 | +1.34 % | +3.56 % |
+| logs/zookeeper.log | logs | 366890 | +0.97 % | +1.42 % |
+| logs/openssh.log | logs | 305886 | −0.40 % | +0.59 % |
+| text/dictsrctext.bin | text | 589397 | +10.86 % | **+39.85 %** |
+| text/enwik8-10m.bin | text | 2810351 | +5.91 % | +9.88 % |
+| text/sourcetree.tar | text | 144985 | −0.20 % | −0.20 % |
+| exe/git.elf | exe | 2028805 | +3.11 % | +5.45 % |
+| exe/windows-ui-xaml.dll | exe | 6059145 | +2.45 % | +4.90 % |
+| exe/edgehtml.dll | exe | 9165190 | +1.39 % | +3.31 % |
+| exe/notepad.exe | exe | 196266 | −0.02 % | −0.02 % |
+| appliances-energy.csv | csv | 1399469 | +0.50 % | +1.53 % |
+| owid-energy.csv | csv | 2202367 | +0.79 % | +1.20 % |
+| chinook.sql | sql | 117553 | +0.07 % | +0.07 % |
+| github-2012-01-01-0.json | json | 237352 | −0.13 % | −0.13 % |
+| ghcn-centralpark.dly | fixed | 559414 | −0.52 % | +0.31 % |
+| iem-nyc-2023.csv | csv | 346927 | −0.67 % | −0.67 % |
+| owid-co2.csv | csv | 3572634 | −0.63 % | **−1.25 %** |
+
+| class | n | mean `-j4` | max | mean `-j8` | max |
+|---|---|---|---|---|---|
+| logs | 8 | +6.14 % | +18.12 % | +11.64 % | +33.69 % |
+| text | 3 | +5.52 % | +10.86 % | +16.51 % | +39.85 % |
+| exe | 4 | +1.73 % | +3.11 % | +3.41 % | +5.45 % |
+| csv | 4 | 0.00 % | +0.79 % | +0.20 % | +1.53 % |
+| json | 1 | −0.13 % | | −0.13 % | |
+| fixed | 1 | −0.52 % | | +0.31 % | |
+| sql | 1 | +0.07 % | | +0.07 % | |
+
+**The loss is not uniform, and on some files it is a gain.** Splitting a heterogeneous CSV
+makes it *smaller* (`owid-co2.csv` −1.25 %, `iem-nyc-2023.csv` −0.67 %, `ghcn` −0.52 % at
+`-j4`): every chunk gets a model fitted to its own local statistics, and on those files that
+beats one global model by more than the boundary costs. Files that are one homogeneous
+stream pay the full price (`android` +33.7 %, `dictsrctext` +39.9 %, `mac` +21.8 %). That is
+the honest shape of the trade: **multi-threading mostly hurts homogeneous data and can
+slightly help heterogeneous data.**
+
+### (c) Larger chunk targets — the operative knob is a *minimum chunk size*
+
+Raising `chunk_size(mode)` alone changes nothing on these files: `plan_chunks` raises the
+chunk count to the thread count first (`n = max(ceil(total/target), min(N, total))`,
+`parallel.rs:102`), so `linux.log` at `-j8` becomes 8 chunks even though
+`ceil(4.75 MiB / 8 MiB)` is 1. The knob that matters is a floor on chunk size, so
+`IMPLODE_CHUNK_MIN_MB` was added (env-gated, **default unset = today's behaviour**), which
+caps `n` at `ceil(total / floor)`:
+
+| file (size) | `-j8` | `-j8` @2 MiB | `-j8` @4 MiB | `-j4` @2 MiB |
+|---|---|---|---|---|
+| apache (9.9 MiB) | +4.88 % (8) | +3.44 % (5) | +2.11 % (3) | +2.64 % (4) |
+| linux (4.5 MiB) | +18.38 % (8) | +5.18 % (3) | +3.33 % (2) | +5.18 % (3) |
+| hdfs (13.4 MiB) | +3.56 % (8) | +3.68 % (7) | +1.94 % (4) | +1.94 % (4) |
+| energy (8.8 MiB) | +1.20 % (8) | +1.05 % (5) | +0.69 % (3) | +0.85 % (4) |
+| ghcn (4.6 MiB) | +0.31 % (8) | +0.43 % (3) | +0.23 % (2) | +0.43 % (3) |
+| mac (13.8 MiB) | +21.75 % (8) | +19.17 % (7) | +11.40 % (4) | +11.40 % (4) |
+| android (11.3 MiB) | +34.26 % (8) | +26.22 % (6) | **+13.60 %** (3) | +18.63 % (4) |
+| dictsrctext (6.0 MiB) | +40.25 % (8) | +20.76 % (3) | **+2.39 %** (2) | +20.76 % (3) |
+| enwik8 (9.5 MiB) | +9.97 % (8) | +7.29 % (5) | +4.57 % (3) | +6.05 % (4) |
+| notepad (0.34 MiB) | 0 % (1) | 0 % (1) | 0 % (1) | 0 % (1) |
+
+(parentheses = the real chunk count read out of the container header, u32 LE at byte 40;
+`%TEMP%\chunkprobe.csv` + `chunkprobe2.csv`)
+
+Two things the table shows:
+
+1. **The floor removes most of the worst cases.** `dictsrctext.bin` `-j8` goes from +40.25 %
+   to +2.39 % with a 4 MiB floor (8 chunks → 2); `android.log` from +34.26 % to +13.60 %
+   (+3, not +2, because `ceil(11.3/4) = 3`); `linux.log` from +18.38 % to +5.18 % with 2 MiB.
+2. **The plan, not the path, is what matters.** Floor-driven plans are byte-identical to the
+   matching `-jN` plan: `linux` `-j8`@4 MiB == `-j2` == 167748; `ghcn` `-j8`@4 MiB == `-j2`
+   == 560683; `mac` `-j8`@4 MiB == `-j4` == 400311. Ratio depends only on the chunk count.
+
+**Decode stays parallel** — chunks decode independently and fewer chunks does not slow it:
+`enwik8` 299 ms (`-j1`) → 100 ms (`-j8`) → 139 ms (`-j8`@4 MiB); `hdfs` 133 → 72 → 81 ms;
+`mac` 79 → 54 → 54 ms. (Decode is per-chunk and never crosses a boundary, so there is
+nothing to share and nothing to serialise.)
+
+**Verdict.** (a) rejected on a measured ceiling (≈4 % of the loss, needs a wire change).
+(b) nothing to change; the sign is file-dependent and the class means above are the honest
+numbers, which supersede the earlier `mt2` spot-check. (c) works and is the only real lever,
+but it trades speedup for ratio, so it is a **product choice, not a bug fix**: the knob ships
+env-gated and off, and the default is left to the user.
+
 ## 2026-10-17 (3): Q3 patience window (KEPT) + Balanced DP vs greedy (measurement)
 
 Baseline `af744db`.

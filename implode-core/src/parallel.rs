@@ -105,6 +105,15 @@ pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
         total.div_ceil(target).max(t.min(total))
     };
     let n = n.max(1);
+    // Probe knob (`IMPLODE_CHUNK_MIN_MB`): a floor on chunk size, i.e. a cap on how far the
+    // thread count may shatter a file. The forcing rule above makes `-jN` mean "at least N
+    // chunks", so on a 5 MB input `-j8` pays 8 chunk boundaries; a floor lets the caller
+    // trade parallelism back for ratio without touching the mode's target.
+    let n = match std::env::var("IMPLODE_CHUNK_MIN_MB").ok().and_then(|s| s.parse::<usize>().ok())
+    {
+        Some(mb) if mb > 0 => n.min(total.div_ceil(mb << 20)).max(1),
+        _ => n,
+    };
     let mut per = total.div_ceil(n);
     // Align up to 64 KiB so a chunk starts on a friendly boundary for the hash chains.
     const ALIGN: usize = 64 << 10;
