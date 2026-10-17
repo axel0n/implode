@@ -6,6 +6,64 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17: STEP 3 E4 probe (FAIL) + Q3 third pass (kept) (`880c532`)
+
+Baseline `9def404` (Q3 = two passes, Neutron). No-dict, held-out, single-thread
+(affinity 0x4), `-j1`, Neutron L2 unless noted. One change per commit.
+
+**E4 short new-match keys — FAIL, not built.** The production matcher keys on 5–8
+bytes, so two positions sharing only 3–7 leading bytes never collide and *no match
+shorter than 8 is ever offered to the DP*. E4 would shorten the key. The probe adds a
+parallel 3-byte-key hash chain (`IMPLODE_SHORTKEY`; encoder-only, no wire change —
+every candidate is memcmp-verified and the output round-trips) that feeds exactly the
+length-3..7 candidates the main key misses into the Neutron DP. Net size change vs the
+identical two-pass baseline:
+
+| file | base B | +E4 B | Δ |
+|---|---|---|---|
+| notepad | 196276 | 191823 | −2.27% |
+| apache | 233903 | 233501 | −0.17% |
+| ghcn | 574257 | 573471 | −0.14% |
+| linux | 174964 | 174748 | −0.12% |
+| energy | 2213876 | 2212213 | −0.08% |
+| appliances | 1420819 | 1420288 | −0.04% |
+| hdfs | 973902 | 973653 | −0.03% |
+
+Only **notepad** (the exe — short matches genuinely matter there) clears the ≥1.5%
+gate; the other six are ≤0.17%. On top of Q3 it is the same picture and **hdfs even
+grows** (+0.05%): notepad −2.93%, linux −0.35%, ghcn −0.25%, apache −0.20%,
+appliances −0.09%, energy −0.09%. Gate ≥1.5% net on 3+ of 7 files → **FAIL by a wide
+margin**. This confirms the O3 reading: at ~20-bit descriptors a short new match is
+roughly break-even against the 3–7 literals it replaces. Probe reverted; not built.
+
+**Q3 third pass — KEPT (default 2 iterations = 3 passes).** The refit-and-reparse
+loop now runs `IMPLODE_Q3_ITERS` times (default 2), keeping the smallest payload at
+each step, so a chunk can never grow. Third-pass gain over the two-pass Q3:
+
+| file | 2-pass B | 3-pass B | Δ | 2-pass ms → 3-pass ms |
+|---|---|---|---|---|
+| linux | 162341 | 156274 | −3.74% | 20.2 → 30.3 |
+| ghcn | 559414 | 554930 | −0.80% | 30.6 → 35.7 |
+| hdfs | 946398 | 944338 | −0.22% | 77.1 → 109.8 |
+
+Clears the ≥0.5% bar on 2 of 3 (mean −1.59%); hdfs is below it but the min-of-
+candidates rule means it can never regress size. Neutron is now ≈3 passes.
+
+**Determinism (Q3 on).** Repeated `-j1` runs are byte-identical (hdfs `03739CB0…`,
+apache `F24EE26D…`, each twice). Output is **not** byte-identical across thread
+counts, and that is pre-existing, documented `plan_chunks` behaviour — not Q3.
+`-j1` collapses to a single chunk (`parallel.rs:96`), while an explicit `-jN` forces
+at least *N* chunks (`parallel.rs:100–106`), so more workers buy parallelism at a
+ratio cost. With Q3 on: apache 226927 (j1) → 233231 (j4, +2.8%) → 239166 (j8, +5.4%);
+hdfs 944338 → 962513 (+1.9%) → 982912 (+4.1%). Q3 **off** shows the identical pattern
+(apache 233903 → 239226 → 245403), so Q3 neither introduces nor removes the
+dependency. Q3 is a pure function of the parse and is deterministic; the single-thread
+headline config (`-j1`) is stable and that is what every table above uses. 3-pass
+output round-trip verified with full verify + SHA-256 match (apache, `-j1`).
+
+**Verdict:** E4 closed (probe sub-gate, wide margin). Q3 third pass kept. Neither
+change touches the wire format.
+
 ## 2026-10-16: STEP 2 rep audit + Q1/Q2/Q3 probes — one keeper (`79a8108`)
 
 Baseline `2258093`. No-dict, held-out, single-thread (affinity 0x4), one change
