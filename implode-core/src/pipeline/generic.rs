@@ -1112,25 +1112,35 @@ impl GenericTextBinaryPipeline {
         // --- iterated parse (Q3), neutron only ---------------------------------
         // The DP prices against models built from a *greedy* estimate whose length and
         // offset distributions differ from the DP's own output, so the model it is
-        // scored against is not the one that describes what it produced. Refit the
-        // models to the sequences the DP actually chose and re-parse, once per iteration,
-        // keeping whichever payload is smallest (so a chunk can never enlarge). One
-        // iteration is the two-pass parse above plus its first refit; the default is two
-        // (three passes), because a second refit still clears 0.5% on most files
-        // (linux -3.7%, ghcn -0.8%; hdfs -0.2%). Every candidate list round-trips and
-        // there is no wire change — the decoder never learns the parse was iterated. The
-        // price is one extra parse each, which is why this stays on the deep mode and
-        // skips small chunks. IMPLODE_Q3_ITERS overrides the count.
+        // scored against is not the one that describes what it produced. Each iteration
+        // refits the models to the sequences the DP actually chose, reparses, and keeps
+        // whichever payload is smallest (so a chunk can never enlarge). The loop is
+        // *adaptive*: it stops as soon as an iteration gains less than `Q3_MIN_GAIN` over
+        // the best so far — files whose refit keeps paying (linux) iterate on, files
+        // whose refit has converged stop instead of burning wall-clock. Every candidate
+        // list round-trips and there is no wire change — the decoder never learns the
+        // parse was iterated. The price is one extra parse per iteration, which is why
+        // this stays on the deep mode and skips small chunks.
+        // `IMPLODE_Q3_ITERS` caps the count, `IMPLODE_Q3_MIN_GAIN` overrides the bar,
+        // `IMPLODE_Q3_TRACE=1` prints each iteration's size/gain to stderr.
         if mode == Mode::Neutron
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
-            let iters: usize = std::env::var("IMPLODE_Q3_ITERS")
+            let max_iters: usize = std::env::var("IMPLODE_Q3_ITERS")
                 .ok()
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(2);
+                .unwrap_or(Q3_MAX_ITERS);
+            let min_gain: f64 = std::env::var("IMPLODE_Q3_MIN_GAIN")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(Q3_MIN_GAIN);
+            let trace = std::env::var_os("IMPLODE_Q3_TRACE").is_some();
             let mut cur_seqs = seqs;
-            for _ in 0..iters {
+            let mut best = payload.len();
+            let mut n = 0usize;
+            while n < max_iters {
+                n += 1;
                 let m = Models::build(
                     &hist_of_seqs(&buf, start, &cur_seqs, params.lit_ctx_bits),
                     &dict.payload,
@@ -1140,11 +1150,24 @@ impl GenericTextBinaryPipeline {
                 collect_stats(&s, &mut st);
                 let stm = encode(&s, &m, params.lit_ctx_bits, &buf, start, &mut st, mode)?;
                 let pl = assemble(&stm, &m, &params, s.len(), data.len(), dict.payload.len());
-                if pl.len() < payload.len() {
+                let len = pl.len();
+                let gain = if best > 0 {
+                    (best as f64 - len as f64) / best as f64
+                } else {
+                    0.0
+                };
+                if trace {
+                    eprintln!("q3 iter {n}: {len} B (gain {:+.3}%)", gain * 100.0);
+                }
+                if len < best {
                     stats = st;
                     payload = pl;
+                    best = len;
                 }
                 cur_seqs = s;
+                if gain < min_gain {
+                    break;
+                }
             }
         }
         let dt_enc = t_enc.elapsed();
@@ -2655,6 +2678,15 @@ const PROVISIONAL_PREFIX: usize = 64 << 10;
 /// Minimum chunk size for the neutron iterated-parse pass (Q3). Below this the extra
 /// parse costs more wall-clock than the ratio it recovers, so small chunks skip it.
 const Q3_MIN_BYTES: usize = 256 << 10;
+
+/// Safety cap on Q3 refit iterations. The loop is adaptive and normally stops far
+/// earlier (linux needs ~4, hdfs ~2); this only bounds pathological cases.
+const Q3_MAX_ITERS: usize = 8;
+
+/// Stop the adaptive Q3 refit loop once an iteration gains less than this fraction over
+/// the best payload so far. Files that keep paying keep iterating; once the refit has
+/// converged, the next pass is not worth its wall-clock.
+const Q3_MIN_GAIN: f64 = 0.003;
 
 /// Whether `parse()` will run the optimal DP for this mode/level (must match the
 /// dispatch in [`parse`]: these modes need exact price tables, so they keep
