@@ -6,6 +6,83 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-17 (2): live-price + one refit (PROBE 1) and counter adaptation (PROBE 2) — both reverted
+
+Baseline `31b1029`. No-dict, Neutron L2 unless noted, `-j1`. PROBE 1/2 ran on affinity
+0x40 (the full-curve re-run held 0x4). Container bytes; every probe cell round-trip
+verified byte-exact.
+
+### PROBE 1: block-wise live-price parse (B = 32 KiB) + one refit — FAILS gate
+
+The earlier live-price probe is re-run exactly as specified: the **first** parse is
+block-wise live-priced at B = 32 KiB (rebuild the DP prices after every block from the
+histogram of the sequences parsed so far), then the standard single Q3 refit (whole-chunk
+prices from that parse), keeping the smaller payload — the same two parses as the shipped
+default. Encoder-only; no wire change.
+
+| file | shipped default | live B=32K + 1 refit | Δ size | Δ time |
+|---|---|---|---|---|
+| linux | 162341 | **154228** | **−5.00 %** | +2 % |
+| ghcn | 559414 | 551435 | −1.43 % | +3 % |
+| hdfs | 946398 | 943404 | −0.32 % | −2 % |
+| apache | 227998 | **230917** | **+1.28 %** | +6 % |
+| energy | 2202367 | **2211540** | **+0.42 %** | −6 % |
+| notepad | 196266 | 196222 | −0.02 % | +8 % |
+
+Gate: ≤ default size on **all** files at the same time → **FAILS** (apache +1.28 %,
+energy +0.42 %).
+
+The linux number is the **first real Pareto move found this session** (−5.0 % size at
+≈equal time). Why it is not shippable as a default: in the live flow candidate 0 is the
+live parse encoded against the **estimate** models, and the refit cannot recover apache
+(its live parse refits to 230917 vs the shipped 227998) — prefix-live prices genuinely
+misprice apache's early blocks, and the min over {live parse, refit} never contains the
+estimate-priced parse the default ships. Extending the candidate set to
+{estimate parse, live parse, refit} would guarantee ≤ default on every file and keep
+linux's −5 %, at the cost of a third parse (≈ +40 % wall by inspection — **not measured**,
+i.e. out of equal-time). Unexplored.
+
+### PROBE 2: adaptive-counter update rule — FAILS gate
+
+`rc.rs` counters are single-rate LZMA (`p ±= (2048−p) >> 5`, init 1024, `PROB_BITS` 11).
+Four update rules were compared by **encoder-only simulation** (the adaptive streams are
+trial-encoded and chosen by byte count, so a rule change moves
+`stream_lit`/`len`/`off`/`rep` directly). Mode 0 reproduces the shipped bytes exactly
+(linux 162341); every mode round-trips.
+
+| mode | rule | linux bytes | vs shipped |
+|---|---|---|---|
+| 0 | shipped: shift 5, init 1024 | 162341 | — |
+| 1 | two-rate average (shift 4 + shift 7) | 164517 | **+1.34 %** |
+| 2 | count-based `1/(n+1.5)`, cap n = 31 | 161196 | **−0.71 %** |
+| 3 | shift-5 and count-based averaged | 161861 | −0.30 % |
+
+Per-stream, on Implode's own parse at Neutron L2 (payload bytes, mode 0 → mode 2):
+
+| file | payload | flag | lit | len | rep | off | bits |
+|---|---|---|---|---|---|---|---|
+| apache | 227872 → 227149 (−0.32 %) | 0 | 12528 → 12036 (−3.9 %) | −98 | −93 | −40 | 0 |
+| linux | 162215 → 161070 (−0.71 %) | 0 | 24705 → 23864 (−3.4 %) | −125 | −145 | −34 | 0 |
+| hdfs | 946272 → 944635 (−0.17 %) | 0 | 123815 → 122405 (−1.1 %) | −65 | −59 | −103 | 0 |
+| energy | 2202241 → 2197197 (−0.23 %) | 0 | 952101 → 947197 (−0.5 %) | +15 | +9 | −164 | 0 |
+| ghcn | 559288 → 557784 (−0.27 %) | 0 | 26775 → 25458 (−4.9 %) | −48 | −45 | −94 | 0 |
+| appliances | 1399343 → 1397184 (−0.15 %) | 0 | 245864 → 244039 (−0.7 %) | −77 | −40 | −217 | 0 |
+
+- The whole gain is in the **literal stream** (−0.5 to −4.9 % there). The flag stream is
+  untouched (flags are rANS-static, never adaptive); length/offset/rep move < 1 %. Since
+  literals are only 5–43 % of the payload, the total is ≤ 0.71 %.
+- Mode 1 (two-rate) is **worse everywhere**: averaging a fast with a slow counter destroys
+  the sharp early convergence without replacing it.
+- The win is entirely **faster transient convergence** of young slots; cap n = 31 is where
+  `1/(n+1.5)` reaches the shipped rate. Raising the cap is worse, not better (linux, mode 2:
+  cap 31 = 161196, cap 255 = 166442) — a slow estimator cannot track drift.
+- Decode was checked anyway: linux decode 59 ms → 51 ms (the counter widens `u16` → `u32`
+  but the update is one more multiply, not slower in practice).
+
+Gate: ≥ 2 % total on 3+ files → **FAILS** (best 0.71 %, on linux). A chunk-version bump
+(v16) for a uniform but sub-1 % win is not worth it. Reverted: `rc.rs` and the probe
+`ParseParams.live_block` plumbing are removed from the tree.
+
 ## 2026-10-17: Q3 default cap (`0a22381`) + cross-chunk H sweep + block-wise live-price probe
 
 Baseline `934532e`. No-dict, held-out, Neutron, `-j1`, affinity 0x4 unless noted.
