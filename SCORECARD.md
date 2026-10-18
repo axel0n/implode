@@ -119,6 +119,28 @@ Implode is the **fastest decoder of the three on 5 of the 7 logs** (and faster t
 on csv/exe/text**. So decode speed is a real Implode advantage exactly where its ratio is
 weakest (logs), and a liability elsewhere.
 
+### 3a. Fast is an encode-speed mode — Neutron decodes past it
+
+Measured `-j1` in-process on whole files (`BENCHMARKS.md`, 2026-10-17 (5)):
+**Fast decodes slower than Neutron on every file, by 8.9–64.6 %** — linux +19.3 %,
+apache +21.1 %, hdfs +20.0 %, android +55.2 %, mac +52.6 %, ghcn +8.9 %, owid-energy +25.2 %,
+notepad +34.1 %, git.elf +14.8 %, enwik8 **+64.6 %**, dictsrc +32.7 %. Same direction on
+throughput at a fresh 8 MB: Fast **76** / Balanced **92** / Neutron **100 MB/s**. Fast is
+also **bigger on every one of them**, so on the size/decode plane it is dominated by Neutron
+outright; its only advantage is encode time (`linux.log` 58 ms vs 20.0 s). The cause is the
+parse, not the entropy coder: decode is priced per symbol (~0.08–0.13 µs/sequence) and the
+greedy parse emits up to 2.1× the sequences (`enwik8` 4119101 vs 1934610).
+
+**Measured, not shipped:** forcing static (rANS/Huffman) literals on Fast does make it the
+fastest decoder measured here — faster than Neutron on 9 of 11 files — but it charges
+**+0.32 % to +24.0 % bytes** (`git.elf` +24.0 % for −71.2 % decode, `enwik8` +15.4 % for
+−57.9 %; where the byte cost is acceptable the decode saving is small: `apache` +0.32 % for
+−10.3 %). No existing Pareto point improves, so the knob was reverted.
+
+**Therefore: Fast is "fastest encode only".** Pick it when bytes must be produced now and
+accept that Balanced or Neutron will be both smaller *and* faster to read back. It is not a
+decode-speed mode and nothing in the decoder should be tuned as if it were.
+
 ## 4. Multi-threading
 
 `implode Neutron -l 2`, no dict. Ratio loss is relative to the **same file's** `-j1`
@@ -140,12 +162,25 @@ only their cross-chunk context (2–5 %). Decode speeds up too (up to 1.9×).
 MT-VERDICT: **`-j1` is the ratio-honest setting; `-j8` is the throughput setting**, and
 its cost is not a constant — a single-chunk input can lose 18 %, a multi-chunk one 1–5 %.
 
+The table above was measured with the chunk floor **off**. Since v0.3.0 the encoder plans no
+chunk smaller than **4 MiB**, clamped to the mode's own target size
+(`DEFAULT_CHUNK_MIN_MB`, `implode-core/src/parallel.rs`), so `-jN` can no longer split a
+medium file into more chunks than the mode's target would: on the T1 corpus `-j8`'s ratio
+cost drops from **+5.996 %** to **+0.928 %** while keeping 1.63× encode / 1.60× decode
+speedup (`BENCHMARKS.md`, 2026-10-18 (1)). Auto threading (`-j0`) is unchanged by
+construction. `--max-speed` (or `IMPLODE_CHUNK_MIN_MB=0`) restores the `-jN`-as-specified
+behaviour; the honest way to spend the ratio is now an explicit flag, not a default.
+
 ## 5. Verdict
 
 - At equal compression time, Implode **loses to zstd on every class** (logs +23 % Fast /
   +14 % Balanced / +11 % Neutron) and **loses to xz even harder where xz's big window
   fits** (logs Neutron +38 %).
 - The only undominated points are two `owid-energy.csv` (a `tune` file) settings.
+- **Fast is an encode-speed-only mode.** It decodes 8.9–64.6 % slower than Neutron and is
+  bigger on every file, so its place on the curve is encode throughput alone; the
+  static-literal variant that would fix its decode was measured (+0.32…+24.0 % bytes) and
+  rejected as a bad trade (see §3a).
 - The gap is **structural, not a tuning miss**: xz `-9e` combines a 64 MB match window,
   optimal parsing, and (per the O-series audits) a much lower literal-flag cost; zstd's
   entropy coding plus long-range matching does the same job 10× faster. Every probe run in

@@ -132,6 +132,11 @@ struct CompressArgs {
     /// Skip the round-trip verification pass.
     #[arg(long)]
     no_verify: bool,
+    /// Ignore the chunk-size floor: `-jN` splits the input into at least N chunks again,
+    /// whatever that costs in ratio (logs lose ~13 % at -j8). Decoding is parallel either
+    /// way, so this trades size for encode time only. See `docs/BENCH.md`.
+    #[arg(long)]
+    max_speed: bool,
     /// Print the routing decision, statistics and timings.
     #[arg(short, long)]
     verbose: bool,
@@ -237,6 +242,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let mut opts = CompressOptions::new(a.mode.into(), level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
+    opts.max_speed = a.max_speed;
     opts.name = input_name.clone();
 
     // `--dict auto` measures instead of assuming (see `select_dict`): the trial
@@ -274,6 +280,20 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
 
     write_file(&out_path, &file)?;
 
+    // Machine-readable in-process telemetry for the benchmark harness (docs/BENCH.md):
+    // `comp_us` excludes process start, input read and output write, so it isolates the
+    // encoder from the spawn cost that `scripts/bench.ps1` measures for zstd and xz.
+    if trace_enabled() {
+        eprintln!(
+            "IMPLODE_TRACE comp_us={ms} in={} out={} chunks={} threads={} verified={}",
+            data.len(),
+            file.len(),
+            rep.chunks,
+            rep.threads,
+            u8::from(rep.verified)
+        );
+    }
+
     println!(
         "{} -> {}  ({:.1}% of original, {} bytes saved, {:.1} MB/s)",
         input_name,
@@ -305,6 +325,14 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     write_file(&out_path, &data)?;
 
     let (header, _) = implode_core::Header::from_bytes(&file)?;
+    if trace_enabled() {
+        eprintln!(
+            "IMPLODE_TRACE dec_us={us} out={} chunks={} threads={}",
+            data.len(),
+            header.chunks.len(),
+            a.threads
+        );
+    }
     println!(
         "{} -> {}  ({} bytes, {:.1} MB/s decode)",
         name,
@@ -440,6 +468,14 @@ fn cmd_dict_train(a: DictTrainArgs) -> anyhow::Result<()> {
 // ---------------------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------------------
+
+/// `IMPLODE_TRACE=1` emits one machine-readable telemetry line on stderr per run, so the
+/// benchmark harness can separate in-process work from process spawn and file I/O.
+///
+/// Off by default, and always on stderr: a piped `implode compress -` stays parseable.
+fn trace_enabled() -> bool {
+    std::env::var_os("IMPLODE_TRACE").is_some_and(|v| v != "0")
+}
 
 /// Tag an [`std::io::Error`] with the path that produced it, as an `anyhow::Error`.
 ///

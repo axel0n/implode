@@ -6,6 +6,99 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
 > is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
 
+## 2026-10-18 (1): tiered bench harness, chunk floor default 4 MiB, Fast repositioned
+
+Tier **T1** unless stated (14 files, first 8 MiB each, median of 3 in-process runs,
+**slice-only**). Baseline master `4c06efc` (tag `v0.2.0`), Balanced `-l 0`, `--dict none`.
+Multi-thread cells unpinned (`-CpuMask 0`); the `-j1` reference is pinned to affinity `0x4`.
+Times are `IMPLODE_TRACE` in-process numbers, not process wall.
+
+### (a) Harness restructure (STEP 0) — see `docs/BENCH.md`
+
+| run | wall |
+|---|---|
+| T0 size-only, cold | **8.2 s** |
+| T0 size-only, warm (all cache, 0 deltas) | **0.7 s** |
+| T0 with `-Time` | 14.9 s |
+| T1 size-only, cold rival cache | 61.8 s |
+| T1 size-only, warm | 5.7 s |
+| T1 with `-Time` (14 cells × 3 runs) | 31.5 s |
+| T1 with `-Time`, 112 cells (`-j4/-j8` × 4 floors) | 155.9 s |
+
+`-Tier T0|T1|T2`; rival results cached in `bench-cache/rivals.json` keyed by
+`sha256(slice) + tool version + level + flags` (zstd `-1..-9` over T1 is one 62 s warm, then
+free); size cells parallel and deterministic, timing cells serial and pinned; slices
+generated once into `corpus-pinned/{text,slices}` with sha256 manifests; a per-tier delta
+table against the previous run; incremental skip on `srcsig|file_sha|config`. Slices are
+8 MiB, not 4: 4 MiB is exactly `PARALLEL_THRESHOLD`, so a 4 MiB slice could never exercise
+chunking and the floor sweep below would have been degenerate.
+
+Silent-bug class found while building it: `[int[]]"1,4,8"` parses as the single number
+**148** (commas are group separators), which collapsed a 12-config sweep into one config
+that still looked like a successful run; `Select-Object -First N` on a native pipeline kills
+the producer mid-run, which silently dropped 28 rows between printing the table and
+appending to `results.csv`; and `implode.exe` is **not** rebuild-stable (PE timestamp), so
+the cache key is a source signature (HEAD + tracked diff + rustc + exe length), not the exe
+hash.
+
+### (b) Chunk floor sweep (STEP 1) — default becomes 4 MiB
+
+Corpus: T1, 14 files, 89.4 MiB of 8 MiB slices. Baseline `-j1` = **12755385** bytes (a `-j1`
+plan is one chunk either way, so the floor cannot move it).
+
+| floor | `-j8` bytes | total | mean/file | worst file | enc | dec |
+|---|---|---|---|---|---|---|
+| none | 13520158 | +5.996 % | +9.147 % | dictsrctext **+37.39 %** | 3.37× | 2.72× |
+| 2 MiB | 13125561 | +2.902 % | +4.453 % | dictsrctext +19.31 % | 2.38× | 2.09× |
+| **4 MiB** | 12873711 | **+0.928 %** | +1.661 % | mac.log +8.09 % | 1.63× | 1.60× |
+| 8 MiB | 12755385 | 0.000 % | 0.000 % | — | 0.97× | 1.00× |
+
+`-j4` for reference: none +2.591 %, 2 MiB +2.902 %, 4 MiB +0.928 %, 8 MiB 0.000 %.
+
+Per file at `-j8` with floor 4 MiB: mac +8.09 %, android +4.76 %, linux +3.99 %, apache
++3.10 %, dictsrctext +1.33 %, git.elf +1.27 %, enwik8 +1.05 %, ghcn +0.20 %; sourcetree,
+notepad, iem, github, owid-energy 0 %; and **owid-co2 −0.33 %** — chunking *helps* it (more
+independent tables beat the lost context). Logs are the class that pays.
+
+**Decision: `DEFAULT_CHUNK_MIN_MB = 4`.** Smallest floor within the 1 % budget on the
+aggregate (the per-file mean is 1.66 %, so the literal "mean loss" reading would pick
+8 MiB), and the only candidate that still buys real parallel speed. 8 MiB wins on size only
+because every file in this corpus is ≤ 8 MiB: at `-j8` it *is* the `-j1` plan (0.97× /
+1.00×), i.e. indistinguishable from disabling chunking.
+
+Caveat, stated because it matters: this is a **slice** decision. On whole files the earlier
+round's numbers (2026-10-17 (4)) show 4 MiB chunks still costing +11.4 % on `mac.log` and
++13.6 % on `android.log` against `-j1`. The floor caps the *extra* loss from over-splitting;
+it does not make multi-chunk compression free. `ceil(total / 4 MiB)` chunks is already
+Balanced's own target — the floor only stops `-jN` from asking for chunks finer than that.
+
+Implementation: `chunk_floor_bytes(mode, max_speed)` in `implode-core/src/parallel.rs`,
+clamped to the mode's own target (`min(4 MiB, chunk_size(mode))` → Fast 2 MiB, Balanced
+4 MiB, Neutron 4 MiB). The clamp is what keeps auto threading unchanged **by construction**:
+`n = min(ceil(total/target), ceil(total/floor))` and `floor <= target` makes the second term
+inert; asserted in `shipped_floor_bounds_forcing_but_never_touches_auto`. Not clamping is a
+live option and it is measurably wrong for Fast: a 4 MiB floor drops its auto plan from 4 to
+2 chunks on an 8 MiB file and auto encode gets **~30 % slower** (owid-energy 353 → 484 ms,
+enwik8 360 → 482 ms, git.elf 312 → 397 ms) for a ~1 % size gain — the wrong trade for the
+mode whose whole identity is speed.
+
+Verified against the shipped default (no env var): Balanced `-j8` = **12873711** bytes, the
+4 MiB row exactly, `chunks=2`; Fast `-j8` = `chunks=4` = its own auto plan; Balanced
+`-j0/-j4/-j8` all plan 2 chunks for an 8 MiB file. `--max-speed` and
+`IMPLODE_CHUNK_MIN_MB=0` restore the old behaviour; a non-zero env override is taken at face
+value (not clamped). Neutron was **not** swept: Neutron L2 takes 74 s on an 8 MiB slice
+(0.11 MB/s), so the 12-config grid is ~21 min size-only. The planner is shared, so the
+Balanced sweep carries the decision; Neutron `-j8` was verified at the plan level
+(`chunks=2`).
+
+### (c) Sharing entropy tables across chunks — measured, NOT shipped (STEP 2)
+
+Re-confirmed with no new code. The `IMPLODE_TABLE_TRACE` measurement in 2026-10-17 (4)(a) is
+the whole story: headers + tables are **~150 B/chunk** (147–155 B across `linux.log`'s
+chunks), so a perfect file-wide table set recovers ~1.2 KB of `-j8`'s 29.7 KB loss (~4 % of
+it, ~0.6 % of the file). A file-wide table also fits each chunk *worse* than its own, so the
+real net is smaller, and it needs a chunk-version bump. **Verdict: NO.**
+
 ## 2026-10-17 (5): decode phase split, and the price of an rANS-only Fast decode
 
 Single thread (`-j1`, one chunk), affinity 0x4, fastest of 5 in-process runs. An

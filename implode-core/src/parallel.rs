@@ -45,6 +45,50 @@ use crate::{format_err, Error, Result};
 /// Inputs at or below this size are a single chunk on a single thread.
 pub const PARALLEL_THRESHOLD: usize = 4 << 20;
 
+/// Default floor on chunk size, in MiB. `0` disables the floor.
+///
+/// `-jN` means "at least N chunks", so on a medium file the thread count shatters the input
+/// and every extra boundary costs a table rebuild plus the cross-boundary matches it
+/// destroys. Measured on the T1 corpus at `-j8` (BENCHMARKS.md, 2026-10-18), against `-j1`:
+///
+/// | floor | size | encode | decode |
+/// |-------|------|--------|--------|
+/// | none  | +5.99 % | 3.37x | 2.72x |
+/// | 2 MiB | +2.90 % | 2.38x | 2.09x |
+/// | 4 MiB | +0.93 % | 1.63x | 1.60x |
+/// | 8 MiB | 0.00 % | 0.97x | 1.00x |
+///
+/// 4 MiB is the smallest floor within the 1 % size budget, and the only one that still buys
+/// real parallel speed. 8 MiB "wins" on size only because it refuses to split anything this
+/// corpus contains: it is indistinguishable from `-j1`.
+///
+/// The floor is clamped to the mode's own target size, so **auto threading is unchanged by
+/// construction**: `n = min(ceil(total/target), ceil(total/floor))` and `floor <= target`
+/// makes the second term inert. Only an explicit `-jN` can be capped. Measured cost of not
+/// clamping (Fast, 8 MiB files, auto): ~30 % slower encode for ~1 % smaller output, which is
+/// the wrong trade for the mode whose whole identity is speed.
+///
+/// `--max-speed` (`CompressOptions::max_speed`) and `IMPLODE_CHUNK_MIN_MB=0` restore the old
+/// behaviour for callers who want `-jN` to mean exactly "split into N".
+pub const DEFAULT_CHUNK_MIN_MB: usize = 4;
+
+/// The chunk-size floor to apply for one compression, in bytes.
+///
+/// Precedence: `max_speed` disables it; `IMPLODE_CHUNK_MIN_MB` overrides it verbatim (`0`
+/// disables); otherwise [`DEFAULT_CHUNK_MIN_MB`] applies, never finer than `mode`'s target.
+pub fn chunk_floor_bytes(mode: Mode, max_speed: bool) -> Option<usize> {
+    if max_speed {
+        return None;
+    }
+    match std::env::var("IMPLODE_CHUNK_MIN_MB").ok().and_then(|s| s.parse::<usize>().ok()) {
+        Some(0) => None,
+        // An explicit override is taken at face value: the caller is measuring.
+        Some(mb) => Some(mb << 20),
+        None if DEFAULT_CHUNK_MIN_MB == 0 => None,
+        None => Some((DEFAULT_CHUNK_MIN_MB << 20).min(chunk_size(mode))),
+    }
+}
+
 /// Target chunk size per mode.
 ///
 /// The ordering is the interesting part: Neutron gets the *largest* chunks even though it
@@ -80,6 +124,19 @@ pub struct Chunk {
 /// the chunk-boundary ratio cost for E1-style experiments; never set in production —
 /// it serializes the whole file through one worker).
 pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
+    plan_chunks_with(total, mode, threads, chunk_floor_bytes(mode, false))
+}
+
+/// The planner itself: no env, no policy, just `total`/`mode`/`threads` and a floor.
+///
+/// `floor` is a minimum chunk size in bytes: it caps the chunk count at `ceil(total/floor)`
+/// so a large `-jN` cannot shatter the input. `None` is the pre-0.3.0 behaviour.
+pub fn plan_chunks_with(
+    total: usize,
+    mode: Mode,
+    threads: usize,
+    floor: Option<usize>,
+) -> Vec<Chunk> {
     if total == 0 {
         return vec![Chunk { offset: 0, len: 0 }];
     }
@@ -105,13 +162,10 @@ pub fn plan_chunks(total: usize, mode: Mode, threads: usize) -> Vec<Chunk> {
         total.div_ceil(target).max(t.min(total))
     };
     let n = n.max(1);
-    // Probe knob (`IMPLODE_CHUNK_MIN_MB`): a floor on chunk size, i.e. a cap on how far the
-    // thread count may shatter a file. The forcing rule above makes `-jN` mean "at least N
-    // chunks", so on a 5 MB input `-j8` pays 8 chunk boundaries; a floor lets the caller
-    // trade parallelism back for ratio without touching the mode's target.
-    let n = match std::env::var("IMPLODE_CHUNK_MIN_MB").ok().and_then(|s| s.parse::<usize>().ok())
-    {
-        Some(mb) if mb > 0 => n.min(total.div_ceil(mb << 20)).max(1),
+    // The floor: a cap on how far the thread count may shatter a file, never a split of
+    // its own. See `DEFAULT_CHUNK_MIN_MB` and `IMPLODE_CHUNK_MIN_MB`.
+    let n = match floor {
+        Some(f) if f > 0 => n.min(total.div_ceil(f)).max(1),
         _ => n,
     };
     let mut per = total.div_ceil(n);
@@ -170,6 +224,10 @@ pub struct CompressOptions {
     pub auto_dict: bool,
     /// Filename hint for routing. Empty means "sniff the bytes only".
     pub name: String,
+    /// Ignore the chunk-size floor: `-jN` means "at least N chunks" again, whatever that
+    /// costs in ratio. Decoding is parallel either way — this is purely an encoder
+    /// trade (see [`DEFAULT_CHUNK_MIN_MB`]).
+    pub max_speed: bool,
 }
 
 impl Default for CompressOptions {
@@ -183,6 +241,7 @@ impl Default for CompressOptions {
             verify: true,
             auto_dict: false,
             name: String::new(),
+            max_speed: false,
         }
     }
 }
@@ -377,7 +436,12 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     } else {
         &opts.dict
     };
-    let plan = plan_chunks(prepared.len(), opts.mode, opts.threads);
+    let plan = plan_chunks_with(
+        prepared.len(),
+        opts.mode,
+        opts.threads,
+        chunk_floor_bytes(opts.mode, opts.max_speed),
+    );
     let nthreads = worker_count(opts.threads, plan.len());
     let mut engine = GenericTextBinaryPipeline::new(opts.level);
     // Single-chunk inputs leave the pool idle, so lend the workers to windowed
@@ -895,7 +959,8 @@ mod tests {
     fn large_inputs_tile_exactly() {
         let total = (PARALLEL_THRESHOLD * 3) + 12345;
         for mode in Mode::ALL {
-            let p = plan_chunks(total, mode, 4);
+            // No floor: the raw mechanism, "never fewer chunks than threads".
+            let p = plan_chunks_with(total, mode, 4, None);
             assert!(p.len() >= 4, "{mode:?}: expected >= 4 chunks, got {}", p.len());
             let mut at = 0usize;
             for c in &p {
@@ -904,6 +969,95 @@ mod tests {
                 at += c.len;
             }
             assert_eq!(at, total, "{mode:?}: chunks do not cover the input");
+        }
+    }
+
+    /// The chunk plan is the thing that silently changes ratio, so pin its exact shape.
+    #[test]
+    fn chunk_plan_golden_shapes() {
+        let plan = |total: usize, mode, t: usize, floor: Option<usize>| {
+            plan_chunks_with(total, mode, t, floor)
+        };
+        const MIB: usize = 1 << 20;
+        // At the threshold nothing splits, whatever the thread count.
+        assert_eq!(plan(PARALLEL_THRESHOLD, Mode::Balanced, 8, None).len(), 1);
+        // Just over it, `-j8` really does shatter an 8 MiB input into 8x1 MiB.
+        let p = plan(8 * MIB, Mode::Balanced, 8, None);
+        assert_eq!(p.len(), 8);
+        assert_eq!(p[0].len, MIB);
+        // A 4 MiB floor caps it at the mode's own target size: 2 chunks.
+        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(4 * MIB)).len(), 2);
+        // A 2 MiB floor allows 4.
+        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(2 * MIB)).len(), 4);
+        // A zero floor is "no floor", not "floor of zero bytes".
+        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(0)).len(), 8);
+        // The floor never adds splitting: with -j1 the plan is one chunk either way.
+        assert_eq!(plan(64 * MIB, Mode::Balanced, 1, Some(2 * MIB)).len(), 1);
+        // ...and it never applies below the parallel threshold.
+        assert_eq!(plan(2 * MIB, Mode::Neutron, 8, Some(1 * MIB)).len(), 1);
+    }
+
+    /// Pins the shipped policy, not just the mechanism: changing the floor is a documented
+    /// decision (BENCHMARKS.md, 2026-10-18), so it should take an edit here to change it.
+    #[test]
+    fn shipped_default_floor_is_four_mib_clamped_to_the_mode_target() {
+        assert_eq!(DEFAULT_CHUNK_MIN_MB, 4, "update the docs if this moves");
+        // Fast keeps its 2 MiB target: clamping is what keeps auto threading unchanged there.
+        assert_eq!(chunk_floor_bytes(Mode::Fast, false), Some(2 << 20));
+        assert_eq!(chunk_floor_bytes(Mode::Balanced, false), Some(4 << 20));
+        // Neutron's 8 MiB target is above the floor, so the floor is what caps `-jN`.
+        assert_eq!(chunk_floor_bytes(Mode::Neutron, false), Some(4 << 20));
+        assert_eq!(chunk_floor_bytes(Mode::Balanced, true), None, "--max-speed");
+    }
+
+    #[test]
+    fn shipped_floor_bounds_forcing_but_never_touches_auto() {
+        if DEFAULT_CHUNK_MIN_MB == 0 {
+            return; // floor disabled by configuration: nothing to bound
+        }
+        let total = 64 << 20;
+        for mode in Mode::ALL {
+            let floor = chunk_floor_bytes(mode, false).expect("floor enabled");
+            // The property the whole design rests on: since the floor never goes finer than
+            // the mode's own target, auto threading plans exactly what it planned before.
+            assert_eq!(
+                plan_chunks_with(total, mode, 0, Some(floor)),
+                plan_chunks_with(total, mode, 0, None),
+                "{mode:?}: auto threading must be unchanged by the floor"
+            );
+            for t in [4usize, 8, 16] {
+                let p = plan_chunks_with(total, mode, t, Some(floor));
+                let min = p.iter().map(|c| c.len).min().expect("non-empty");
+                assert!(
+                    min >= floor || p.len() == 1,
+                    "{mode:?} -j{t}: min chunk {min} is under the {floor} floor"
+                );
+                let mut at = 0usize;
+                for c in &p {
+                    assert_eq!(c.offset, at);
+                    at += c.len;
+                }
+                assert_eq!(at, total, "{mode:?} -j{t}: chunks must cover the input");
+            }
+            // ...and `--max-speed` must yield the pre-floor plan.
+            assert_eq!(
+                plan_chunks_with(total, mode, 8, chunk_floor_bytes(mode, true)),
+                plan_chunks_with(total, mode, 8, None),
+            );
+            assert!(chunk_floor_bytes(mode, true).is_none(), "--max-speed disables the floor");
+        }
+    }
+
+    #[test]
+    fn max_speed_plan_is_the_pre_floor_plan() {
+        // Guard the promise `--max-speed` makes in the docs: `-j8` on a medium file splits
+        // into >= 8 chunks again, which is exactly what the floor exists to stop.
+        let total = 16 << 20;
+        let old = plan_chunks_with(total, Mode::Balanced, 8, None);
+        assert!(old.len() >= 8, "expected >= 8 chunks, got {}", old.len());
+        if DEFAULT_CHUNK_MIN_MB > 0 {
+            let floored = plan_chunks_with(total, Mode::Balanced, 8, chunk_floor_bytes(Mode::Balanced, false));
+            assert!(floored.len() < old.len(), "the floor should remove forced splits");
         }
     }
 
@@ -956,7 +1110,7 @@ mod tests {
             return;
         }
         let total = PARALLEL_THRESHOLD * 3;
-        let p = plan_chunks(total, Mode::Balanced, 0);
+        let p = plan_chunks_with(total, Mode::Balanced, 0, None);
         assert!(p.len() >= 2, "auto threads should parallelize 12 MiB, got {}", p.len());
         let mut at = 0usize;
         for c in &p {
