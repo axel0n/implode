@@ -18,8 +18,9 @@ benchmark_output.txt
 .DS_Store
 Thumbs.db
 
-# Benchmark outputs
+# Benchmark outputs (scratch files; bench docs are tracked, see the exception)
 bench.md
+!docs/BENCH.md
 bench.csv
 bench2.md
 bench2.csv
@@ -56,3 +57,13 @@ corpus-pinned/*
 !corpus-pinned/structured/
 corpus-pinned/structured/*
 !corpus-pinned/structured/MANIFEST
+!corpus-pinned/text/
+corpus-pinned/text/*
+!corpus-pinned/text/MANIFEST
+!corpus-pinned/slices/
+corpus-pinned/slices/*
+!corpus-pinned/slices/MANIFEST
+
+# Bench caches: the rival cache is a committed artifact (measured once, reused forever);
+# per-machine run results are local.
+bench-cache/results.csv
