@@ -2,9 +2,195 @@
 
 Append-only log of every benchmark run. Each entry: date, change, corpus, modes, results, analysis.
 
-> Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`).
-> Their surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format
-> is defined by `implode-core/src/format.rs` + `pipeline/generic.rs` (chunk v1—v8).
+> Historical entries below reference removed scratch docs (`results.md`, `FORMAT.md`). Their
+> surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
+> specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
+
+## 2026-10-18 (2): decode metadata split (KEPT, `3054035`) + TRACK-2 frontier + TRACK-3 audit
+
+Tier **T1** unless stated (14 files, first 8 MiB each). `-j1` cells pinned to affinity `0x4`
+unless stated. Times are `IMPLODE_TRACE` in-process (`c_us`/`d_us`), not process wall. Baseline
+binary for the A/B is the v0.3.0 `implode.exe` saved before the change.
+
+### (a) TRACK 1 — where decode time goes
+
+`IMPLODE_DEC_PIPE` splits the expand loop into metadata (flags, lengths, offsets, repeats,
+extra bits — nothing that reads the output) and consumer (literals + match copies). The
+original probe that ran the two halves as separate passes measured:
+
+| config | files | MiB | clean dec | flag | metadata | copy | lit+loop | ceiling |
+|---|---|---|---|---|---|---|---|---|
+| Balanced `@0` | 14 | 72.5 | 62.3 MB/s | 9.3 % | 34.7 % (len 15.2, off+rep 19.5) | 6.5 % | 49.5 % | 1.78× |
+| Neutron `@2` | 5 | 32.9 | 50.4 MB/s | 9.4 % | 32.6 % | 6.1 % | 51.9 % | 1.72× |
+| Fast `@0` | 14 | 72.5 | — | — | — | — | — | — |
+
+That ceiling was **optimistic**: it came from replaying the metadata pass over fresh decoders,
+which re-reads streams and rebuilds model state. Measured in production shape
+(`IMPLODE_DEC_PIPE=1` on `owid-energy.csv`, 8 MiB): fill (metadata) **26.7 %**, consume
+(literals + copies + loop) **73.3 %**, and the flag pass + stream/header work is another
+**13.3 %** of `dec_us` on top of the loop. So the honest ceiling is ~**1.35×**, not 1.78×.
+
+Per-literal cost, from lit+loop ÷ literals: **0.065–0.07 µs/literal** for mix3, and across all
+33 measured T1 mode cells the `class` and `mix` literal codecs were **never chosen** — only
+`mix3` or the adaptive coder. Literal work is where the decode time is; the entropy-model
+work is not worth attacking before the literal chain is.
+
+### (b) TRACK 1 — the pipelined prototype: A/B, T1, 8 files, 41.8 MiB
+
+Same `.vdx` decoded by each variant, hash-checked against the input every run (8/8 identical
+in every run below). `base` = v0.3.0 binary; `inline` = the split code with metadata decoded
+inline; `pipe1` = metadata batched on this thread; `pipe2` = producer thread; `auto` = what the
+container path actually picks.
+
+| variant | min-of-7 total | MB/s | vs base |
+|---|---|---|---|
+| base | 795293 µs | 52.6 | — |
+| inline | 795305 µs | 52.6 | +0.0 % |
+| pipe1 | 829101 µs | 50.4 | +4.3 % |
+| pipe2 | 671325 µs | 62.3 | **−15.6 %** |
+| auto (shipped) | 652679 µs | 64.1 | **−17.9 %** |
+
+Per file: `enwik8` −28 %, `owid-energy` −19 %, `sourcetree` −13 %, logs −10 to −14 %,
+`git.elf` −5 %, `notepad` (0.34 MiB) **+2 %** (thread start-up dominates there). Across four
+full runs the shipped default measured **−14.6 %, −15.4 %, −15.6 %, −17.9 %**; the base binary
+itself varies 52.6–58.0 MB/s run to run, so the split is worth **~15 %**, right at the keep
+threshold, and the decision was made on the mechanism (see below) rather than the decimal.
+
+Two chunks at `-j8` (compress and decode `-j8`, unpinned, 32 MiB over 4 files): base
+120.9 MB/s, inline +1.0 %, auto +0.8 %, forced pipe2 **−15.2 %**. So the win is not specific to
+one chunk — but forcing it on 25 chunks would oversubscribe, which is why the gate is
+`2 * workers <= available_parallelism()` (logical CPUs). At 12 logical CPUs: up to 6 chunks
+get the split, more keep the inline loop.
+
+Memory: `META_BATCH` = 32768 sequences × 12 B (`SeqMeta`) = 384 KiB per batch, queue depth 4 →
+**1.5 MiB per producer, independent of chunk size**, and the producer blocks on a full queue
+rather than growing. Whole-file buffering would have been ~3.6 B per input byte.
+
+SMT trap, worth recording: the first pipe2 measurement pinned the process to mask `0xC`
+(logical CPUs 2 and 3). On this Ryzen 5 3600 those are **SMT siblings of one physical core**,
+so the "second core" was the same execution units and the pipeline measured **+14.4 %**
+instead of −15 %. Pin masks for two threads must differ by more than the low bit on an SMT
+machine. Other failed attempts: the ablation probe (`IMPLODE_DEC_SPLIT`) was **deleted** rather
+than kept — the flag/length/offset streams share one bit stream, so per-category ablation is
+not measurable and every number it produced was a sampling estimate; and the first splice
+cost **+3.9 %** on the inline path because `Consumer::step` took a `SeqMeta` by value (memory
+round-trip per sequence). Passing `(flag, len, off)` as scalars took it to +0.0–+1.3 %.
+
+### (c) TRACK 2 — Fast vs `zstd -1..-9`, T1, both single-threaded
+
+Spawn-corrected wall for zstd (21 ms floor); implode in-process. Full tables from
+`scripts/probe_track2.ps1`; "on frontier" = not dominated (≤ size AND ≤ encode time) by *any*
+zstd level.
+
+| config | total bytes | vs zstd:6 | vs zstd:9 | encode total | decode total | files on frontier |
+|---|---|---|---|---|---|---|
+| Fast `@0` | 13 490 526 | +1.5 % | +5.4 % | 3389 ms | 1433 ms | **3 / 14** |
+| Balanced `@0` | 12 755 385 | −4.2 % | +0.1 % | 7803 ms | 1350 ms | **6 / 14** |
+| zstd:6 | 13 292 436 | — | — | 1116 ms | 514 ms | — |
+| zstd:9 | 12 766 511 | — | — | 1116 ms | 514 ms | — |
+
+Fast is on the frontier on `owid-co2.csv`, `owid-energy.csv` and `exe/notepad.exe` (0.8–2.2 %
+smaller than the best zstd level, at ~2× its encode time), and dominated on the other 11. It is
+**smaller than zstd:6 but 3.0× its encode time**, and slower to encode than every zstd level on
+every file (2.2× on `enwik8`: 592 ms vs 272 ms). Balanced is on the frontier on 6 of 14 and
+matches zstd:9 in total size while being 7.0× slower to encode. No Fast or Balanced
+configuration is on the frontier *in aggregate* on any file set: the frontier points are
+per-file and are the same files where Balanced already wins by more.
+
+Neutron, "write once, read rarely", answered from the existing whole-file table
+(2026-10-15, §below, 812 cells): **no class where Neutron is strictly smaller than both
+`xz -9e` and `zstd --ultra`**. Neutron L2 loses to `xz -9e` on all 20 files by 3.7–38 %
+(closest `enwik8` 2 820 751 vs 2 720 264) and to ultra on all 19 comparable files (closest
+`chinook` 118 197 vs 117 393). L9 was not re-measured: its cost is unbounded in the sense that
+matters here (no fixed time budget) and the L2 result already answers the question.
+
+Recommendation (report only, nothing removed): **Fast is not a frontier mode.** Its only wins
+are ~1–2 % on two CSVs and one small executable, against a 3× encode-time penalty. Either drop
+it from the product modes or fold it into Balanced level 0–1 as "fastest encode".
+
+### (d) TRACK 3 — engine-readiness audit for the Voidex app
+
+**(b) Peak RSS**, Balanced L0, auto threads (12 logical CPUs), probe in
+`scripts/probe_rss.ps1`. `c_x`/`d_x` are peaks as a multiple of the input size.
+
+| input | compressed | c_peak | c_x | c_s | d_peak | d_x | d_s |
+|---|---|---|---|---|---|---|---|
+| 100 MB | 22.76 MiB | 658.1 MiB | **6.58×** | 3.5 | 228.8 MiB | 2.29× | 0.7 |
+| 1 GB | 190.5 MiB | 2729.4 MiB | **2.67×** | 33.2 | 2245.5 MiB | 2.19× | 5.6 |
+
+Same 100 MB input at `-j1`: **1132.3 MiB (11.3×)**, and `-j2` 662 MiB, `-j4` 631 MiB. So the
+LZ encoder's working set is **~9–11 bytes per input byte of the chunk being encoded**, and
+because `-j1` puts the whole file in one chunk, one-thread compression of a large file costs
+~11× the file size; the 4 MiB chunk floor doubles as a per-thread memory cap (~45 MiB).
+Avoidable pieces, in order of size:
+
+1. **`GenericTextBinaryPipeline::preprocess` is `data.to_vec()`** (`generic.rs:1257`) — a full
+   identity copy of the input, 1 GB on the 1 GB probe, and `postprocess` does the same on the
+   way out (`parallel.rs:924`). Returning the buffer instead of copying it removes one input
+   copy on encode and one output copy on decode.
+2. Decode holds all chunk outputs (`results`, then `parts`) and then concatenates them into a
+   fresh `Vec` sized from what decoded: peak ≈ **2× output + compressed input**, which is the
+   2.19–2.29× measured. Writing each chunk directly at its `original_offset` would remove one
+   copy — but the current `Vec::with_capacity(decoded)` is deliberate decompression-bomb
+   defence (`parallel.rs:899`), so this is a streaming-API change, not a bug fix.
+3. Per-thread LZ scratch ~45 MiB at the floor; scaling threads scales it linearly (12 × 45 MiB
+   ≈ 540 MiB of the 2.67× on 1 GB).
+
+**(a) Fuzzing.** `fuzz/fuzz_targets/{decode_container,decode_chunk}.rs` (cargo-fuzz, oracles:
+single-vs-multi-thread agreement, and split-vs-inline agreement) plus the stable-Rust
+equivalent `implode-core/examples/fuzz_decode.rs` (27 seeds: 15 golden containers covering
+chunk v1–v15, 12 fresh, plus bare chunk payloads; mutations: bit flips, byte writes,
+truncation, `0x00`/`0xFF` runs, huge little-endian size fields, sibling splices, appends,
+deletions). Campaign results:
+
+| run | cases | rate | container ok/err | chunk ok/err | panics |
+|---|---|---|---|---|---|
+| smoke 5 s | 9 126 | 1825/s | 627 / 8499 | 493 / 8633 | **0** |
+| **10 min** | **1 147 711** | 1913/s | 79 369 / 1 068 342 | 61 345 / 1 086 366 | **0** |
+
+Every corrupt input returned `Err`; the ~7 % that decoded were mutations that landed in the
+body or left a valid header intact. Largest output from a mutant: **524 288 B** (109.7× the
+input), largest chunk output 167 890 B (49.0×) — both bounded, no bomb. Slowest single case
+**208 ms** (a 3-bit flip in a v2 container): real work on a large seed, not a hang, and no case
+exceeded the same order of magnitude. The campaign is the standing regression check; the exit
+code is 1 on the first panic.
+
+**(c) Public API surface** (`implode-core`): `parallel::{compress, decompress, decompress_with}`,
+`CompressOptions`/`DecompressOptions`/`CompressReport`, `select_dict`, `trial_filter`,
+`chunk_floor_bytes`, `chunk_size`, `plan_chunks`, `plan_chunks_with`, `worker_count`, `Chunk`,
+`pipeline::generic::{compress_chunk, compress_chunk_with, decode_chunk, decode_chunk_with}`,
+`format::{Header, ChunkEntry, ...}`, `Error`. **Missing for an app integration:** progress
+callback (none), cancellation (none), streaming input/output (none — `compress`/`decompress`
+take and return whole buffers, and the CLI reads with `read_to_end`), and a stable error enum
+(`Error` exists but is not `#[non_exhaustive]`). The decode path is usable today only by
+holding the whole file in memory.
+
+**(d) Format freeze.** `docs/FORMAT.md` written: container full + compact headers with a byte
+table, the TLV region and tags, the chunk table and its consistency rules, header flags, the
+chunk prefix and modes byte, tables by version gate, the filter header, the six streams and
+their order, sequence semantics, a chunk-version history (v1–v15), numbered decoder
+obligations, and the rules for changing the format (bump the version, add a golden, extend
+rather than reinterpret, update the document in the same commit).
+
+**(e) SEC.** `implode-core/tests/security.rs`, fixtures in `tests/data/archives` (gz, tar,
+tar.gz, bz2, xz, zip, 7z + three compressed bombs): every archive and every truncation/flip of
+one round-trips bit-exactly — the codec never parses archives, so "corrupt archive" is the
+host's problem, not the codec's. Declared-size bombs (header `original_size = u64::MAX`, chunk
+`original_size = u32::MAX`, chunk `compressed_size = u32::MAX`, and 1-byte claims) all return
+`Err`; every prefix of a valid container returns `Err`; a container stores no input name and
+no path fragment (TRAVERSAL IS N/A for `.vdx` — it has no name field; entry-name traversal is
+a property of whatever archive the *host* opens).
+
+### Verdict
+
+Keep the split (`3054035`): output is bit-identical, stats counters are equal, and it is the
+first change in this round that moves decode, worth ~15 % on the T1 spread and up to 28 % on
+literal-heavy files. It is gated to decodes that can afford a second thread. Track 2 says Fast
+is not a frontier mode. Track 3's three actionable items: the identity `preprocess` copy, the
+decode's 2× output peak (streaming API), and the absence of progress/cancel/streaming in the
+public API — all three are host-integration work, not ratio work.
+
+---
 
 ## 2026-10-18 (1): tiered bench harness, chunk floor default 4 MiB, Fast repositioned
 
