@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["implode-core", "implode-cli"]
+# libFuzzer targets: built by `cargo fuzz` on nightly, never by the workspace build.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.3.0"

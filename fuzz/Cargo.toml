@@ -1,0 +1,33 @@
+[package]
+name = "implode-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# `cargo fuzz` builds this crate with the nightly libFuzzer runtime; the stable, no-tooling
+# campaign with the same seeds and mutations is `cargo run --release -p implode-core
+# --example fuzz_decode`. See fuzz/README.md.
+[dependencies]
+libfuzzer-sys = "0.4"
+implode-core = { path = "../implode-core" }
+
+[[bin]]
+name = "decode_container"
+path = "fuzz_targets/decode_container.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_chunk"
+path = "fuzz_targets/decode_chunk.rs"
+test = false
+doc = false
+bench = false
+
+# Standalone: the workspace at the repository root must not try to build this crate (libFuzzer
+# needs a nightly flag cargo-fuzz passes).
+[workspace]
