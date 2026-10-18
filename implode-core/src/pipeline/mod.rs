@@ -17,6 +17,7 @@ pub mod video;
 
 use crate::filters::Filter;
 use crate::Mode;
+use std::borrow::Cow;
 
 pub use audio::AudioPipeline;
 pub use generic::GenericTextBinaryPipeline;
@@ -47,10 +48,23 @@ pub trait ContentPipeline: Send + Sync {
     /// `lossy` is `None` for a lossless request. A pipeline that cannot honour a lossy
     /// request must return an error rather than silently produce lossless output, or
     /// fall back deliberately — see the stubs for the pattern.
-    fn preprocess(&self, data: &[u8], mode: Mode, lossy: Option<LossyParams>) -> crate::Result<Vec<u8>>;
+    ///
+    /// Returns [`Cow`] so an identity transform borrows the caller's buffer instead of
+    /// copying it. Every pipeline in this build is identity, and the copy was a full copy
+    /// of the input: 1 GB of avoidable peak RSS on a 1 GB file
+    /// (BENCHMARKS.md 2026-10-18 (3)).
+    fn preprocess<'a>(
+        &self,
+        data: &'a [u8],
+        mode: Mode,
+        lossy: Option<LossyParams>,
+    ) -> crate::Result<Cow<'a, [u8]>>;
 
     /// Exactly inverse of [`ContentPipeline::preprocess`].
-    fn postprocess(&self, data: &[u8]) -> crate::Result<Vec<u8>>;
+    ///
+    /// Takes the buffer by value so an identity transform can hand it straight back rather
+    /// than allocating a second copy of the whole output.
+    fn postprocess(&self, data: Vec<u8>) -> crate::Result<Vec<u8>>;
 
     /// A cheap pre-LZ filter this content class wants, decided from the bytes alone.
     ///

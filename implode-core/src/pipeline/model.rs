@@ -48,12 +48,17 @@ impl ContentPipeline for ModelPipeline {
         "model/v0-identity"
     }
 
-    fn preprocess(&self, data: &[u8], _mode: Mode, _lossy: Option<LossyParams>) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn preprocess<'a>(
+        &self,
+        data: &'a [u8],
+        _mode: Mode,
+        _lossy: Option<LossyParams>,
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(std::borrow::Cow::Borrowed(data))
     }
 
-    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn postprocess(&self, data: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(data)
     }
 }
 
@@ -70,7 +75,7 @@ mod tests {
         let data = b"f32 weight blob".to_vec();
         let pre = p.preprocess(&data, Mode::Balanced, Some(lossy)).unwrap();
         assert_eq!(pre, data);
-        assert_eq!(p.postprocess(&pre).unwrap(), data);
+        assert_eq!(p.postprocess(pre.to_vec()).unwrap(), data);
     }
 
     #[test]

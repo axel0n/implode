@@ -254,7 +254,7 @@ impl CompressOptions {
 }
 
 /// Options for decompression.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DecompressOptions {
     /// Worker threads, 0 = auto.
     pub threads: usize,
@@ -262,6 +262,40 @@ pub struct DecompressOptions {
     pub extra_dicts: Vec<(u32, Vec<u8>)>,
     /// Verify the xxHash64 in the header. Always on; exposed for symmetry.
     pub verify_checksum: bool,
+    /// Ceiling on `declared_output / compressed_body`, checked before the output buffer is
+    /// allocated. `0` disables it. See [`DEFAULT_MAX_EXPANSION_RATIO`].
+    ///
+    /// The chunk table is inside the file, so its sizes are claims by a file we were asked
+    /// to distrust. Without a ceiling a 1 KiB body can ask for 87 TB of output in one
+    /// `Vec`, and on a machine with overcommit that allocation can succeed and then be
+    /// killed by the OOM reaper instead of returning an error.
+    pub max_expansion_ratio: u32,
+    /// Absolute ceiling on the decoded size in bytes, checked before allocation. `0`
+    /// disables it (the default).
+    ///
+    /// The library does not cap a legitimate large file on its own; an application that
+    /// knows its budget should set this, and one that is decompressing untrusted input
+    /// should set it small.
+    pub max_output_bytes: u64,
+}
+
+/// Default [`DecompressOptions::max_expansion_ratio`].
+///
+/// Generous on purpose: implode's own best results on periodic data are around 830x
+/// (`proc-sparse` in `SCORECARD.md`), so a tight ratio would reject real files. 4096x
+/// still stops the hostile case cheaply, because a hostile body is small.
+pub const DEFAULT_MAX_EXPANSION_RATIO: u32 = 4096;
+
+impl Default for DecompressOptions {
+    fn default() -> Self {
+        DecompressOptions {
+            threads: 0,
+            extra_dicts: Vec::new(),
+            verify_checksum: false,
+            max_expansion_ratio: DEFAULT_MAX_EXPANSION_RATIO,
+            max_output_bytes: 0,
+        }
+    }
 }
 
 /// What a compression run did, for `-v` and `implode bench`.
@@ -863,65 +897,119 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
         cumulative.push(acc);
         acc += c.compressed_size as usize;
     }
-    let decode_one = |i: usize| -> Result<(usize, Vec<u8>, Stats)> {
-        let c = &header.chunks[i];
-        let start = cumulative[i];
-        let payload = &body[start..start + c.compressed_size as usize];
-        let (out, st) = decode_chunk_with(payload, &dict, pipe_meta)?;
-        if out.len() != c.original_size as usize {
-            return Err(Error::CorruptStream(format!(
-                "chunk {i} (original offset {}) decoded to {} bytes, table says {}",
-                c.original_offset,
-                out.len(),
-                c.original_size
-            )));
-        }
-        Ok((c.original_offset as usize, out, st))
-    };
-
-    let results: Vec<Result<(usize, Vec<u8>, Stats)>> = if nthreads > 1 && n > 1 {
-        install_pool(nthreads);
-        (0..n).into_par_iter().map(decode_one).collect()
-    } else {
-        (0..n).into_iter().map(decode_one).collect()
-    };
-
-    let mut parts: Vec<(usize, Vec<u8>)> = Vec::with_capacity(n);
-    let mut stats = Stats::default();
-    for r in results {
-        let (at, out, st) = r?;
-        merge_stats(&mut stats, &st);
-        parts.push((at, out));
-    }
-    // Chunks come back in whatever order rayon finished them; put them back in input order.
-    parts.sort_by_key(|(at, _)| *at);
-
-    // The output is sized from what actually decoded, never from `header.original_size`.
+    // The output is one buffer, sized once from the chunk table and written in place. Two
+    // things have to hold for that to be safe and correct:
     //
-    // `original_size` is an attacker-controlled u64 in a file we have been asked to
-    // distrust: a single flipped byte in the header can claim 87 TB, and
-    // `Vec::with_capacity` on that number aborts the process (capacity overflow / OOM)
-    // instead of returning an error. Sizing from the parts we already hold makes the
-    // allocation honest — the sum of the parts is bytes we have in memory right now —
-    // and turns "the header lies" into the ordinary length check it should have been.
-    let decoded: usize = parts.iter().map(|(_, p)| p.len()).sum();
-    if decoded as u64 != header.original_size {
+    // 1. The table must tile the *original* input exactly as it tiles the body: offsets in
+    //    order, sizes summing to the header's total. Without this the windows below would
+    //    not cover the output. (It is the same contract a seek-free streaming decoder
+    //    needs, so it is checked here even though the buffer API could paper over it.)
+    // 2. Declared sizes are claims by a file we were asked to distrust, so they pass limits
+    //    *before* they drive an allocation. `max_expansion_ratio` catches the small hostile
+    //    file (1 KiB of body claiming 87 TB); `max_output_bytes` is the absolute ceiling an
+    //    application should set when it knows its own budget.
+    let declared_total: u64 = header.chunks.iter().map(|c| c.original_size as u64).sum();
+    if declared_total != header.original_size {
         return Err(format_err(format!(
-            "decompressed {} bytes, header declared {}",
-            decoded,
+            "chunk table covers {declared_total} original bytes but the header declares {}",
             header.original_size
         )));
     }
-    let mut out = Vec::with_capacity(decoded);
-    for (_, p) in parts {
-        out.extend_from_slice(&p);
+    let mut at = 0u64;
+    for (i, c) in header.chunks.iter().enumerate() {
+        if c.original_offset != at {
+            return Err(format_err(format!(
+                "chunk {i} starts at original offset {} but the previous chunk ends at {at}",
+                c.original_offset
+            )));
+        }
+        at += c.original_size as u64;
+    }
+    let body_len_u64 = body_len as u64;
+    if opts.max_expansion_ratio > 0
+        && declared_total > body_len_u64.saturating_mul(opts.max_expansion_ratio as u64)
+    {
+        return Err(Error::TooLarge(format!(
+            "declared output of {declared_total} bytes is {}x the {body_len}-byte body, over \
+             the {}-x limit (DecompressOptions::max_expansion_ratio)",
+            declared_total / body_len_u64.max(1),
+            opts.max_expansion_ratio
+        )));
+    }
+    if opts.max_output_bytes > 0 && declared_total > opts.max_output_bytes {
+        return Err(Error::TooLarge(format!(
+            "declared output of {declared_total} bytes is over the {}-byte limit \
+             (DecompressOptions::max_output_bytes)",
+            opts.max_output_bytes
+        )));
     }
 
-    // The postprocess half of the pipeline: an inverse of whatever `preprocess` did to
-    // the whole input. Image/video/model are identity today, so this is a copy, but the
-    // call site is here and already correct when they are not.
+    // One allocation, zero-filled, then sliced into one window per chunk in table order.
+    // `try_reserve` rather than `with_capacity`: a declared size that cannot be met is an
+    // error, not an abort.
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve_exact(declared_total as usize).map_err(|_| {
+        Error::TooLarge(format!(
+            "cannot allocate {declared_total} bytes for the decoded output"
+        ))
+    })?;
+    out.resize(declared_total as usize, 0);
+    let mut windows: Vec<&mut [u8]> = Vec::with_capacity(n);
+    let mut rest: &mut [u8] = &mut out;
+    for c in &header.chunks {
+        let (w, r) = rest.split_at_mut(c.original_size as usize);
+        windows.push(w);
+        rest = r;
+    }
+    debug_assert!(rest.is_empty(), "windows must cover the output exactly");
+
+    // Each worker decodes a chunk into a scratch buffer and copies the bytes into its own
+    // window, so peak decode memory is the output plus one chunk of scratch per worker
+    // rather than the output plus a second full-size output buffer.
+    let decode_into = |i: usize, w: &mut [u8]| -> Result<Stats> {
+        let c = &header.chunks[i];
+        let start = cumulative[i];
+        let payload = &body[start..start + c.compressed_size as usize];
+        let (decoded, st) = decode_chunk_with(payload, &dict, pipe_meta)?;
+        if decoded.len() != w.len() {
+            return Err(Error::CorruptStream(format!(
+                "chunk {i} (original offset {}) decoded to {} bytes, table says {}",
+                c.original_offset,
+                decoded.len(),
+                c.original_size
+            )));
+        }
+        w.copy_from_slice(&decoded);
+        Ok(st)
+    };
+
+    let mut stats = if nthreads > 1 && n > 1 {
+        install_pool(nthreads);
+        let per: Vec<Result<Stats>> = windows
+            .into_par_iter()
+            .enumerate()
+            .map(|(i, w)| decode_into(i, w))
+            .collect();
+        let mut stats = Stats::default();
+        for r in per {
+            merge_stats(&mut stats, &r?);
+        }
+        stats
+    } else {
+        let mut stats = Stats::default();
+        for (i, w) in windows.into_iter().enumerate() {
+            let st = decode_into(i, w)?;
+            merge_stats(&mut stats, &st);
+        }
+        stats
+    };
+
+    // The postprocess half of the pipeline: an inverse of whatever `preprocess` did to the
+    // whole input. Every pipeline in this build is identity, and `postprocess` takes the
+    // buffer by value, so identity hands it straight back instead of copying the output a
+    // second time. The call site is already correct for a pipeline that is not identity.
     let opts2 = CompressOptions { level: 0, ..Default::default() };
-    let out = generic_pipeline_for(header.content_type, opts2.level).postprocess(&out)?;
+    let out = generic_pipeline_for(header.content_type, opts2.level).postprocess(out)?;
 
     if opts.verify_checksum {
         let got = xxh64(&out);

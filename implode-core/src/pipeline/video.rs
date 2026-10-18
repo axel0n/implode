@@ -46,12 +46,17 @@ impl ContentPipeline for VideoPipeline {
         "video/v0-identity"
     }
 
-    fn preprocess(&self, data: &[u8], _mode: Mode, _lossy: Option<LossyParams>) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn preprocess<'a>(
+        &self,
+        data: &'a [u8],
+        _mode: Mode,
+        _lossy: Option<LossyParams>,
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(std::borrow::Cow::Borrowed(data))
     }
 
-    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn postprocess(&self, data: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(data)
     }
 }
 
@@ -64,7 +69,7 @@ mod tests {
         let p = VideoPipeline::new(1);
         let data = b"pretend this is a planar yuv420 frame".to_vec();
         assert_eq!(p.preprocess(&data, Mode::Neutron, None).unwrap(), data);
-        assert_eq!(p.postprocess(&data).unwrap(), data);
+        assert_eq!(p.postprocess(data.clone()).unwrap(), data);
     }
 
     #[test]

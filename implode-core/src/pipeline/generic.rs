@@ -1248,17 +1248,17 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     /// Identity. The generic pipeline *is* the shared LZ + rANS path, so there is nothing
     /// to transform before it â€” which is also why a text file and an unknown binary take
     /// exactly the same code.
-    fn preprocess(
+    fn preprocess<'a>(
         &self,
-        data: &[u8],
+        data: &'a [u8],
         _mode: Mode,
         _lossy: Option<crate::pipeline::LossyParams>,
-    ) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(std::borrow::Cow::Borrowed(data))
     }
 
-    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn postprocess(&self, data: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(data)
     }
 
     /// Fixed-width numbers gate (idea 82): fire only on digit-dense data with

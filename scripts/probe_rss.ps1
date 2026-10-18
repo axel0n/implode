@@ -10,11 +10,12 @@
 param(
   [string]$Sizes = "100mb,1gb",
   [int]$Threads = 0,
+  [string]$Exe = "",
   [switch]$Keep
 )
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
-$Exe = Join-Path $Repo "target\release\implode.exe"
+if ([string]::IsNullOrWhiteSpace($Exe)) { $Exe = Join-Path $Repo "target\release\implode.exe" }
 $Tmp = Join-Path $env:TEMP "implode-rss"
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 

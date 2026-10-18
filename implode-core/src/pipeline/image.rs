@@ -47,12 +47,17 @@ impl ContentPipeline for ImagePipeline {
         "image/v0-identity"
     }
 
-    fn preprocess(&self, data: &[u8], _mode: Mode, _lossy: Option<LossyParams>) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn preprocess<'a>(
+        &self,
+        data: &'a [u8],
+        _mode: Mode,
+        _lossy: Option<LossyParams>,
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(std::borrow::Cow::Borrowed(data))
     }
 
-    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn postprocess(&self, data: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(data)
     }
 }
 
@@ -65,7 +70,7 @@ mod tests {
         let p = ImagePipeline::new(3);
         let data = b"pretend this is a 4 channel raw frame".to_vec();
         assert_eq!(p.preprocess(&data, Mode::Balanced, None).unwrap(), data);
-        assert_eq!(p.postprocess(&data).unwrap(), data);
+        assert_eq!(p.postprocess(data.clone()).unwrap(), data);
     }
 
     #[test]

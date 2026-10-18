@@ -55,6 +55,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// [`std::io::Error`], which is neither `Clone` nor `PartialEq`. Comparing the `kind` and
 /// the rendered message is what the tests actually need, and it is what a human reads.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// A byte string that was supposed to be a `.vdx` file was not.
     BadMagic([u8; 4]),
@@ -76,6 +77,8 @@ pub enum Error {
     UnknownDictionary(u32),
     /// A feature that exists in the format but is not implemented in this build.
     Unsupported(&'static str),
+    /// The caller cancelled the operation. No partial output should be kept.
+    Cancelled,
     /// I/O failure, with the path preserved for a useful message.
     Io { path: String, source: std::io::Error },
 }
@@ -90,6 +93,7 @@ impl PartialEq for Error {
             (Internal(a), Internal(b)) | (TooLarge(a), TooLarge(b)) => a == b,
             (UnknownDictionary(a), UnknownDictionary(b)) => a == b,
             (Unsupported(a), Unsupported(b)) => a == b,
+            (Cancelled, Cancelled) => true,
             (Io { path: p, source: a }, Io { path: q, source: b }) => {
                 p == q && a.kind() == b.kind() && a.to_string() == b.to_string()
             }
@@ -111,6 +115,7 @@ impl fmt::Display for Error {
             Error::TooLarge(m) => write!(f, "input too large: {m}"),
             Error::UnknownDictionary(id) => write!(f, "unknown dictionary id {id:#010x}"),
             Error::Unsupported(m) => write!(f, "unsupported feature: {m}"),
+            Error::Cancelled => write!(f, "operation cancelled"),
             Error::Io { path, source } => write!(f, "i/o error on {path}: {source}"),
         }
     }

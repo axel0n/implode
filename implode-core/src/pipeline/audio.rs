@@ -60,14 +60,19 @@ impl ContentPipeline for AudioPipeline {
         "audio/v0-delta"
     }
 
-    fn preprocess(&self, data: &[u8], _mode: Mode, _lossy: Option<LossyParams>) -> Result<Vec<u8>> {
-        Ok(data.to_vec())
+    fn preprocess<'a>(
+        &self,
+        data: &'a [u8],
+        _mode: Mode,
+        _lossy: Option<LossyParams>,
+    ) -> Result<std::borrow::Cow<'a, [u8]>> {
+        Ok(std::borrow::Cow::Borrowed(data))
     }
 
-    fn postprocess(&self, data: &[u8]) -> Result<Vec<u8>> {
+    fn postprocess(&self, data: Vec<u8>) -> Result<Vec<u8>> {
         // The delta is undone by the shared chunk layer from the descriptor in the chunk
         // payload, not here — see the `prefilter` docs on the trait for why.
-        Ok(data.to_vec())
+        Ok(data)
     }
 
     fn prefilter(&self, data: &[u8]) -> Filter {
@@ -128,6 +133,6 @@ mod tests {
         let p = AudioPipeline::new(0);
         let data = pcm_ramp(4096);
         let pre = p.preprocess(&data, Mode::Balanced, None).unwrap();
-        assert_eq!(p.postprocess(&pre).unwrap(), data);
+        assert_eq!(p.postprocess(pre.to_vec()).unwrap(), data);
     }
 }
