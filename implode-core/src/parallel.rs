@@ -33,7 +33,7 @@ use crate::checksum::xxh64;
 use crate::dict::Dictionary;
 use crate::filters::Filter;
 use crate::format::{flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, FORMAT_VERSION};
-use crate::pipeline::generic::{decode_chunk, GenericTextBinaryPipeline, Stats};
+use crate::pipeline::generic::{decode_chunk_with, GenericTextBinaryPipeline, Stats};
 use crate::pipeline::{ContentPipeline, ImagePipeline, ModelPipeline, VideoPipeline};
 use crate::routing::{self, Route};
 use crate::{format_err, Error, Result};
@@ -848,6 +848,12 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
 
     let n = header.chunks.len();
     let nthreads = worker_count(opts.threads, n);
+    // A metadata producer per decoding thread, but only when the machine can hold both: the
+    // split measured -15 % decode both at -j1 and with two chunks at -j8 (BENCHMARKS.md
+    // 2026-10-18 (2)). Past that, doubling the thread count is oversubscription rather than
+    // overlap, so the workers keep the inline loop and only their own core.
+    let pipe_meta =
+        nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     // Chunks are laid out in the body in table order, so the offset of chunk `i` is the
     // prefix sum of the sizes before it. `cumulative` is that prefix sum, computed once,
     // which is what lets the closure below stay a plain index lookup.
@@ -861,7 +867,7 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
         let c = &header.chunks[i];
         let start = cumulative[i];
         let payload = &body[start..start + c.compressed_size as usize];
-        let (out, st) = decode_chunk(payload, &dict)?;
+        let (out, st) = decode_chunk_with(payload, &dict, pipe_meta)?;
         if out.len() != c.original_size as usize {
             return Err(Error::CorruptStream(format!(
                 "chunk {i} (original offset {}) decoded to {} bytes, table says {}",

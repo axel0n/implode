@@ -1,4 +1,4 @@
-//! Generic text / binary pipeline — the real one.
+//! Generic text / binary pipeline â€” the real one.
 //!
 //! This is where an input becomes a `.vdx` body. A chunk payload looks like:
 //!
@@ -20,7 +20,7 @@
 //! **Five streams, one state each.** Each logical quantity has its own rANS state, and
 //! every stream is length prefixed so the decoder can find its boundary without guessing.
 //! That costs a handful of varint bytes per chunk and buys a decoder that is a straight
-//! line with a hard `expect_end()` on each stream — which is exactly the property the
+//! line with a hard `expect_end()` on each stream â€” which is exactly the property the
 //! property tests need to catch model/encoder disagreement.
 //!
 //! **One offset model for everything.** Long distance matches reuse the same length
@@ -85,7 +85,7 @@ pub const REP_COUNT: usize = 4;
 /// Number of order-1 offset contexts, i.e. the clamp applied to [`off_ctx`].
 ///
 /// [`off_ctx`] is a *clamped bit length* of the previous distance, so it returns
-/// `0..=OFF_CTX` **inclusive** — seven distinct values, not six. That is easy to get
+/// `0..=OFF_CTX` **inclusive** â€” seven distinct values, not six. That is easy to get
 /// wrong, so the number of *rows* is a separate constant and every allocation uses it:
 /// sizing the tables at `OFF_CTX` is an out-of-bounds write waiting for the first
 /// distance >= 64.
@@ -101,7 +101,7 @@ pub const OFF_CTX_ROWS: usize = OFF_CTX + 1;
 /// Smallest length that uses the slot-based length code (chunk v3).
 ///
 /// v1/v2 coded only `3..=18` directly and put everything else through 8 slots;
-/// a length-50 match — the repetitive corpus's bread and butter — paid 5 raw
+/// a length-50 match â€” the repetitive corpus's bread and butter â€” paid 5 raw
 /// extra bits on every occurrence. v3 codes `3..=66` directly (the text mean is
 /// ~35, the repetitive mean ~50), leaving 7 slots for the `67..=273` tail.
 /// v7 extends direct coverage to `227..=273` (see below). See the v1 mapping
@@ -180,7 +180,7 @@ pub const MAX_CHAIN_ENTRIES: usize = 1 << 23;
 /// Base length of each slot-based length code (current ladder, chunk v7).
 ///
 /// Lengths `3..=LEN_DIRECT_MAX` are coded literally (code == length - 3).
-/// Lengths `227..=MAX_MATCH_LEN` are coded literally too (codes 70..116 —
+/// Lengths `227..=MAX_MATCH_LEN` are coded literally too (codes 70..116 â€”
 /// the v7 extension: capped-maximum matches pile up here, and raw extras
 /// wasted ~6 bits on each). The middle range uses 6 buckets:
 ///
@@ -249,7 +249,7 @@ pub fn len_code(len: u32) -> usize {
         return LEN_LONG_FIRST_CODE + (len - LEN_LONG_BASE) as usize;
     }
     // Six slots: linear scan is the clearest correct choice, and this runs
-    // once per emitted match/candidate — noise next to the chain walk.
+    // once per emitted match/candidate â€” noise next to the chain walk.
     let mut j = 0;
     while j + 1 < LEN_SLOTS && len >= LEN_BASE[j + 1] {
         j += 1;
@@ -349,7 +349,7 @@ fn len_base_v1(code: usize) -> u32 {
 // legacy (v3..v6) length ladder, decode-only
 // ---------------------------------------------------------------------------------------
 
-/// v3 length alphabet size (frozen for ≤v6 decode): 64 direct + 7 slots.
+/// v3 length alphabet size (frozen for â‰¤v6 decode): 64 direct + 7 slots.
 const LEN_ALPHABET_V3: usize = 71;
 
 /// Slot bases of the v3 ladder (codes 64..=70).
@@ -495,7 +495,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         Mode::Balanced => (3, true),
         // Neutron: order-1 with 4 context bits for now (3 from the previous byte
         // + the flag). Order-2 (6 bits, idea E4) is implemented and proven correct
-        // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text —
+        // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text â€”
         // far more than the contexts save. Re-enable behind E10 (model-table
         // compression) or for very large chunks where tables amortize.
         Mode::Neutron => (4, true),
@@ -580,7 +580,7 @@ pub struct Stats {
     pub matched_bytes: u64,
     /// Sum of all match lengths (ordinary, repeat and LDM alike): `matched_bytes +
     /// ldm_bytes` counts bytes, this counts per-token lengths for the mean.
-    /// Surfaced by `-v` as the average match length — the single number that says
+    /// Surfaced by `-v` as the average match length â€” the single number that says
     /// whether the parser is slicing (low tens) or spanning (hundreds).
     pub match_len_sum: u64,
     /// Matches longer than 64 bytes. Together with `matches` this says whether a
@@ -600,7 +600,7 @@ pub struct Stats {
     pub stream_bits: u64,
     /// Histogram of `offset & 15` over explicit-distance matches (idea 68).
     /// The low nibble rides raw (4 bits per match, no model); if a few values
-    /// dominate — line-structured data repeats at a near-constant stride —
+    /// dominate â€” line-structured data repeats at a near-constant stride â€”
     /// coding them pays for a 7th stream. Merged across chunks like the rest.
     pub off_low_hist: [u64; 16],
     /// Rep slot usage (idea 60 gate): counts of rep tokens by slot. If slots
@@ -654,7 +654,7 @@ impl Hist {
     /// order-1 offset context.
     ///
     /// `b1`/`b2` are the two coded-stream bytes before this sequence (buffer tails at
-    /// the caller's position, zero at the very start) — passed by value so every
+    /// the caller's position, zero at the very start) â€” passed by value so every
     /// caller (estimate, encode, decode) derives them identically from its own
     /// buffer. Threading them as updated state instead would let the three sites
     /// drift, which is a silent stream corruption.
@@ -742,7 +742,7 @@ const LIT_CLASS_TABLE: [u8; 256] = {
     t
 };
 
-/// Legacy order-1 literal context (chunk versions ≤ 3, decode-only).
+/// Legacy order-1 literal context (chunk versions â‰¤ 3, decode-only).
 ///
 /// Bit-exact replica of the pre-idea-81 `lit_ctx`: `bits-1` bits of previous
 /// byte plus the flag bit (order-2 branch for `bits >= 5` included verbatim).
@@ -771,10 +771,10 @@ pub fn lit_ctx_legacy(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u
 /// previous byte's *character class* plus the flag bit. Byte values interleave
 /// classes (`'9'` vs `':'` are neighbours but predict differently); classes
 /// group what predicts alike (case-insensitive-ish letters, standalone digits)
-/// for the same table budget — Brotli's UTF-8 contexts are the same idea.
+/// for the same table budget â€” Brotli's UTF-8 contexts are the same idea.
 /// `bits >= 5` is order-2 (E4 machinery, unused by default modes).
 /// Callers must supply the *coded-stream* previous bytes (buffer tails at the
-/// current position), never stale tracked copies — encode and decode agree by
+/// current position), never stale tracked copies â€” encode and decode agree by
 /// construction, and any divergence is a silent stream corruption.
 #[inline]
 pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> usize {
@@ -826,7 +826,7 @@ impl Models {
     ///
     /// `dict` primes the global literal fallback: dictionary bytes are stride-sampled
     /// (capped at ~4K counts) into the merged histogram, so unseen contexts start from
-    /// the dictionary's byte distribution instead of uniform. Encoder-only — the models
+    /// the dictionary's byte distribution instead of uniform. Encoder-only â€” the models
     /// ride the stream, so the decoder never calls this.
     fn build(h: &Hist, dict: &[u8]) -> Models {
         let n_ctx = h.n_ctx;
@@ -1038,7 +1038,7 @@ impl GenericTextBinaryPipeline {
     ///
     /// The filter is a *chunk-local* decision: its parameters are written into the chunk
     /// payload, so every chunk stays independently decodable. That is why it is a
-    /// parameter here rather than something the pipeline works out for itself — a
+    /// parameter here rather than something the pipeline works out for itself â€” a
     /// [`crate::pipeline::ContentPipeline`] gets to ask for one
     /// ([`crate::pipeline::ContentPipeline::prefilter`]), and this is where the answer is
     /// applied.
@@ -1116,19 +1116,19 @@ impl GenericTextBinaryPipeline {
         // refits the models to the sequences the DP actually chose, reparses, and keeps
         // whichever payload is smallest (so a chunk can never enlarge). The loop is
         // *adaptive*: it stops after `Q3_PATIENCE` **consecutive** iterations that each
-        // gain less than `Q3_MIN_GAIN` over the best so far — files whose refit keeps
+        // gain less than `Q3_MIN_GAIN` over the best so far â€” files whose refit keeps
         // paying (linux) iterate on, files whose refit has converged stop instead of
         // burning wall-clock. Patience of 2 (not 1) matters: a single iteration can dip
         // below the bar by noise while the ones after it still pay (linux at L9: iter 4
         // gains only +0.126 %, iters 5-7 gain +0.996/+0.805/+0.341; stopping at iter 4
-        // forfeits 2.1 % — 155294 → 151992). Measured cost of the extra iterations at
-        // L9: linux −2.13 %, ghcn −0.03 %, energy −0.02 %, notepad −0.01 %, hdfs and
+        // forfeits 2.1 % â€” 155294 â†’ 151992). Measured cost of the extra iterations at
+        // L9: linux â’2.13 %, ghcn â’0.03 %, energy â’0.02 %, notepad â’0.01 %, hdfs and
         // apache exactly 0 bytes, for +20-80 % wall-clock. The output can never grow
         // (min-of-candidates). By default it
         // runs a single refit (two parses) so Neutron's default wall-clock stays bounded
         // for equal-time tables; the full adaptive sweep only runs at the top level
         // (`params.level >= MAX_EFFORT_LEVEL`). Every candidate
-        // list round-trips and there is no wire change — the decoder never learns the
+        // list round-trips and there is no wire change â€” the decoder never learns the
         // parse was iterated. The price is one extra parse per iteration, which is why
         // this stays on the deep mode and skips small chunks.
         // `IMPLODE_Q3_ITERS` caps the count, `IMPLODE_Q3_MIN_GAIN` overrides the bar,
@@ -1246,7 +1246,7 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     }
 
     /// Identity. The generic pipeline *is* the shared LZ + rANS path, so there is nothing
-    /// to transform before it — which is also why a text file and an unknown binary take
+    /// to transform before it â€” which is also why a text file and an unknown binary take
     /// exactly the same code.
     fn preprocess(
         &self,
@@ -1264,7 +1264,7 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     /// Fixed-width numbers gate (idea 82): fire only on digit-dense data with
     /// multi-byte runs (line numbers, counters, ids). Random bytes are ~4%
     /// digits in runs of ~1 and code/text rarely clears the bar, so the gate
-    /// is avg-run-length first, density second — both measured per corpus.
+    /// is avg-run-length first, density second â€” both measured per corpus.
     /// Decided from a 64 KiB sample (representative; ~0.1 ms), but the WIDTH
     /// comes from a full-slice max-run scan when it fires: early bytes
     /// systematically understate digit width (line numbers grow), and an
@@ -1434,8 +1434,8 @@ fn stored_payload(data: &[u8]) -> Vec<u8> {
 /// The exact walk the estimator uses (buffer-derived b1/b2, mirrored price
 /// state) factored out so the 1.5-pass path in `compress_chunk` can build its
 /// encode models from the real parse instead of the estimate parse. The models
-/// so built describe the sequences actually encoded — strictly more faithful
-/// than estimate-built ones — which is what offsets the provisional pricing of
+/// so built describe the sequences actually encoded â€” strictly more faithful
+/// than estimate-built ones â€” which is what offsets the provisional pricing of
 /// the single parse (see `PROVISIONAL_PREFIX`).
 fn hist_of_seqs(buf: &[u8], start: usize, seqs: &[Seq], lit_ctx_bits: u32) -> Hist {
     let mut h = Hist::new(1usize << lit_ctx_bits);
@@ -1466,8 +1466,8 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
             // Estimate depth is 6 for two-pass modes, except under an active
             // prefilter (idea 82 follow-up): a depth-6 walk finds long far
             // matches that spread the length/offset models, while the gated
-            // real parse takes cheap near ones — the models then misprice what
-            // the DP actually does (measured: neutron rep −14% at depth 2,
+            // real parse takes cheap near ones â€” the models then misprice what
+            // the DP actually does (measured: neutron rep â’14% at depth 2,
             // text neutral). Filtered data estimates shallow.
             depth: params.mz.depth.min(if params.two_pass && params.filter.is_none() {
                 6
@@ -1536,24 +1536,24 @@ const PARALLEL_HISTORY: usize = 64 << 10;
 
 /// Lengths below this are priced against literals before accepting (idea 33).
 /// Longer matches always win outright; pricing every candidate would slow the
-/// fast path for no reason — only the short end is ever close.
+/// fast path for no reason â€” only the short end is ever close.
 const SHORT_PRICE_LEN: u32 = 8;
 
 /// Minimum rep length for coverage-aware rep priority (idea 80). Aligned with
 /// lazy's own no-divert cutoff (`4 * min_match` at the standard 4): a rep this
 /// long can never be diverted, so flipping the choice here cannot interact
-/// with the lookahead — the flip is purely rep-vs-New.
+/// with the lookahead â€” the flip is purely rep-vs-New.
 const REP_PRIORITY_MIN: u32 = 16;
 
 /// Are the trailing MATCH tokens rep-dense (idea 80)?
 ///
-/// True when ≥12 of the last 16 match tokens are repeat-offset matches.
+/// True when â‰Ą12 of the last 16 match tokens are repeat-offset matches.
 /// Literals are skipped, not counted: on line-structured data a 1-2 byte line
 /// number (literals) alternates with a ~50B rep every line, so counting tokens
 /// would never see density where match structure is 100% rep-driven. Any New or
 /// Ldm counts against. Short streams (<16 matches) default to longest-wins.
-/// (10/16 measured identical — no further headroom there; 12 stays as the
-/// conservative choice.) No new parse state — the emitted tokens ARE the
+/// (10/16 measured identical â€” no further headroom there; 12 stays as the
+/// conservative choice.) No new parse state â€” the emitted tokens ARE the
 /// history, so encode, estimate and windows can never disagree.
 fn rep_dense(seqs: &[Seq]) -> bool {
     let mut reps = 0u32;
@@ -1683,7 +1683,7 @@ fn parse_greedy(
 /// decoder holds (S1 composition fix).
 ///
 /// Each window parses with a FRESH rep state, so a `Rep(k)` token names a
-/// distance from the window-local slots — but the decoder resolves it against
+/// distance from the window-local slots â€” but the decoder resolves it against
 /// the global slots carried across the whole chunk. On line-structured data
 /// this coincides (slot 0 converges on every explicit `New`; deeper slots
 /// converge once in-window `New` depth exceeds them), but content whose
@@ -1693,7 +1693,7 @@ fn parse_greedy(
 /// The repair walks the stitched sequences once, simulating BOTH the
 /// per-window local states (fresh at each span start) and the global state.
 /// Every `Rep` token whose local distance differs from the global resolution
-/// becomes an explicit `New` with the intended distance — always valid,
+/// becomes an explicit `New` with the intended distance â€” always valid,
 /// because the original token described real bytes. Literals, explicit
 /// matches and LDM pass through (LDM never touches rep state on either
 /// side). Deterministic: a pure function of `(seqs, spans)`, no timing input.
@@ -1786,9 +1786,9 @@ fn parse_greedy_range(
     let mut mf = make_match_finder(buf, start, end, params.mz);
     // Index the dictionary prefix so early input bytes can already reference it.
     // Without this the tables start empty at `start` and dictionary matches never
-    // fire (the decoder has always supported them — see `decode_chunk`'s floor).
+    // fire (the decoder has always supported them â€” see `decode_chunk`'s floor).
     mf.prime_dictionary();
-    // History tail: discoverable, never emitted. Clamped to `[.., start)` — the
+    // History tail: discoverable, never emitted. Clamped to `[.., start)` â€” the
     // worker must not emit (or even advance into, as output) another span.
     {
         let mm = params.mz.min_match as usize;
@@ -1814,13 +1814,13 @@ fn parse_greedy_range(
     let mut pos = start;
     // Price-state for idea 33, mirrored exactly from the encode pass (which starts
     // the same way): New/Ldm advance prev_off, reps and literals advance nothing
-    // here — literal bytes always come straight from the buffer (see below), so
+    // here â€” literal bytes always come straight from the buffer (see below), so
     // only the token-kind and distance histories need tracking. Only consulted
     // when real price tables are present.
     let mut prev_was_lit = false;
     let mut prev_off = 1u32;
     // Phase timers (diagnostic only): set IMPLODE_PARSE_PROFILE to print where the
-    // loop goes. Ratios between phases are what matter — the timers themselves
+    // loop goes. Ratios between phases are what matter â€” the timers themselves
     // roughly double iteration cost, so absolutes are inflated.
     let pprof = std::env::var("IMPLODE_PARSE_PROFILE").is_ok();
     let mut t_adv = 0u64;
@@ -1913,16 +1913,16 @@ fn parse_greedy_range(
 
         // Idea 80: coverage-aware rep priority. Longest-wins takes a longer far New
         // over a shorter cheap rep even when the rep codes for far fewer bits
-        // (idea 18 measured −13% on repetitive from flipping this). But flipping
-        // unconditionally is chaotic (idea 18: fast +12%, neutron +42% — rep-slot
+        // (idea 18 measured â’13% on repetitive from flipping this). But flipping
+        // unconditionally is chaotic (idea 18: fast +12%, neutron +42% â€” rep-slot
         // histories and estimate models shift sign by mode). So flip only when
         // ALL of these hold:
         // - real price tables are present (estimate, provisional-prefix... fast
-        //   and the estimator pass None, and the DP never reaches this code —
+        //   and the estimator pass None, and the DP never reaches this code â€”
         //   every past chaos vector is structurally excluded);
         // - the rep is long enough that lazy could never divert it anyway
         //   (`REP_PRIORITY_MIN`, aligned with lazy's own cutoff);
-        // - the recent match history is rep-dense (≥12 of the last 16 matches,
+        // - the recent match history is rep-dense (â‰Ą12 of the last 16 matches,
         //   literals skipped): on rep-dense data the "uncovered tail" gets
         //   covered by more reps, which is what makes shorter-cheaper takes safe
         //   there and unsafe elsewhere;
@@ -1949,7 +1949,7 @@ fn parse_greedy_range(
         //
         // No extra `advance` is needed: `pos` was inserted at the top of this iteration,
         // which is all `best_match(pos + 1)` requires. Deeper steps additionally miss
-        // candidates starting exactly at the skipped positions — but those positions
+        // candidates starting exactly at the skipped positions â€” but those positions
         // are covered by whatever we emit here, so it only ever costs a divert
         // decision, never a missed byte. Rep state is deliberately not advanced
         // (same approximation as the 1-ahead check always used).
@@ -2034,7 +2034,7 @@ fn parse_greedy_range(
                 let used = push_new_greedy(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
                 // Price-state mirrors the encode pass. Approximation: if push_new
                 // clamped the match away entirely it emitted a literal instead, which
-                // this does not detect — rare (finder-measured lengths almost always
+                // this does not detect â€” rare (finder-measured lengths almost always
                 // survive), and a slightly stale price only nudges future choices.
                 prev_was_lit = false;
                 prev_off = off;
@@ -2069,7 +2069,7 @@ fn parse_greedy_range(
                     // The decoder resolves slot `k` to the front when it sees this token, so
                     // the parse must mirror that exactly. Skipping it leaves the two rep
                     // arrays disagreeing, and every *later* rep token then names a different
-                    // distance on each side — a silent stream corruption that only shows up
+                    // distance on each side â€” a silent stream corruption that only shows up
                     // once a chunk is big enough to use rep1/2/3 at all.
                     reps.move_to_front(k);
                 }
@@ -2137,8 +2137,8 @@ fn parse_greedy_range(
 /// * A length from the optimal parser's dynamic program is **not**. The DP prices a step
 ///   against its own repeat-offset state, which is an acknowledged approximation (a single
 ///   carried state for a path-dependent quantity), and by replay time the repeat distances
-///   have moved. Re-resolving slot `k` against the replay state — which is what the
-///   encoder *must* do, or the decoder names a different distance — can therefore pair a
+///   have moved. Re-resolving slot `k` against the replay state â€” which is what the
+///   encoder *must* do, or the decoder names a different distance â€” can therefore pair a
 ///   replayed distance with a DP length that was measured against something else, and the
 ///   excess bytes are written straight into the output having never been in the input.
 ///
@@ -2158,7 +2158,7 @@ fn real_match_len(buf: &[u8], pos: usize, end: usize, off: usize, want: u32) -> 
     let (a, b) = (pos, pos - off);
     // Thirty-two bytes at a time, then eight, then byte-wise.
     //
-    // This is the single hottest loop in the encoder — it runs once per candidate match the
+    // This is the single hottest loop in the encoder â€” it runs once per candidate match the
     // parsers accept, and a byte-at-a-time compare there costs more than the match search
     // that produced it (measured: the generic test suite went from 12s to 45s when this was
     // written as a `take_while`). The loads must be `read_unaligned`: match starts are
@@ -2185,7 +2185,7 @@ fn real_match_len(buf: &[u8], pos: usize, end: usize, off: usize, want: u32) -> 
         if x != y {
             // XOR is non-zero exactly on the first differing byte, so the mismatch position
             // is one instruction away instead of a loop. `trailing_zeros` counts *bits*, and
-            // a byte index in a little-endian `u64` is `bits / 8` — dropping that division
+            // a byte index in a little-endian `u64` is `bits / 8` â€” dropping that division
             // over-reports the match length and writes bytes that were never in the input.
             return (i + (x ^ y).trailing_zeros() as usize / 8) as u32;
         }
@@ -2210,7 +2210,7 @@ fn read_unaligned(buf: &[u8], at: usize) -> u64 {
 /// Unlike [`push_new`], this skips the `real_match_len` re-verify memcmp: greedy
 /// lengths come from [`MatchFinder::compare`]/`rep_lengths` memcmps against an
 /// immutable buffer, so they are exact by construction. The win scales with
-/// match count (fast mode takes 4-5x more matches than balanced, mostly short —
+/// match count (fast mode takes 4-5x more matches than balanced, mostly short â€”
 /// each re-verify is a full 32B-strided pass). The rep-downgrade is kept. The
 /// `debug_assert` re-runs the memcmp in debug builds as a tripwire: if a finder
 /// length ever goes stale, debug test runs fail loudly instead of release
@@ -2368,7 +2368,7 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     let mut mf = make_match_finder(buf, start, end, params.mz);
     // Index the dictionary prefix so early input bytes can already reference it.
     // Without this the tables start empty at `start` and dictionary matches never
-    // fire (the decoder has always supported them — see `decode_chunk`'s floor).
+    // fire (the decoder has always supported them â€” see `decode_chunk`'s floor).
     mf.prime_dictionary();
     let mut ldm = if params.ldm.enabled {
         let l = Ldm::new(buf, start, end, params.ldm);
@@ -2389,8 +2389,8 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     // lockstep with the sequences actually emitted.
     //
     // They must not be the same variable. `push_new` downgrades a match to a rep token
-    // when the distance happens to already be in a repeat slot — a real saving, because
-    // the decoder resolves it identically — but that decision is only sound if the slots
+    // when the distance happens to already be in a repeat slot â€” a real saving, because
+    // the decoder resolves it identically â€” but that decision is only sound if the slots
     // it consults are the ones the decoder holds. Reusing the DP's state for it emits
     // `rep0` for a distance the decoder has never heard of, and the decoder faithfully
     // reproduces one byte instead of 272. On a periodic corpus the DP's committed
@@ -2507,7 +2507,7 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
 
             // The best step into position i+1 is final, so its repeat-offset effect can be
             // committed before pricing position i+1. Carrying a single rep state is a
-            // deliberate approximation — the true state is path dependent — which is why
+            // deliberate approximation â€” the true state is path dependent â€” which is why
             // this is `dp_reps` and not the state the replay uses.
             if let Some(step) = back[i + 1] {
                 match step {
@@ -2702,8 +2702,8 @@ impl Probe {
 /// Prefix length for provisional price models (1.5-pass greedy path).
 ///
 /// The single full parse needs *some* prices for the short-match gate (idea 33);
-/// a 64 KiB prefix estimate builds them in ~1 ms. The gate is the only consumer —
-/// longest-wins, lazy and rep resolution are priceless — so prefix skew can only
+/// a 64 KiB prefix estimate builds them in ~1 ms. The gate is the only consumer â€”
+/// longest-wins, lazy and rep resolution are priceless â€” so prefix skew can only
 /// misfire the gate, never the parse structure. The encode models stay exact
 /// (built from the full parse's own histogram).
 const PROVISIONAL_PREFIX: usize = 64 << 10;
@@ -2712,7 +2712,7 @@ const PROVISIONAL_PREFIX: usize = 64 << 10;
 /// parse costs more wall-clock than the ratio it recovers, so small chunks skip it.
 const Q3_MIN_BYTES: usize = 256 << 10;
 
-/// Q3 refit iterations at ordinary levels — one refit, i.e. two parses total. This is
+/// Q3 refit iterations at ordinary levels â€” one refit, i.e. two parses total. This is
 /// the default so Neutron's wall-clock stays bounded for equal-time tables.
 const Q3_DEFAULT_ITERS: usize = 1;
 
@@ -2734,9 +2734,9 @@ const Q3_MIN_GAIN: f64 = 0.003;
 
 /// Consecutive sub-threshold iterations required before the adaptive Q3 loop stops. One is
 /// not enough: an iteration can dip below the bar by noise while the following ones still
-/// pay — linux at L9 gains only +0.126 % on iteration 4 but +0.996/+0.805/+0.341 on 5-7,
-/// so stopping on the first dip costs 2.1 % (155294 → 151992). Measured at L9 with
-/// patience 2: linux −2.13 %, ghcn −0.03 %, energy −0.02 %, notepad −0.01 %, hdfs and
+/// pay â€” linux at L9 gains only +0.126 % on iteration 4 but +0.996/+0.805/+0.341 on 5-7,
+/// so stopping on the first dip costs 2.1 % (155294 â†’ 151992). Measured at L9 with
+/// patience 2: linux â’2.13 %, ghcn â’0.03 %, energy â’0.02 %, notepad â’0.01 %, hdfs and
 /// apache exactly 0, for +20-80 % wall-clock. Output can never grow (min-of-candidates).
 const Q3_PATIENCE: usize = 2;
 
@@ -2756,7 +2756,7 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
 /// `models` is `None` exactly when the caller runs single-pass without a prefix
 /// estimate (fast mode: the idea-33 gate is off, so nothing consumes prices).
 /// Greedy arms tolerate `None` (the gate simply stays off); optimal-DP arms
-/// require exact tables and `expect` on it — both call sites pass `Some` there.
+/// require exact tables and `expect` on it â€” both call sites pass `Some` there.
 fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Option<&Models>) -> Vec<Seq> {
     match mode {
         // Fast mode is single pass, so the estimator is a *sample*: the parse itself
@@ -2790,16 +2790,16 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
 /// `prev_off`, `prev_was_lit`) only have meaning going forwards. So:
 ///
 /// * **pass 1** walks `seqs` forwards, keeps the contexts, and *records* what each stream
-///   would have received — never touching a coder;
+///   would have received â€” never touching a coder;
 /// * **pass 2** hands each recorded stream to its coder in one `put_run`, which reverses it.
 ///
 /// The recording buffers are the cheapest possible representation of each stream, chosen
 /// so pass 2 never has to consult the context tables again:
 /// * flags are a single small alphabet, stored as `u8`;
 /// * literals pack `(ctx, byte)` into one `u16`, which is exactly what pass 2 needs to
-///   index `models.lit` — one memory read per symbol, no second array;
+///   index `models.lit` â€” one memory read per symbol, no second array;
 /// * lengths are one small alphabet, stored as `u8` (there are only [`LEN_ALPHABET`] of
-///   them, not 256 — the original `u16` was pure waste);
+///   them, not 256 â€” the original `u16` was pure waste);
 /// * offsets pack `(ctx, code)` into one `u16`; the code fits in a byte because
 ///   [`OFF_ALPHABET`] is 224.
 ///
@@ -2831,7 +2831,7 @@ struct EncodedStreams {
 ///
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
-/// will see them — see [`lit_ctx`].
+/// will see them â€” see [`lit_ctx`].
 fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats, mode: Mode) -> Result<EncodedStreams> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
@@ -2845,7 +2845,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // Order-2 context for the 3-model adaptive mixer: (b1, top nibble of b2).
     let mut lit_c3: Vec<u16> = Vec::with_capacity(seqs.len());
     // Lengths split by kind (idea E8): explicit-distance matches here, repeat
-    // lengths in `rep_lens` (second adaptive table, own stream — see below).
+    // lengths in `rep_lens` (second adaptive table, own stream â€” see below).
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
@@ -2913,7 +2913,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             Seq::Rep(k, len) => {
                 // `k` is 1..=3 here: slot 0 goes through `Rep0`/`Rep0Short`. The flag index
                 // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
-                // reachable — the two must not overlap.
+                // reachable â€” the two must not overlap.
                 flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 // No distance, so `prev_off` is deliberately *not* advanced: the order-1
@@ -2957,7 +2957,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut flag_models: Vec<u8> = Vec::new();
 
     // Trial timers (diagnostic only, IMPLODE_PROFILE): one now() pair per trial block,
-    // i.e. ~11 syscalls per chunk — no inflation issue unlike the per-iteration parse
+    // i.e. ~11 syscalls per chunk â€” no inflation issue unlike the per-iteration parse
     // timers. Slots: 0 flag0, 1 flag1, 2 lit_rans, 3 lit_huff, 4 lit_class, 5 lit_mix,
     // 6 lit_mix3, 7 len_rans, 8 len_adapt, 9 off_rans, 10 off_adapt. Gated trials read
     // 0.0 without extra branches in hot code (the env check runs once per chunk).
@@ -3030,7 +3030,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     if !lits.is_empty() {
         // `lits` holds `(ctx, byte)` pairs; the symbol is the low byte and the model comes
         // from the context. Both come from the *same* index, so the selector takes the
-        // index rather than the symbol — see `RansEncoder::put_run`.
+        // index rather than the symbol â€” see `RansEncoder::put_run`.
         // Cost gate (pairs with the adaptive `rich_lits` gate below): on dense streams the
         // adaptive coder wins all four text modes in every measured corpus, while rANS +
         // Huffman trials cost two full encodes (Huffman also builds per-context trees).
@@ -3077,7 +3077,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         });
 
         // Alternative: adaptive binary range coder (chunk v10, LZMA-style). No tables are
-        // transmitted — the model is rebuilt identically by the decoder — so it competes
+        // transmitted â€” the model is rebuilt identically by the decoder â€” so it competes
         // on the stream bytes alone.
         // Cost gate: richer adaptive models (exact-512, mixed, mix3) only pay on dense
         // literal streams; on sparse chunks the class model wins while each richer trial
@@ -3139,10 +3139,10 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // Dense streams: fast/balanced run the mix3 champion only; neutron runs all
         // three full trials. Rationale (measured, IMPLODE_PRED_PROBE): strided-sample
         // margins are razor-thin (0.6-2.8%) while full-run gaps are sub-1%, so no
-        // threshold separates reliably — but it doesn't need to. On every dense stream
+        // threshold separates reliably â€” but it doesn't need to. On every dense stream
         // measured (text, sourcetree.tar, 6 MB concatenated Rust, incompressible),
         // mix3 is the true best under fast/balanced (loss +0B), while under neutron
-        // mixed loses +170 to +2180B vs mix3 — the parse differs, the winner varies,
+        // mixed loses +170 to +2180B vs mix3 â€” the parse differs, the winner varies,
         // so neutron keeps full trials. Sparse chunks run class only (unchanged).
         // Encoder-only: the wire sees the same trial winners. (v13 exact-single
         // remains decodable; never newly written.)
@@ -3480,8 +3480,553 @@ fn assemble(
 // decoding
 // =======================================================================================
 
+// =======================================================================================
+// sequence metadata: the half of the expand loop that never reads the output
+// =======================================================================================
+
+/// One decoded sequence, minus its literals.
+///
+/// Flags, lengths and offsets come from their own entropy streams plus the repeat-offset
+/// state those streams build up, and from nothing else: no step in that chain reads the
+/// output buffer. Only literals do (context bytes, and the matched-literal byte). That
+/// independence is what lets a producer decode all of this ahead of the consumer that
+/// does literals and copies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SeqMeta {
+    flag: u8,
+    /// Match length; 0 for a literal.
+    len: u32,
+    /// Match distance, already resolved out of the repeat cache; 0 for a literal.
+    off: u32,
+}
+
+/// Metadata-only decoder state: the streams, models and repeat state that the
+/// literal/copy half never touches.
+///
+/// Owning it in one place is what makes "decode the metadata, then decode the literals"
+/// expressible without writing either half twice.
+struct MetaState<'a> {
+    is_v2: bool,
+    is_v3: bool,
+    is_v7: bool,
+    len_adapt: bool,
+    off_adapt: bool,
+    len_new_model: Model,
+    len_rep_model: Model,
+    off_models: Vec<Model>,
+    len_dec: Option<RansDecoder<'a>>,
+    off_dec: Option<RansDecoder<'a>>,
+    rep_dec: Option<RansDecoder<'a>>,
+    bit: BitReader<'a>,
+    len_am: Option<crate::entropy::rc::BitTreeModel>,
+    len_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
+    rep_am: Option<crate::entropy::rc::BitTreeModel>,
+    rep_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
+    off_am: Option<crate::entropy::rc::BitTreeModel>,
+    off_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
+    reps: Reps,
+    /// Order-1 offset context: advanced only by distances coded in the offset stream.
+    prev_off: u32,
+    /// Stream positions decoded so far, checked against pass 1's tally at the end.
+    seen_len: usize,
+    seen_off: usize,
+    seen_rep: usize,
+}
+
+impl<'a> MetaState<'a> {
+    /// Build the metadata decoders over the chunk's streams.
+    ///
+    /// `n_len`/`n_off`/`n_rep` are pass 1's tally of what the flag stream promises; they
+    /// decide whether an empty stream payload is expected or a contradiction.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        is_v2: bool,
+        is_v3: bool,
+        is_v7: bool,
+        len_adapt: bool,
+        off_adapt: bool,
+        n_len: usize,
+        n_off: usize,
+        n_rep: usize,
+        len_new_model: Model,
+        len_rep_model: Model,
+        off_models: Vec<Model>,
+        len_bytes: &'a [u8],
+        off_bytes: &'a [u8],
+        rep_bytes: &'a [u8],
+        bit_bytes: &'a [u8],
+    ) -> Result<Self> {
+        // The encoder drops empty streams (a rANS payload needs its 4-byte state word, so
+        // "no symbols" has no encoding); a non-empty payload here means the container
+        // disagrees with its own flag stream.
+        let len_dec = if !len_adapt && n_len > 0 {
+            Some(RansDecoder::new(len_bytes)?)
+        } else {
+            if !len_adapt && !len_bytes.is_empty() {
+                return Err(Error::CorruptStream("unexpected length stream bytes".into()));
+            }
+            None
+        };
+        let off_dec = if !off_adapt && n_off > 0 {
+            Some(RansDecoder::new(off_bytes)?)
+        } else {
+            if !off_adapt && !off_bytes.is_empty() {
+                return Err(Error::CorruptStream("unexpected offset stream bytes".into()));
+            }
+            None
+        };
+        let rep_dec = if !len_adapt && n_rep > 0 {
+            Some(RansDecoder::new(rep_bytes)?)
+        } else {
+            if !len_adapt && !rep_bytes.is_empty() {
+                return Err(Error::CorruptStream("unexpected repeat-length stream bytes".into()));
+            }
+            None
+        };
+        Ok(MetaState {
+            is_v2,
+            is_v3,
+            is_v7,
+            len_adapt,
+            off_adapt,
+            len_new_model,
+            len_rep_model,
+            off_models,
+            len_dec,
+            off_dec,
+            rep_dec,
+            bit: BitReader::new(bit_bytes),
+            // v12: adaptive length/offset decoders (models rebuilt from scratch).
+            len_am: if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None },
+            len_rc: if len_adapt {
+                Some(crate::entropy::rc::RangeDecoder::new(len_bytes))
+            } else {
+                None
+            },
+            rep_am: if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None },
+            rep_rc: if len_adapt {
+                Some(crate::entropy::rc::RangeDecoder::new(rep_bytes))
+            } else {
+                None
+            },
+            off_am: if off_adapt {
+                Some(crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8))
+            } else {
+                None
+            },
+            off_rc: if off_adapt {
+                Some(crate::entropy::rc::RangeDecoder::new(off_bytes))
+            } else {
+                None
+            },
+            reps: Reps::new(),
+            prev_off: 1,
+            seen_len: 0,
+            seen_off: 0,
+            seen_rep: 0,
+        })
+    }
+
+    /// Decode one sequence's metadata. `f` is the flag pass 1 already decoded; a literal
+    /// is a no-op here, because literals are the consumer's work.
+    fn next(&mut self, f: u8) -> Result<SeqMeta> {
+        match f {
+            flags::LIT => Ok(SeqMeta { flag: f, len: 0, off: 0 }),
+            flags::MATCH_NEW | flags::MATCH_LDM => {
+                let len = get_len(
+                    self.len_adapt,
+                    &mut self.len_am,
+                    &mut self.len_rc,
+                    &mut self.len_dec,
+                    &mut self.bit,
+                    &self.len_new_model,
+                    self.is_v3,
+                    self.is_v7,
+                )?;
+                let ocode = get_off_code(
+                    self.off_adapt,
+                    &mut self.off_am,
+                    &mut self.off_rc,
+                    &mut self.off_dec,
+                    &self.off_models,
+                    off_ctx(self.prev_off),
+                )?;
+                let low = self.bit.get(OFF_LOW_BITS)?;
+                let eb = off_extra_bits(ocode);
+                let extra = if eb > 0 { self.bit.get(eb)? } else { 0 };
+                let off = off_decode(ocode, low, extra)?;
+                self.prev_off = off;
+                if f == flags::MATCH_NEW {
+                    // An LDM match does not touch the repeat offsets: its distance is fully
+                    // described by the offset stream, so there is nothing to move.
+                    self.reps.update(off);
+                }
+                self.seen_len += 1;
+                self.seen_off += 1;
+                Ok(SeqMeta { flag: f, len, off })
+            }
+            flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
+                // v2 codes repeat lengths in their own stream (second adaptive table);
+                // v1 funnels everything through the merged length stream.
+                let len = if self.is_v2 {
+                    self.seen_rep += 1;
+                    get_len(
+                        self.len_adapt,
+                        &mut self.rep_am,
+                        &mut self.rep_rc,
+                        &mut self.rep_dec,
+                        &mut self.bit,
+                        &self.len_rep_model,
+                        self.is_v3,
+                        self.is_v7,
+                    )?
+                } else {
+                    self.seen_len += 1;
+                    get_len(
+                        self.len_adapt,
+                        &mut self.len_am,
+                        &mut self.len_rc,
+                        &mut self.len_dec,
+                        &mut self.bit,
+                        &self.len_new_model,
+                        self.is_v3,
+                        self.is_v7,
+                    )?
+                };
+                Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
+            }
+            flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
+                let k = (f - flags::MATCH_REP1 + 1) as usize;
+                debug_assert!((1..REP_COUNT).contains(&k));
+                let len = if self.is_v2 {
+                    self.seen_rep += 1;
+                    get_len(
+                        self.len_adapt,
+                        &mut self.rep_am,
+                        &mut self.rep_rc,
+                        &mut self.rep_dec,
+                        &mut self.bit,
+                        &self.len_rep_model,
+                        self.is_v3,
+                        self.is_v7,
+                    )?
+                } else {
+                    self.seen_len += 1;
+                    get_len(
+                        self.len_adapt,
+                        &mut self.len_am,
+                        &mut self.len_rc,
+                        &mut self.len_dec,
+                        &mut self.bit,
+                        &self.len_new_model,
+                        self.is_v3,
+                        self.is_v7,
+                    )?
+                };
+                self.reps.move_to_front(k);
+                Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
+            }
+            _ => Err(Error::CorruptStream("unknown sequence flag in stream".into())),
+        }
+    }
+
+    /// Every metadata stream must be fully consumed by the sequences we decoded.
+    fn expect_end(&self) -> Result<()> {
+        if let Some(d) = self.len_dec.as_ref() {
+            d.expect_end()?;
+        }
+        if let Some(d) = self.off_dec.as_ref() {
+            d.expect_end()?;
+        }
+        if let Some(d) = self.rep_dec.as_ref() {
+            d.expect_end()?;
+        }
+        Ok(())
+    }
+
+    /// End-of-chunk metadata checks: every metadata stream fully consumed, and every stream
+    /// position exactly where pass 1's flag tally said it would be. The tallies are debug
+    /// assertions (they cost a branch per sequence), the stream consumption is not.
+    fn finish(&self, n_len: usize, n_rep: usize, n_off: usize) -> Result<()> {
+        self.expect_end()?;
+        debug_assert_eq!(self.seen_len, n_len);
+        debug_assert_eq!(self.seen_rep, n_rep);
+        debug_assert_eq!(self.seen_off, n_off);
+        Ok(())
+    }
+}
+
+/// How many sequences one metadata batch holds. Big enough that the per-batch channel
+/// hand-off is noise next to decoding it (32k sequences is ~0.7 ms of producer work), small
+/// enough that a queue of a few batches stays in cache.
+const META_BATCH: usize = 32768;
+
+/// Fill `batch` with the next `META_BATCH` sequences' metadata. `Ok(false)` means the flag
+/// stream is exhausted (with whatever partial batch was produced left in `batch`).
+fn fill_meta(
+    ms: &mut MetaState<'_>,
+    flags: &mut std::vec::IntoIter<u8>,
+    batch: &mut Vec<SeqMeta>,
+) -> Result<bool> {
+    batch.clear();
+    for f in flags.by_ref() {
+        batch.push(ms.next(f)?);
+        if batch.len() == META_BATCH {
+            return Ok(true);
+        }
+    }
+    Ok(!batch.is_empty())
+}
+
+/// How many metadata batches a producer may run ahead of the consumer. Bounded on purpose:
+/// this is the memory cost of the split, and it does not grow with the chunk.
+const META_QUEUE: usize = 4;
+
+/// The literal/copy half of the expand loop.
+///
+/// It owns the output buffer and the literal decoders, and nothing it touches is read by
+/// [`MetaState`]: the two halves are disjoint, which is what makes them splittable across
+/// threads (or merely a queue) at all.
+struct Consumer<'a> {
+    out: Vec<u8>,
+    /// Where the chunk's own output starts inside `out` (the dictionary prefix is before it).
+    floor: usize,
+    version: u8,
+    bits: u32,
+    /// Upper bound on `out.len() - floor`, derived from `orig_len` and the filter.
+    max_out: usize,
+    lit_matched_ok: bool,
+    lit_actx_exact: bool,
+    lit_mix: bool,
+    lit_mix3: bool,
+    lit_huffman: bool,
+    lit_adaptive: bool,
+    lit_dec: Option<RansDecoder<'a>>,
+    lit_bits: Option<HuffmanBitReader<'a>>,
+    lit_adapt_model: Option<crate::entropy::rc::LitModel>,
+    lit_mix_model: Option<crate::entropy::rc::MixedLitModel>,
+    lit_mix3_model: Option<crate::entropy::rc::MixedLitModel3>,
+    lit_adapt_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
+    lit_models: Vec<Model>,
+    lit_codecs: Vec<HuffmanCodec>,
+    /// Literal context state: was the previous sequence a literal, and where did the last
+    /// match point (the matched-literal context reads `out[len - last_match_off]`).
+    prev_was_lit: bool,
+    last_match_off: u32,
+    has_match: bool,
+    lit_i: usize,
+    stats: Stats,
+}
+
+impl Consumer<'_> {
+    /// Emit one sequence: a literal byte, or a match copy.
+    ///
+    /// Takes the three fields as scalars rather than a `SeqMeta` so the inline call chain
+    /// (`MetaState::next` then this) keeps them in registers; passing the struct by value
+    /// costs a memory round-trip per sequence.
+    fn step(&mut self, flag: u8, len: u32, off: u32) -> Result<()> {
+        match flag {
+            flags::LIT => {
+                // Context bytes come from the output itself (dict prefix included), exactly
+                // as the encoder read them from its buffer. The partition is version-gated
+                // (idea 81): v4+ class-based, older byte-top-bit.
+                let b1 = self.out.last().copied().unwrap_or(0);
+                let b2 = if self.out.len() >= 2 { self.out[self.out.len() - 2] } else { 0 };
+                let ctx = if self.version >= 4 {
+                    lit_ctx(self.bits, self.prev_was_lit, b1, b2)
+                } else {
+                    lit_ctx_legacy(self.bits, self.prev_was_lit, b1, b2)
+                };
+                let b = if self.lit_mix3 {
+                    let matched = self.matched_literal();
+                    let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
+                    let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
+                    self.lit_mix3_model
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(
+                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
+                                Error::CorruptStream("literal stream exhausted".into())
+                            })?,
+                            ctx,
+                            ctx2,
+                            ctx3,
+                            matched,
+                        )
+                } else if self.lit_mix {
+                    let matched = self.matched_literal();
+                    let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
+                    self.lit_mix_model
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(
+                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
+                                Error::CorruptStream("literal stream exhausted".into())
+                            })?,
+                            ctx,
+                            ctx2,
+                            matched,
+                        )
+                } else if self.lit_adaptive {
+                    let matched = self.matched_literal();
+                    let actx = if self.lit_actx_exact {
+                        ((b1 as usize) << 1) | (self.prev_was_lit as usize)
+                    } else {
+                        ctx
+                    };
+                    self.lit_adapt_model
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(
+                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
+                                Error::CorruptStream("literal stream exhausted".into())
+                            })?,
+                            actx,
+                            matched,
+                        )
+                } else if self.lit_huffman {
+                    let r = self
+                        .lit_bits
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?;
+                    self.lit_codecs[ctx].decode_one(r)?
+                } else {
+                    self.lit_dec
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(&self.lit_models[ctx])?
+                };
+                self.out.push(b);
+                self.prev_was_lit = true;
+                self.has_match = false;
+                self.lit_i += 1;
+                self.stats.literals += 1;
+                self.stats.literal_bytes += 1;
+            }
+            flags::MATCH_NEW | flags::MATCH_LDM => {
+                self.copy_match_checked(off, len)?;
+                self.stats.matches += 1;
+                self.stats.match_len_sum += len as u64;
+                self.stats.match_len_over64 += (len > 64) as u64;
+                if flag == flags::MATCH_LDM {
+                    // An LDM match does not touch the repeat offsets: the distance is fully
+                    // described by the offset stream, so there is nothing to move.
+                    self.stats.ldm_matches += 1;
+                    self.stats.ldm_bytes += len as u64;
+                } else {
+                    self.stats.matched_bytes += len as u64;
+                }
+            }
+            _ => {
+                // The four repeat kinds; `off` is already resolved out of the repeat cache.
+                self.copy_match_checked(off, len)?;
+                self.stats.matches += 1;
+                self.stats.rep_matches += 1;
+                self.stats.matched_bytes += len as u64;
+                self.stats.match_len_sum += len as u64;
+                self.stats.match_len_over64 += (len > 64) as u64;
+            }
+        }
+        if self.out.len() - self.floor > self.max_out {
+            return Err(Error::CorruptStream("chunk expanded past its declared length".into()));
+        }
+        Ok(())
+    }
+
+    /// The matched-literal context: the byte `last_match_off` back, when there is one.
+    fn matched_literal(&self) -> Option<u8> {
+        if self.lit_matched_ok && self.has_match && (self.last_match_off as usize) <= self.out.len()
+        {
+            Some(self.out[self.out.len() - self.last_match_off as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Copy a match after checking its source exists.
+    ///
+    /// The copy source `[out.len() - off, ...)` must already exist, and that includes the
+    /// dictionary prefix: `floor` is where the *output* starts, not where history starts.
+    /// (An earlier version compared against `out.len() - floor`, which forbade every
+    /// dictionary match. It went unnoticed because the encoder never primed its tables, so
+    /// no match ever reached into the dictionary.)
+    fn copy_match_checked(&mut self, off: u32, len: u32) -> Result<()> {
+        if off as usize > self.out.len() {
+            return Err(Error::CorruptStream(
+                "match distance points before the start of the available history".into(),
+            ));
+        }
+        self.prev_was_lit = false;
+        self.last_match_off = off;
+        self.has_match = true;
+        copy_match(&mut self.out, off as usize, len);
+        Ok(())
+    }
+}
+
+/// Producer half of `IMPLODE_DEC_PIPE=2`: decode metadata into batches and hand them over.
+///
+/// Errors are sent, never panicked: a corrupt stream has to come back as an `Err` on the
+/// consumer's thread, exactly as it would inline. A failed send means the consumer stopped
+/// (it errored, or the scope is unwinding), which ends this thread.
+fn produce_meta(
+    mut ms: MetaState<'_>,
+    flags: Vec<u8>,
+    n_len: usize,
+    n_rep: usize,
+    n_off: usize,
+    tx: std::sync::mpsc::SyncSender<Result<Vec<SeqMeta>>>,
+    send_ns: &std::sync::atomic::AtomicU64,
+) {
+    let mut it = flags.into_iter();
+    let mut batch: Vec<SeqMeta> = Vec::with_capacity(META_BATCH);
+    loop {
+        match fill_meta(&mut ms, &mut it, &mut batch) {
+            Ok(true) => {
+                let full = std::mem::replace(&mut batch, Vec::with_capacity(META_BATCH));
+                let t = std::time::Instant::now();
+                let sent = tx.send(Ok(full));
+                send_ns.fetch_add(
+                    t.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if sent.is_err() {
+                    return;
+                }
+            }
+            Ok(false) => {
+                if !batch.is_empty() && tx.send(Ok(batch)).is_err() {
+                    return;
+                }
+                if let Err(e) = ms.finish(n_len, n_rep, n_off) {
+                    let _ = tx.send(Err(e));
+                }
+                return;
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        }
+    }
+}
+
 /// Decompress a chunk payload.
-pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats)> {
+///
+/// This is the form the container path uses: `pipe_meta` chooses whether the sequence
+/// metadata is decoded on a producer thread running ahead of the literals and copies
+/// (see [`SeqMeta`]), which pays only when the decoder is not already using the machine's
+/// cores for something else. [`decode_chunk`] is the same thing with the split off.
+pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> Result<(Vec<u8>, Stats)> {
+    // `IMPLODE_DEC_PIPE` overrides the caller, for measurement: 0 forces inline, 1 puts the
+    // metadata in batches on this thread (which is how the split is measured), 2 forces the
+    // producer thread. Unset means "do what the caller asked for".
+    let pipe = match std::env::var("IMPLODE_DEC_PIPE").ok().as_deref() {
+        Some("0") => 0u8,
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => u8::from(pipe_meta) * 2,
+    };
     if payload.len() < 2 {
         return Err(Error::CorruptStream("chunk payload too short".into()));
     }
@@ -3659,7 +4204,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let off_bytes = take_stream(&mut p)?;
     // `take_stream` borrows from `p`; both arms must yield slices of the same
     // lifetime. The v1 arm takes from an empty literal (no bytes consumed) and
-    // then reads the bit stream from `p` — same shape as the v2 arm.
+    // then reads the bit stream from `p` â€” same shape as the v2 arm.
     let empty: &[u8] = &[];
     let (rep_bytes, bit_bytes): (&[u8], &[u8]) = if is_v2 {
         let r = take_stream(&mut p)?;
@@ -3718,7 +4263,7 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
-    let mut lit_dec = if !lit_huffman && !lit_adaptive && n_lit > 0 {
+    let lit_dec = if !lit_huffman && !lit_adaptive && n_lit > 0 {
         Some(RansDecoder::new(lit_bytes)?)
     } else {
         // The encoder drops empty streams (a rANS payload needs its 4-byte state
@@ -3731,9 +4276,9 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     };
     // v8 literal stream: a Huffman bit stream decoded one symbol at a time, with the
     // codec chosen by the same `lit_ctx` the encoder used.
-    let mut lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
+    let lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
     // v10 literal stream: adaptive binary range coder, model rebuilt from scratch.
-    let mut lit_adapt_model = if lit_adaptive && !lit_mix {
+    let lit_adapt_model = if lit_adaptive && !lit_mix {
         Some(crate::entropy::rc::LitModel::new(if lit_actx_exact {
             512
         } else {
@@ -3742,347 +4287,172 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     } else {
         None
     };
-    let mut lit_mix_model = if lit_adaptive && lit_mix {
+    let lit_mix_model = if lit_adaptive && lit_mix {
         Some(crate::entropy::rc::MixedLitModel::new(n_ctx, 512))
     } else {
         None
     };
-    let mut lit_mix3_model = if lit_adaptive && lit_mix3 {
+    let lit_mix3_model = if lit_adaptive && lit_mix3 {
         Some(crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096))
     } else {
         None
     };
-    let mut lit_adapt_rc =
+    let lit_adapt_rc =
         if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
-    let mut len_dec = if !len_adapt && n_len > 0 {
-        Some(RansDecoder::new(len_bytes)?)
-    } else {
-        if !len_adapt && !len_bytes.is_empty() {
-            return Err(Error::CorruptStream("unexpected length stream bytes".into()));
+    // Every metadata decoder (lengths, offsets, repeats, extra bits) lives in one place:
+    // nothing downstream of them reads the output, so they are the half that a producer can
+    // run ahead of the literal/copy half. See `MetaState`.
+    let mut meta = MetaState::new(
+        is_v2,
+        is_v3,
+        is_v7,
+        len_adapt,
+        off_adapt,
+        n_len,
+        n_off,
+        n_rep_stream,
+        len_new_model,
+        len_rep_model,
+        off_models,
+        len_bytes,
+        off_bytes,
+        rep_bytes,
+        bit_bytes,
+    )?;
+    // Pass 2: literals and copies.
+    //
+    // The sequence metadata (flags, lengths, offsets) is decoded by `MetaState` and this half
+    // only consumes it. With IMPLODE_DEC_PIPE unset the metadata is decoded inline, in flag
+    // order, exactly as it always was; with it set the metadata comes from a producer thread
+    // running ahead of the work here (see BENCHMARKS.md 2026-10-18 (2)).
+    //
+    // Expansion guard: decoded bytes must stay within what the filter could legitimately
+    // produce from orig_len input bytes. Length-preserving filters (none, delta) keep the
+    // exact bound; the numbers filter adds at most W+1 output bytes per input byte (marker +
+    // full pad). Transpose permutes the padded stream, so the same W+1 bound covers it
+    // exactly. (Saturating: a corrupt orig_len must error here, never wrap.)
+    let max_out = match filter {
+        Filter::None | Filter::Delta(_) => orig_len,
+        Filter::Numbers(w) => orig_len.saturating_mul(w as usize + 1).saturating_add(64),
+        Filter::Transpose { width, .. } => {
+            orig_len.saturating_mul(width as usize + 1).saturating_add(64)
         }
-        None
     };
-    let mut off_dec = if !off_adapt && n_off > 0 {
-        Some(RansDecoder::new(off_bytes)?)
-    } else {
-        if !off_adapt && !off_bytes.is_empty() {
-            return Err(Error::CorruptStream("unexpected offset stream bytes".into()));
-        }
-        None
-    };
-    let mut rep_dec = if !len_adapt && n_rep_stream > 0 {
-        Some(RansDecoder::new(rep_bytes)?)
-    } else {
-        if !len_adapt && !rep_bytes.is_empty() {
-            return Err(Error::CorruptStream("unexpected repeat-length stream bytes".into()));
-        }
-        None
-    };
-    // v12: adaptive length/offset decoders (models rebuilt from scratch).
-    let mut len_adapt_model =
-        if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None };
-    let mut len_adapt_rc =
-        if len_adapt { Some(crate::entropy::rc::RangeDecoder::new(len_bytes)) } else { None };
-    let mut rep_adapt_model =
-        if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None };
-    let mut rep_adapt_rc =
-        if len_adapt { Some(crate::entropy::rc::RangeDecoder::new(rep_bytes)) } else { None };
-    let mut off_adapt_model = if off_adapt {
-        Some(crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8))
-    } else {
-        None
-    };
-    let mut off_adapt_rc =
-        if off_adapt { Some(crate::entropy::rc::RangeDecoder::new(off_bytes)) } else { None };
-    let mut bit_dec = BitReader::new(bit_bytes);
-
-    // Pass 2: expand.
-    let mut out: Vec<u8> = Vec::with_capacity(orig_len);
-    out.extend_from_slice(&dict.payload);
-    let mut reps = Reps::new();
-    let mut prev_was_lit = false;
-    let mut last_match_off = 0u32;
-    let mut has_match = false;
-    let mut prev_off = 1u32;
-    let mut stats = Stats::default();
-    let mut lit_i = 0usize;
-    let mut len_i = 0usize;
-    let mut rep_i = 0usize;
-    let mut off_i = 0usize;
-
-    // The output cursor, and the offset floor (matches may not point before the chunk's
-    // own start, but may point into the dictionary).
     let floor = dict.payload.len();
+    let mut cons = Consumer {
+        out: Vec::with_capacity(orig_len),
+        floor,
+        version,
+        bits,
+        max_out,
+        lit_matched_ok,
+        lit_actx_exact,
+        lit_mix,
+        lit_mix3,
+        lit_huffman,
+        lit_adaptive,
+        lit_dec,
+        lit_bits,
+        lit_adapt_model,
+        lit_mix_model,
+        lit_mix3_model,
+        lit_adapt_rc,
+        lit_models,
+        lit_codecs,
+        prev_was_lit: false,
+        last_match_off: 0,
+        has_match: false,
+        lit_i: 0,
+        stats: Stats::default(),
+    };
+    cons.out.extend_from_slice(&dict.payload);
 
-    for f in flag_syms {
-        match f {
-            flags::LIT => {
-                // Context bytes come from the output itself (dict prefix included),
-                // exactly as the encoder read them from its buffer. The partition
-                // is version-gated (idea 81): v4+ class-based, older byte-top-bit.
-                let b1 = out.last().copied().unwrap_or(0);
-                let b2 = if out.len() >= 2 { out[out.len() - 2] } else { 0 };
-                let ctx = if version >= 4 {
-                    lit_ctx(bits, prev_was_lit, b1, b2)
-                } else {
-                    lit_ctx_legacy(bits, prev_was_lit, b1, b2)
-                };
-                let b = if lit_mix3 {
-                    let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
-                        Some(out[out.len() - last_match_off as usize])
-                    } else {
-                        None
-                    };
-                    let ctx2 = ((b1 as usize) << 1) | (prev_was_lit as usize);
-                    let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
-                    lit_mix3_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            lit_adapt_rc
-                                .as_mut()
-                                .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
-                            ctx,
-                            ctx2,
-                            ctx3,
-                            matched,
-                        )
-                } else if lit_mix {
-                    let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
-                        Some(out[out.len() - last_match_off as usize])
-                    } else {
-                        None
-                    };
-                    let ctx2 = ((b1 as usize) << 1) | (prev_was_lit as usize);
-                    lit_mix_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            lit_adapt_rc
-                                .as_mut()
-                                .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
-                            ctx,
-                            ctx2,
-                            matched,
-                        )
-                } else if lit_adaptive {
-                    let matched = if lit_matched_ok && has_match && (last_match_off as usize) <= out.len() {
-                        Some(out[out.len() - last_match_off as usize])
-                    } else {
-                        None
-                    };
-                    let actx = if lit_actx_exact {
-                        ((b1 as usize) << 1) | (prev_was_lit as usize)
-                    } else {
-                        ctx
-                    };
-                    lit_adapt_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            lit_adapt_rc
-                                .as_mut()
-                                .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?,
-                            actx,
-                            matched,
-                        )
-                } else if lit_huffman {
-                    let r = lit_bits
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?;
-                    lit_codecs[ctx].decode_one(r)?
-                } else {
-                    lit_dec
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(&lit_models[ctx])?
-                };
-                out.push(b);
-                prev_was_lit = true;
-                has_match = false;
-                lit_i += 1;
-                stats.literals += 1;
-                stats.literal_bytes += 1;
-            }
-            f @ (flags::MATCH_NEW | flags::MATCH_LDM) => {
-                let len = get_len(
-                    len_adapt,
-                    &mut len_adapt_model,
-                    &mut len_adapt_rc,
-                    &mut len_dec,
-                    &mut bit_dec,
-                    &len_new_model,
-                    is_v3,
-                    is_v7,
-                )?;
-                let ctx = off_ctx(prev_off);
-                let ocode = get_off_code(
-                    off_adapt,
-                    &mut off_adapt_model,
-                    &mut off_adapt_rc,
-                    &mut off_dec,
-                    &off_models,
-                    ctx,
-                )?;
-                let low = bit_dec.get(OFF_LOW_BITS)?;
-                let eb = off_extra_bits(ocode);
-                let extra = if eb > 0 { bit_dec.get(eb)? } else { 0 };
-                let off = off_decode(ocode, low, extra)?;
-                // The copy source `[out.len() - off, ...)` must already exist. That
-                // includes the dictionary prefix: `floor` is where the *output* starts,
-                // not where history starts. (An earlier version compared against
-                // `out.len() - floor`, which forbade every dictionary match. It went
-                // unnoticed because the encoder never primed its tables, so no match
-                // ever reached into the dictionary.)
-                if off as usize > out.len() {
-                    return Err(Error::CorruptStream(
-                        "match distance points before the start of the available history".into(),
-                    ));
+    let cons = match pipe {
+        2 => {
+            // Metadata on a producer thread, literals and copies here. The queue is bounded,
+            // so a chunk that decodes to megabytes does not hold megabytes of metadata: the
+            // producer blocks on a full queue instead. Both timings are diagnostics: how long
+            // the producer took in total, and how much of that it spent blocked on a full
+            // queue (which is the pipeline working as intended, not a problem).
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<SeqMeta>>>(META_QUEUE);
+            let prod_ns = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let send_ns = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let pn = std::sync::Arc::clone(&prod_ns);
+            let sn = std::sync::Arc::clone(&send_ns);
+            let cons = std::thread::scope(move |s| {
+                s.spawn(move || {
+                    let t = std::time::Instant::now();
+                    produce_meta(meta, flag_syms, n_len, n_rep_stream, n_off, tx, &sn);
+                    pn.store(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                });
+                for res in rx {
+                    let batch = res?;
+                    for m in &batch {
+                        cons.step(m.flag, m.len, m.off)?;
+                    }
                 }
-                prev_off = off;
-                prev_was_lit = false;
-                last_match_off = off;
-                has_match = true;
-                copy_match(&mut out, off as usize, len);
-                stats.matches += 1;
-                stats.match_len_sum += len as u64;
-                stats.match_len_over64 += (len > 64) as u64;
-                if f == flags::MATCH_LDM {
-                    // An LDM match does not touch the repeat offsets: the distance is
-                    // fully described by the offset stream, so there is nothing to move.
-                    stats.ldm_matches += 1;
-                    stats.ldm_bytes += len as u64;
-                } else {
-                    reps.update(off);
-                    stats.matched_bytes += len as u64;
+                Ok::<_, Error>(cons)
+            })?;
+            if std::env::var_os("IMPLODE_TRACE").is_some() {
+                let p = prod_ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+                let w = send_ns.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0;
+                eprintln!(
+                    "IMPLODE_DEC_PIPE mode=2 producer_us={p:.1} send_wait_us={w:.1} \
+                     send_wait_pct={:.1}%",
+                    100.0 * w / p.max(1.0)
+                );
+            }
+            cons
+        }
+        1 => {
+            // Same thread, batched through the same queue shape as mode 2. This is where the
+            // producer/consumer split is measured: `fill_us` is the metadata half and the
+            // remainder is literals + copies.
+            let mut it = flag_syms.into_iter();
+            let mut batch: Vec<SeqMeta> = Vec::with_capacity(META_BATCH);
+            let mut fill_ns = 0u128;
+            let mut seqs = 0usize;
+            let t0 = std::time::Instant::now();
+            loop {
+                let t = std::time::Instant::now();
+                let more = fill_meta(&mut meta, &mut it, &mut batch)?;
+                fill_ns += t.elapsed().as_nanos();
+                if !more {
+                    break;
                 }
-                len_i += 1;
-                off_i += 1;
+                seqs += batch.len();
+                for m in &batch {
+                    cons.step(m.flag, m.len, m.off)?;
+                }
             }
-            flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
-                // v2 codes repeat lengths in their own stream (second adaptive
-                // table); v1 funnels everything through the merged length stream.
-                let len = if is_v2 {
-                    rep_i += 1;
-                    get_len(
-                        len_adapt,
-                        &mut rep_adapt_model,
-                        &mut rep_adapt_rc,
-                        &mut rep_dec,
-                        &mut bit_dec,
-                        &len_rep_model,
-                        is_v3,
-                        is_v7,
-                    )?
-                } else {
-                    len_i += 1;
-                    get_len(
-                        len_adapt,
-                        &mut len_adapt_model,
-                        &mut len_adapt_rc,
-                        &mut len_dec,
-                        &mut bit_dec,
-                        &len_new_model,
-                        is_v3,
-                        is_v7,
-                    )?
-                };
-                let off = reps.v[0];
-                copy_match(&mut out, off as usize, len);
-                prev_was_lit = false;
-                last_match_off = off;
-                has_match = true;
-                stats.matches += 1;
-                stats.rep_matches += 1;
-                stats.matched_bytes += len as u64;
-                stats.match_len_sum += len as u64;
-                stats.match_len_over64 += (len > 64) as u64;
-            }
-            flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
-                let k = (f - flags::MATCH_REP1 + 1) as usize;
-                debug_assert!((1..REP_COUNT).contains(&k));
-                let len = if is_v2 {
-                    rep_i += 1;
-                    get_len(
-                        len_adapt,
-                        &mut rep_adapt_model,
-                        &mut rep_adapt_rc,
-                        &mut rep_dec,
-                        &mut bit_dec,
-                        &len_rep_model,
-                        is_v3,
-                        is_v7,
-                    )?
-                } else {
-                    len_i += 1;
-                    get_len(
-                        len_adapt,
-                        &mut len_adapt_model,
-                        &mut len_adapt_rc,
-                        &mut len_dec,
-                        &mut bit_dec,
-                        &len_new_model,
-                        is_v3,
-                        is_v7,
-                    )?
-                };
-                reps.move_to_front(k);
-                let off = reps.v[0];
-                // `prev_off` is the order-1 offset context and tracks *only* distances
-                // that were actually coded in the offset stream. A repeat match codes no
-                // distance, so advancing it here would desynchronise this decoder from
-                // the encoder and corrupt every following offset symbol.
-                prev_was_lit = false;
-                last_match_off = off;
-                has_match = true;
-                copy_match(&mut out, off as usize, len);
-                stats.matches += 1;
-                stats.rep_matches += 1;
-                stats.matched_bytes += len as u64;
-                stats.match_len_sum += len as u64;
-                stats.match_len_over64 += (len > 64) as u64;
-            }
-            _ => {
-                return Err(Error::CorruptStream("unknown sequence flag in stream".into()));
-            }
+            meta.finish(n_len, n_rep_stream, n_off)?;
+            let total_us = t0.elapsed().as_secs_f64() * 1e6;
+            let fill_us = fill_ns as f64 / 1000.0;
+            eprintln!(
+                "IMPLODE_DEC_PIPE mode=1 seqs={seqs} fill_us={fill_us:.1} \
+                 consume_us={:.1} total_us={total_us:.1} produc={:.1}%",
+                total_us - fill_us,
+                100.0 * fill_us / total_us
+            );
+            cons
         }
-        // Expansion guard: decoded bytes must stay within what the filter could
-        // legitimately produce from orig_len input bytes. Length-preserving
-        // filters (none, delta) keep the old exact bound; the numbers filter
-        // adds at most W+1 output bytes per input byte (marker + full pad).
-        // Transpose permutes the padded stream, so the same W+1 bound covers
-        // it exactly.
-        // (Saturating: a corrupt orig_len must error here, never wrap.)
-        let max_out = match filter {
-            Filter::None | Filter::Delta(_) => orig_len,
-            Filter::Numbers(w) => orig_len
-                .saturating_mul(w as usize + 1)
-                .saturating_add(64),
-            Filter::Transpose { width, .. } => orig_len
-                .saturating_mul(width as usize + 1)
-                .saturating_add(64),
-        };
-        if out.len() - floor > max_out {
-            return Err(Error::CorruptStream("chunk expanded past its declared length".into()));
+        _ => {
+            // Inline: a sequence's metadata is decoded immediately before its literals and
+            // copy, which is the shape this loop has always had.
+            for f in flag_syms {
+                let m = meta.next(f)?;
+                cons.step(m.flag, m.len, m.off)?;
+            }
+            meta.finish(n_len, n_rep_stream, n_off)?;
+            cons
         }
-    }
+    };
+    let Consumer { mut out, mut stats, lit_dec, lit_i, .. } = cons;
 
-    if let Some(d) = lit_dec {
-        d.expect_end()?;
-    }
-    if let Some(d) = len_dec {
-        d.expect_end()?;
-    }
-    if let Some(d) = off_dec {
-        d.expect_end()?;
-    }
-    if let Some(d) = rep_dec {
+    if let Some(d) = lit_dec.as_ref() {
         d.expect_end()?;
     }
     debug_assert_eq!(lit_i, n_lit);
-    debug_assert_eq!(len_i, n_len);
-    debug_assert_eq!(rep_i, n_rep_stream);
-    debug_assert_eq!(off_i, n_off);
 
     if out.len() < floor {
         return Err(Error::CorruptStream(format!(
@@ -4092,11 +4462,11 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
         )));
     }
     out.drain(..floor);
-    // Undo the chunk filter AFTER the dictionary prefix is gone (the dict is
-    // never filtered on encode) and BEFORE the length check: the header's
-    // orig_len is unfiltered bytes, while the streams decode to filtered bytes.
-    // (Previously the filter was parsed and discarded, so a filtered chunk
-    // decoded to residues. No golden file uses a filter, so nothing old changes.)
+    // Undo the chunk filter AFTER the dictionary prefix is gone (the dict is never filtered
+    // on encode) and BEFORE the length check: the header's orig_len is unfiltered bytes,
+    // while the streams decode to filtered bytes. (Previously the filter was parsed and
+    // discarded, so a filtered chunk decoded to residues. No golden file uses a filter, so
+    // nothing old changes.)
     let out = filter.undo(&out)?;
     if out.len() != orig_len {
         return Err(Error::CorruptStream(format!(
@@ -4106,6 +4476,14 @@ pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats
     }
     stats.coded_bytes = payload.len() as u64;
     Ok((out, stats))
+}
+
+/// Decompress a chunk payload with the metadata split off.
+///
+/// The library entry point, and the one the standalone decode examples use: one thread, the
+/// metadata decoded inline in flag order. See [`decode_chunk_with`] for the split.
+pub fn decode_chunk(payload: &[u8], dict: &Dictionary) -> Result<(Vec<u8>, Stats)> {
+    decode_chunk_with(payload, dict, false)
 }
 
 /// Decode one match length: the code comes from rANS or the adaptive range coder, the raw
@@ -4267,7 +4645,7 @@ mod tests {
     ///
     /// This is a stronger test than a plain round trip, and it is the one that actually
     /// localises failures. A round trip only says "somewhere, something differed"; this says
-    /// whether the parse itself emitted a sequence list that does not describe its input —
+    /// whether the parse itself emitted a sequence list that does not describe its input â€”
     /// which is a whole class of bug (repeat-offset bookkeeping drifting out of lockstep with
     /// the decoder) that an otherwise-passing entropy layer will happily encode faithfully.
     /// Without this test, a desynced rep array shows up only as a mysterious byte
@@ -4345,7 +4723,7 @@ mod tests {
         // Windowed workers parse with fresh-local rep states, but the decoder
         // holds ONE global state: the stitched sequence list must replay
         // cleanly through it. Slot 0 converges (every explicit New sets it in
-        // both), deeper slots converge once in-window New depth exceeds them —
+        // both), deeper slots converge once in-window New depth exceeds them â€”
         // this test pins the invariant on rep-heavy input where Rep1/2/3
         // tokens actually cross window boundaries.
         let mut data = Vec::new();
@@ -4391,6 +4769,40 @@ mod tests {
         let r = p.compress_chunk(data, &empty, mode, data.len()).expect("compress");
         let (back, _) = p.decompress_chunk(&r.payload, &empty).expect("decompress");
         assert_eq!(back, data, "round trip failed for mode {:?} on {} bytes", mode, data.len());
+    }
+
+    /// The metadata split (a producer thread decoding flags/lengths/offsets while the main
+    /// thread does literals and copies) must be byte-for-byte and counter-for-counter
+    /// identical to the inline loop. It decodes the same streams with the same models, so any
+    /// divergence is a bug rather than a policy - which is what makes it safe to switch on by
+    /// default for single-worker decodes.
+    #[test]
+    fn metadata_split_matches_inline_decode() {
+        let empty = Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 };
+        let mut text = sample_text();
+        text.truncate(64 * 1024);
+        let cases: Vec<Vec<u8>> = vec![
+            b"a".to_vec(),
+            vec![0u8; 1],
+            text,
+            (0..8192u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect(),
+            b"the quick brown fox ".repeat(4096),
+        ];
+        for level in [0u8, 3] {
+            let p = GenericTextBinaryPipeline::new(level);
+            for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
+                for data in &cases {
+                    let r = p.compress_chunk(data, &empty, mode, data.len()).expect("compress");
+                    let (inline, si) =
+                        decode_chunk_with(&r.payload, &empty, false).expect("inline decode");
+                    let (piped, sp) =
+                        decode_chunk_with(&r.payload, &empty, true).expect("split decode");
+                    assert_eq!(inline, *data, "inline decode wrong: level {level} {mode:?}");
+                    assert_eq!(piped, inline, "split decode differs: level {level} {mode:?}");
+                    assert_eq!(sp, si, "split decode stats differ: level {level} {mode:?}");
+                }
+            }
+        }
     }
 
     fn sample_text() -> Vec<u8> {
@@ -4467,7 +4879,7 @@ mod tests {
             assert_eq!(len_decode(c, 0).unwrap(), len);
         }
         // The v3 tail tiles 67..=273 exactly (frozen helpers: the encoder now
-        // writes v7, but ≤v6 chunks still decode through this mapping).
+        // writes v7, but â‰¤v6 chunks still decode through this mapping).
         let mut covered = 67u32;
         for c in LEN_DIRECT..LEN_ALPHABET_V3 {
             let eb = len_extra_bits_v3(c);
@@ -4481,7 +4893,7 @@ mod tests {
     #[test]
     fn v7_direct_longs_cover_the_capped_tail() {
         // The point of the v7 ladder: capped-maximum matches (227..273, the
-        // length-code-70 extras the #87 probe found at 50–99% below raw) cost
+        // length-code-70 extras the #87 probe found at 50â€“99% below raw) cost
         // zero extra bits. Codes below 70 are identical to v3.
         for len in 227..=MAX_MATCH_LEN {
             let c = len_code(len);
@@ -4497,7 +4909,7 @@ mod tests {
             assert_eq!(len_extra_bits(c), len_extra_bits_v3(c), "code {c} differs from v3");
             assert_eq!(len_base(c), len_base_v3(c), "code {c} differs from v3");
         }
-        // The old slot-70 reading still decodes under v3 (frozen for ≤v6
+        // The old slot-70 reading still decodes under v3 (frozen for â‰¤v6
         // files): code 70 + extra 5 = 232 either way at extra 0... precisely:
         // v3 reads extras, v7 directs; both agree when extra is 0.
         assert_eq!(len_decode_v(70, 0, true, false).unwrap(), 227);
@@ -4587,7 +4999,7 @@ mod tests {
 
     #[test]
     fn lit_ctx_legacy_freezes_the_byte_top_bit_mapping() {
-        // Spot-checks of the frozen ≤v3 mapping (top bits + flag). If any of
+        // Spot-checks of the frozen â‰¤v3 mapping (top bits + flag). If any of
         // these fail, the legacy path drifted and old chunks decode wrong.
         assert_eq!(lit_ctx_legacy(1, true, 0x00, 0x00), 1);
         assert_eq!(lit_ctx_legacy(3, false, 0x40, 0x00), 1); // 0x40 >> 6
@@ -4728,7 +5140,7 @@ mod tests {
         }
         // Random bytes (~4% digits, runs of ~1) and digit-sparse prose stay off.
         // (Note: sample_text() is line-numbered ["line {i}: ..."] and DOES fire
-        // the gate legitimately — it has the same structure as the repetitive
+        // the gate legitimately â€” it has the same structure as the repetitive
         // corpus. Prose here means sentences with no numbers at all.)
         let mut x: u32 = 12345;
         let random: Vec<u8> = (0..70000)
