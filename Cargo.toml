@@ -3,7 +3,7 @@ resolver = "2"
 members = ["implode-core", "implode-cli"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ repository = "https://github.com/voidex/implode-engine"
 description = "Implode Engine - a general purpose data compression library powering Voidex (.vdx)"
 
 [workspace.dependencies]
-implode-core = { path = "implode-core", version = "0.2.0" }
+implode-core = { path = "implode-core", version = "0.3.0" }
 rayon = "1.10"
 twox-hash = "1.6"
 clap = { version = "4.5", features = ["derive"] }
