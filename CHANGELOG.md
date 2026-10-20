@@ -3,6 +3,44 @@
 Notable changes, newest first. The container format is defined by
 `implode-core/src/format.rs` + `implode-core/src/pipeline/generic.rs` (chunk v1–v15).
 
+## 0.4.0
+
+### Added
+
+- **A streaming API.** `compress_stream`, `compress_stream_seek`, `compress_stream_to_vec`
+  and `decompress_stream` take a `Read` and a `Write` and keep at most `workers` chunks in
+  flight, so memory is bounded by the thread count instead of the file size:
+  **1 GB compress 1815 -> 505 MiB, 1 GB decode 1359 -> 141 MiB** peak RSS, decode flat from
+  100 MB to 1 GB. `Control` carries a progress callback, an `Arc<AtomicBool>` cancel token,
+  the thread limit, the body-buffer cap and the decode limits. Output is byte-identical to
+  the buffer API except `-j1` above the mode target (re-tiled to stay bounded; documented in
+  `docs/FORMAT.md` section 6). Cost: ~10-13 % wall time.
+- **Cancellation inside the parsers**, every 16 KiB of greedy parse and once per DP block,
+  so Max mode (up to 8 MiB per chunk at ~0.1 MB/s) stops promptly. New `Error::Cancelled`.
+- **Decode limits**: `max_expansion_ratio` (default 1 000 000x) and `max_output_bytes`
+  (default off), plus the structural `MAX_CHUNK_ORIGINAL` (64 MiB per chunk), all checked
+  before allocation.
+- **Identity-copy removal**: `Pipeline::preprocess` borrows (`Cow`) and `postprocess` takes
+  the buffer, and decode writes into one output buffer sized from the chunk table.
+
+### Changed
+
+- **Mode names for users**: Balanced (default) and **Max** (the `neutron` encoder).
+  `--mode fast` is now an alias for `balanced --level 0`; the Fast encoder is retired as an
+  encode default and remains available to `implode bench --modes fast`. No wire change; the
+  decoder still accepts every mode and version.
+- `Error` is `#[non_exhaustive]`.
+- The CLI streams both directions, writes `<out>.tmp` and renames on success, has
+  `--progress`, cancels on Ctrl+C, and rejects trailing data after the declared body. Its
+  decode path now verifies the container checksum by default.
+
+### Fixed
+
+- `Header::to_bytes` asserted the `u16` header length only in debug builds, so a release
+  build could write a header no reader can parse (inputs above ~16 GiB Balanced). It is a
+  hard `assert!` now, and `header_bytes` returns `Error::TooLarge` first.
+- The passthrough compress report claimed `verified = false` exactly when verification was
+  requested.
 ## 0.3.0
 
 ### Changed
