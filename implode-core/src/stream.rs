@@ -68,6 +68,55 @@ use crate::{Error, Mode, Result};
 /// not discover the mistake as an OOM.
 pub const DEFAULT_MAX_BUFFERED_BODY: usize = 256 << 20;
 
+/// The caller's cancel token, visible to the parse loops of the thread encoding a chunk.
+///
+/// A chunk is bounded (at most the mode's target size, 8 MiB), but Max mode parses it at
+/// ~0.1 MB/s, so waiting for the chunk to finish would make cancel feel broken. The token is
+/// installed per worker thread around a chunk encode; a parse loop that sees it set returns
+/// what it has, and the caller turns that into [`Error::Cancelled`] because the container is
+/// being discarded (the partial parse is never encoded).
+pub(crate) mod cancel {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    thread_local! {
+        static TOKEN: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    }
+
+    /// Installs `token` for the current thread until dropped.
+    pub(crate) struct Guard(Option<Arc<AtomicBool>>);
+
+    impl Guard {
+        pub(crate) fn install(token: Option<&Arc<AtomicBool>>) -> Self {
+            Guard(TOKEN.with(|c| c.replace(token.cloned())))
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            TOKEN.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+
+    /// True when the current thread's chunk encode has been cancelled.
+    pub(crate) fn requested() -> bool {
+        TOKEN.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|f| f.load(Ordering::Relaxed))
+                .unwrap_or(false)
+        })
+    }
+}
+
+/// True when the chunk currently encoding on this thread has been cancelled. Cheap enough
+/// (a thread-local lookup and a relaxed load) for the parsers to call every 16 KiB.
+pub(crate) fn cancel_requested() -> bool {
+    cancel::requested()
+}
+
 /// Progress snapshot, handed to [`Control`]'s callback after each chunk.
 ///
 /// `bytes_in`/`bytes_out` count *uncompressed input* and *compressed output* for the
@@ -607,12 +656,21 @@ fn compress_body<R: Read>(
         }
         let n_in = inputs.len();
         // --- encode in parallel ---
+        // The cancel token rides along per thread so the parse loops can stop mid-chunk;
+        // without it a Max-mode chunk (up to 8 MiB at ~0.1 MB/s) would keep a cancelled run
+        // alive for a minute. The parse returns what it has and `encode` turns that into
+        // `Error::Cancelled`.
+        let token = ctl.cancel.clone();
+        let encode_one = |b: &Vec<u8>| {
+            let _guard = cancel::Guard::install(token.as_ref());
+            enc.encode(b)
+        };
         let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && n_in > 1 {
             install_pool(nthreads);
             use rayon::prelude::*;
-            inputs.par_iter().map(|b| enc.encode(b)).collect()
+            inputs.par_iter().map(encode_one).collect()
         } else {
-            inputs.iter().map(|b| enc.encode(b)).collect()
+            inputs.iter().map(encode_one).collect()
         };
         // --- verify and write in order ---
         for (j, r) in encoded.into_iter().enumerate() {
@@ -1145,6 +1203,27 @@ mod tests {
         assert_eq!(last.chunks_done, last.chunks_total);
         assert!(last.chunks_total > 0);
         assert!(last.bytes_out as usize <= file.len());
+    }
+
+    #[test]
+    fn cancel_reaches_inside_a_single_chunk_parse() {
+        // 4 MiB is one chunk with one thread (unknown length chunks at the 4 MiB target), so
+        // there is no chunk boundary to notice the token at: the cancel has to reach the parse
+        // loop. 25 ms is a fifth of the way into a release-mode parse (and 1 % of a debug one).
+        let data = text(4 << 20);
+        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 0, threads: 1, ..Default::default() };
+        let token = Arc::new(AtomicBool::new(false));
+        let t = token.clone();
+        let waiter = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            t.store(true, Ordering::Relaxed);
+        });
+        let mut ctl = Control::new().with_threads(1).with_cancel(token);
+        let mut sink = std::io::Cursor::new(Vec::<u8>::new());
+        let err = compress_stream_seek(&data[..], &mut sink, &opts, &mut ctl).unwrap_err();
+        waiter.join().unwrap();
+        assert_eq!(err, Error::Cancelled);
+        assert!(sink.into_inner().is_empty(), "a cancelled run wrote bytes");
     }
 
     #[test]

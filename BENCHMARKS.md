@@ -95,6 +95,20 @@ smaller than `xz -9e`). `--mode fast` is now an alias for `balanced --level 0`; 
 encoder is retired as a default and stays measurable via `implode bench --modes fast`. The
 decoder accepts every mode and version, so old containers are unaffected — verified by
 decoding a Fast-mode container written by the pre-change binary.
+### (e) STEP 2 follow-up — cancellation inside the parse loops
+
+Between-chunk checks are not enough for Max: one chunk is up to 8 MiB and Max parses at
+~0.1 MB/s, so a cancel could wait a minute. The encoder now installs the caller's token in a
+thread-local around each chunk and the parsers look at it — every 16 KiB of input in the
+greedy loop, once per DP block in the optimal path — returning a short sequence list that the
+chunk encoder turns into `Error::Cancelled`. The container is discarded, so the partial parse
+is never encoded. A test cancels a single-chunk encode from another thread 25 ms in (a fifth
+of the way into a release-mode parse) and asserts `Cancelled` with nothing written.
+
+Cost check (T1, `-j1`, affinity 0x4, in-process `comp_us`, median of 3–6 runs, before =
+pre-change binary): logs L0 **+0.6 %**, enwik8 L0 **-2.6 %** (min of 6: +0.8 %), github L0
+**+0.9 %**, and the DP cells between **+0.5 %** and **+2.1 %** with one +4.4 % outlier that did
+not reproduce. Within noise, so kept.
 ## 2026-10-18 (2): decode metadata split (KEPT, `3054035`) + TRACK-2 frontier + TRACK-3 audit
 
 Tier **T1** unless stated (14 files, first 8 MiB each). `-j1` cells pinned to affinity `0x4`

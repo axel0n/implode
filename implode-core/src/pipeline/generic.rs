@@ -1103,6 +1103,11 @@ impl GenericTextBinaryPipeline {
             );
             (seqs, models, dt_hist, t_parse.elapsed())
         };
+        // A cancelled parse stops early and returns a short sequence list; the container is
+        // discarded, so the only thing to do with it is report the cancel.
+        if crate::stream::cancel_requested() {
+            return Err(crate::Error::Cancelled);
+        }
         let mut stats = Stats::default();
         collect_stats(&seqs, &mut stats);
 
@@ -1839,6 +1844,11 @@ fn parse_greedy_range(
     }
 
     while pos < end {
+        // Every 16 KiB: see `stream::cancel_requested`. Returning the sequences so far is
+        // safe because the caller (chunk encode) reports `Cancelled` and nothing is written.
+        if pos & 0x3FFF == 0 && crate::stream::cancel_requested() {
+            return Vec::new();
+        }
         if let Some(t) = t_prev {
             let n = std::time::Instant::now();
             t_total += n.duration_since(t).as_nanos() as u64;
@@ -2401,6 +2411,10 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
 
     let mut block_start = start;
     while block_start < end {
+        // The DP runs per block; between blocks is often enough (see `stream::cancel_requested`).
+        if crate::stream::cancel_requested() {
+            return Vec::new();
+        }
         let block_end = (block_start + DP_BLOCK).min(end);
         let m = block_end - block_start;
         const INF: f64 = f64::INFINITY;
