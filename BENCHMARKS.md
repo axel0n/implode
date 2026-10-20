@@ -6,6 +6,95 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-20 (1): identity copies, streaming API, decode limits, mode names (STEP 1–4)
+
+Tier **T1** (whole-file 100 MB / 1 GB probes with `scripts/probe_rss.ps1`; peak RSS is the
+process peak, `-j0` = auto = 12 logical CPUs on the Ryzen 5 3600). Times are process wall as
+the probe measures them. Baseline for STEP 1 is the pre-change `implode.exe` saved at
+`%TEMP%\implode-step1-base.exe`; STEP 2's baseline is the STEP-1 build.
+
+### (a) STEP 1 — drop the identity preprocess/postprocess copies
+
+`Pipeline::preprocess` now returns `Cow<[u8]>` (all five pipelines are identity, so every one
+borrows) and `postprocess` takes the buffer by value. Decode writes into one output buffer
+sized from the chunk table instead of building a copy per chunk. `cargo test --workspace`
+green; the wire identity was checked separately: `exe__git.elf` compressed by the old and new
+binary are the same 2 033 362 bytes, SHA-256 `B0E49934…537FB`.
+
+| input | direction | before | after | x |
+|---|---|---|---|---|
+| 100 MB | compress | 683.9 MiB | **525.7 MiB** | 6.84 → 5.26 |
+| 100 MB | decompress | 229.1 MiB | 262.6 MiB | 2.29 → 2.63 |
+| 1 GB | compress | 2785.6 MiB | **1815.1 MiB** | 2.72 → 1.77 |
+| 1 GB | decompress | 2244.7 MiB | **1359.1 MiB** | 2.19 → 1.33 |
+
+Decode at 100 MB is **6 % worse** (229.1 → 262.6 MiB): the one-buffer decode keeps a
+per-worker scratch alive longer than the old per-chunk `Vec` did. It is still under the old
+1 GB number and the 1 GB case wins 39 %, so it was kept. Time moved by ≤ 3 % in every cell
+(1 GB compress 27.1 → 26.1 s, decode 4.9 → 4.7 s).
+
+### (b) STEP 2 — streaming API, bounded memory
+
+New `compress_stream*` / `decompress_stream` (see `docs/FORMAT.md` §6). Header decision:
+known length + `Seek` writer patches a placeholder header (no body buffering, no format
+change); a non-seekable writer or an unknown length buffers the body, capped at 256 MiB
+(`DEFAULT_MAX_BUFFERED_BODY`), and returns `Error::TooLarge` past it. Inputs ≤ 10 KiB use the
+buffer path because the compact header's length depends on the data.
+
+The CLI now streams both directions (`<out>.tmp` + rename, `--progress`, Ctrl+C → cancel
+token, second Ctrl+C kills).
+
+| input | direction | buffer API peak | **stream peak** | ratio | wall |
+|---|---|---|---|---|---|
+| 100 MB | compress | 525.7 MiB | **451.6 MiB** | 4.52 | 9.7 s |
+| 100 MB | decompress | 262.6 MiB | **141.3 MiB** | 1.41 | 1.6 s |
+| 1 GB | compress | 1815.1 MiB | **504.9 MiB** | 0.49 | 85.8 s |
+| 1 GB | decompress | 1359.1 MiB | **141.4 MiB** | 0.14 | 11.6 s |
+
+Target was `workers x 50 MiB + 100 MiB` = **700 MiB**; 1 GB compress lands at 505 MiB and
+decompress at 141 MiB, and decode is *flat* from 100 MB to 1 GB (141.3 → 141.4 MiB). Memory
+no longer tracks the file size.
+
+Cost: **~10–13 % wall time** for the same bytes. A/B with `Measure-Command`, same file, same
+flags (`-m balanced -l 0 --dict none --no-verify -j0`), 2 rounds each, warm cache:
+
+| input | direction | buffer API | streaming |
+|---|---|---|---|
+| 100 MB | compress | 8.05 s | 9.11 s (+13 %) |
+| 1 GB | compress | 63.66 s | 69.16 s (+9 %) |
+| 1 GB | decompress | 11.09 s | 12.50 s (+13 %) |
+
+Rejected on the way: a `workers + 2` encode window left two of twelve workers doing a second
+chunk per window and measured ~3x slower at 1 GB; the window is now exactly `workers`, which
+is still inside the `workers + 2` in-flight bound. Rayon's split over one round is even.
+
+Streaming output is byte-identical to the buffer API for every mode/size tested (0, 1, 1000,
+10240, 10241, 1 MiB, 5 MiB; `-j4`), except `-j1` above the mode target, where the buffer API
+emits one whole-file chunk and streaming re-tiles at the mode target to stay bounded — a valid
+container with more chunks, documented in `docs/FORMAT.md` §6. The CLI at default settings
+produced the same 2 104 170-byte container as the pre-change binary (SHA-256 `BBFBFEF5…C99CF`).
+
+### (c) STEP 4 — decode limits, measured rather than guessed
+
+Two limits, both configurable: `max_expansion_ratio` (declared output / compressed body) and
+`max_output_bytes` (absolute). The first draft, 4096x, **rejected real files**: 8 MiB of zeros
+is a legitimate 254-byte `.vdx`, a **33 026x** expansion. The default is now **1 000 000x**,
+which still refuses absurd claims (a 1 TB output from a kilobyte body) and accepts every file
+this encoder produces. Still needed a hard structural bound, so a chunk entry may now declare
+at most `MAX_CHUNK_ORIGINAL` = 64 MiB (the writer emits ≤ 8 MiB, 8x headroom): that is what
+actually stops "4 GiB from a 64 KiB body", independent of the ratio. `max_output_bytes`
+defaults to 0 (off) because only the host knows its budget; the CLI exposes it as
+`--max-output` and the ratio as `--max-ratio`. `tests/security.rs` now drives the same
+hostile containers through the streaming path, including "decode an archive in memory,
+recompress it" with no temp files.
+
+### (d) STEP 3 — product mode names (no wire change)
+
+Balanced (default) and **Max** (the `neutron` encoder, renamed; documented as slow and not
+smaller than `xz -9e`). `--mode fast` is now an alias for `balanced --level 0`; the Fast
+encoder is retired as a default and stays measurable via `implode bench --modes fast`. The
+decoder accepts every mode and version, so old containers are unaffected — verified by
+decoding a Fast-mode container written by the pre-change binary.
 ## 2026-10-18 (2): decode metadata split (KEPT, `3054035`) + TRACK-2 frontier + TRACK-3 audit
 
 Tier **T1** unless stated (14 files, first 8 MiB each). `-j1` cells pinned to affinity `0x4`
