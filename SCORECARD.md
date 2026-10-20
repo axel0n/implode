@@ -3,6 +3,28 @@
 Where Implode actually stands against zstd and xz. Single thread, no dictionary, pinned
 corpus, **equal compression time**. Plain numbers, no spin.
 
+## 0. The product modes, and the honest headline
+
+Two modes ship to users:
+
+* **Balanced** (default) — the size/time point most files should use.
+* **Max** — previously called `neutron`; the same encoder, renamed. It is the optimal-DP
+  path and is *slow* (0.1–2 MB/s single-threaded). It is generally **not smaller than
+  `xz -9e`**, so it is for batch jobs where time does not matter, not a "better Balanced".
+
+`--mode fast` remains as an *alias for Balanced at level 0*: the Fast encoder is retired as
+an encode default (it lost on both size and time to Balanced in these tables) and stays
+reachable only through `implode bench --modes fast`. The decoder never cared which mode wrote
+a container, and still accepts every mode and version.
+
+**Headline, measured on the pinned corpus:** Balanced **beats zstd -6 by 4.2 %** on size at
+roughly the same encode time; it **ties zstd -9 on size** but needs **~7x its encode time**,
+and its decoder is **~2.6x slower than zstd's**. It **wins big only on periodic/repetitive
+data** (fixed-width records, sparse regions) where the long-range matcher earns its keep.
+Everything else in this document is detail behind that sentence.
+
+The tables below keep the historical `Neutron` label: it is the same encoder as `--mode max`.
+
 ## Setup
 
 - **Corpus.** `corpus-pinned/structured/MANIFEST` (19 files: logs ×8, csv ×5, json ×1,

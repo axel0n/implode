@@ -3,33 +3,46 @@
 //! Four subcommands, one flag vocabulary:
 //!
 //! ```text
-//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron] [--level N]
+//! implode compress   <in> [-o out.vdx] [--mode balanced|max] [--level N] [--progress]
 //!                    [--lossy] [--quality Q] [--dict text|prose|path.dict] [--threads N] [-v]
-//! implode decompress <in.vdx> [-o out] [--threads N] [-v]
+//! implode decompress <in.vdx> [-o out] [--threads N] [--progress] [--max-output N] [--max-ratio R] [-v]
 //! implode bench     [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
 //! implode dict-train <corpus...> -o out.dict [--size N] [--max-ngram N] [--min-docs N]
 //! ```
 //!
 //! Design notes that are not obvious from `--help`:
 //!
+//! * Two product modes: `balanced` (default) and `max` (formerly `neutron`; slow, and
+//!   generally not smaller than `xz -9e`). `--mode fast` is accepted as an alias for
+//!   `balanced --level 0`; the Fast encoder itself is retired as an encode default and is
+//!   reachable through `implode bench --modes fast` for measurement. The decoder never
+//!   cared which mode wrote a container.
 //! * `--level` (0..=9) sits *on top of* `--mode`, not instead of it. A mode is a complete
 //!   encoder configuration; the level dials effort within it. That is how `implode bench`
 //!   sweeps without needing a combinatorial mode list.
 //! * Compression **verifies by default**. The engine re-decodes what it just encoded and
 //!   compares, and refuses to write a file that does not round-trip. `--no-verify` exists
-//!   for measuring compress-only cost; see `DECISIONS.md`.
+//!   for measuring compress-only cost; see `DECISIONS.md`. In the streaming path the
+//!   comparison happens per chunk, before that chunk is written.
+//! * Files are streamed end to end: memory is bounded by the worker count, not the input
+//!   size. Output goes to `<out>.tmp` and is renamed on success, so a failed or cancelled
+//!   run never leaves a file at the output path. Ctrl+C cancels cleanly (twice kills).
 //! * `-v` always prints the routing decision *and its reason*, because "compressed
 //!   0.2%" on a JPEG needs an explanation attached to it.
 
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use implode_core::bench::{self, BenchConfig, Tools};
 use implode_core::dict::{self, Dictionary, TrainConfig, NO_DICT};
 use implode_core::format::LossyParams;
-use implode_core::parallel::{self, CompressOptions, DecompressOptions};
+use implode_core::parallel::{self, CompressOptions};
+use implode_core::stream::{Control, Progress};
 use implode_core::{ContentType, Mode};
 
 fn main() -> ExitCode {
@@ -66,7 +79,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     version,
     about = "Implode Engine: a general purpose data compressor (.vdx)",
     long_about = "Implode Engine — compress, decompress and benchmark data using the .vdx container.\n\n\
-                  Three modes: fast (speed), balanced (default) and neutron (long-range, repetitive, dict-assisted)."
+                  Two product modes: balanced (default) and max (slowest, formerly `neutron`). \
+                  `--mode fast` is an alias for balanced at level 0."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -88,9 +102,15 @@ enum Cmd {
 /// `--mode` as a flag value, spelled either way.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, ValueEnum)]
 enum ModeArg {
-    Fast,
+    /// Balanced (default): the size/time point most files should use.
     Balanced,
-    Neutron,
+    /// Max: slowest and smallest (formerly `neutron`). Not smaller than `xz -9e` on most
+    /// data — pick it only when compress time does not matter.
+    #[value(alias = "neutron")]
+    Max,
+    /// Fast: alias for `balanced` at level 0. The Fast encoder is retired as an encode
+    /// default; `implode bench --modes fast` still measures it directly.
+    Fast,
 }
 
 impl From<ModeArg> for Mode {
@@ -98,7 +118,7 @@ impl From<ModeArg> for Mode {
         match m {
             ModeArg::Fast => Mode::Fast,
             ModeArg::Balanced => Mode::Balanced,
-            ModeArg::Neutron => Mode::Neutron,
+            ModeArg::Max => Mode::Neutron,
         }
     }
 }
@@ -132,6 +152,9 @@ struct CompressArgs {
     /// Skip the round-trip verification pass.
     #[arg(long)]
     no_verify: bool,
+    /// Print progress on stderr as chunks complete.
+    #[arg(long)]
+    progress: bool,
     /// Ignore the chunk-size floor: `-jN` splits the input into at least N chunks again,
     /// whatever that costs in ratio (logs lose ~13 % at -j8). Decoding is parallel either
     /// way, so this trades size for encode time only. See `docs/BENCH.md`.
@@ -152,6 +175,17 @@ struct DecompressArgs {
     /// Worker threads. 0 (the default) means "decide for me".
     #[arg(short = 'j', long, default_value_t = 0)]
     threads: usize,
+    /// Print progress on stderr as chunks complete.
+    #[arg(long)]
+    progress: bool,
+    /// Refuse to write more than this many bytes. 0 (the default) means no absolute cap;
+    /// the expansion-ratio cap still applies.
+    #[arg(long, default_value_t = 0)]
+    max_output: u64,
+    /// Refuse a container whose declared output is more than this multiple of its
+    /// compressed size. 0 disables the check. Default 4096.
+    #[arg(long, default_value_t = implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO)]
+    max_ratio: u32,
     /// Print timings and statistics.
     #[arg(short, long)]
     verbose: bool,
@@ -230,25 +264,56 @@ struct DictTrainArgs {
 // ---------------------------------------------------------------------------------------
 
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
-    let (data, input_name) = read_input(&a.input)?;
+    let input_name = if a.input == "-" { "<stdin>".to_string() } else { a.input.clone() };
 
-    // Level 0 is the mode default: Fast/Balanced stay at 0, Neutron uses 2 (the
-    // ratio/time knee — L0→L2 takes ~half the L0→L9 prize for ~1/3 of the max time;
-    // post-L2 gains are <250 B/level on text). Documented on the --level flag.
-    let level = match (a.mode, a.level) {
-        (ModeArg::Neutron, 0) => 2,
+    // Product modes: Balanced (default), Max (formerly `neutron`), plus Fast, which is an
+    // alias for Balanced at level 0 — the Fast encoder stays available to `implode bench
+    // --modes fast` (it is a measurement point, not a product default). Nothing about the
+    // container changes: a decoder accepts a file from any encoder mode, including ones
+    // this build no longer writes by default.
+    let mode = match a.mode {
+        ModeArg::Fast => {
+            eprintln!(
+                "note: --mode fast is an alias for --mode balanced --level 0; \
+                 use `implode bench --modes fast` to measure the Fast encoder"
+            );
+            Mode::Balanced
+        }
+        other => Mode::from(other),
+    };
+    // Level 0 is the mode default: Balanced stays at 0, Max uses 2 (the ratio/time knee —
+    // L0→L2 takes ~half the L0→L9 prize for ~1/3 of the max time; post-L2 gains are
+    // <250 B/level on text). Documented on the --level flag.
+    let level = match (mode, a.level) {
+        (Mode::Neutron, 0) => 2,
         _ => a.level,
     };
-    let mut opts = CompressOptions::new(a.mode.into(), level);
+    let mut opts = CompressOptions::new(mode, level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
     opts.max_speed = a.max_speed;
     opts.name = input_name.clone();
 
+    // Open the input as a stream. A regular file reports its length, which is what lets the
+    // encoder use the same chunk plan as the buffer API while streaming (byte-identical
+    // output); a pipe does not, and the encoder then buffers the compressed body instead.
+    // See docs/FORMAT.md, "Streaming and the header".
+    let (mut reader, len): (Box<dyn Read>, Option<u64>) = if a.input == "-" {
+        (Box::new(std::io::stdin()), None)
+    } else {
+        let f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
+        let n = f.metadata().map_err(|e| io(&a.input, e))?.len();
+        (Box::new(f), Some(n))
+    };
+
+    // One peek at the head: `--dict auto` trials the first 8 KiB and the pick is printed
+    // before the run, so it is read here and chained back onto the stream.
+    let mut head = Vec::new();
+    read_prefix(&mut reader, &mut head, parallel::DICT_TRIAL_PREFIX)?;
     // `--dict auto` measures instead of assuming (see `select_dict`): the trial
     // runs up front so the printed ratio already reflects the pick.
     if a.dict.eq_ignore_ascii_case("auto") {
-        opts.dict = parallel::select_dict(&data, &opts);
+        opts.dict = parallel::select_dict(&head, &opts);
         println!("  dict         : auto -> id {}", opts.dict.id);
     } else if a.dict.eq_ignore_ascii_case("none") {
         // Explicit opt-out: empty dict and no auto-selection.
@@ -257,8 +322,9 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     } else {
         opts.dict = load_dict(&a.dict)?;
     }
+    let reader = std::io::Cursor::new(head).chain(reader);
 
-    let lossy = if a.lossy || a.quality.is_some() {
+    opts.lossy = if a.lossy || a.quality.is_some() {
         Some(LossyParams {
             quality: a.quality.unwrap_or(75),
             ..Default::default()
@@ -267,18 +333,53 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         None
     };
 
-    opts.lossy = lossy;
-
     let out_path = a
         .output
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("{input_name}.vdx")));
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+        }
+    }
+
+    // Write to a sibling `.tmp` and rename on success: a failed or cancelled run must not
+    // leave a file at the output path, and a rename on one volume is atomic.
+    let tmp = tmp_path(&out_path);
+    let sink_file = std::fs::File::create(&tmp).map_err(|e| io(tmp.display(), e))?;
+    let mut sink = BufWriter::with_capacity(1 << 20, sink_file);
+
+    let mut ctl = Control::new().with_threads(a.threads);
+    ctl.input_len = len;
+    ctl.verify = !a.no_verify;
+    if a.progress || a.verbose {
+        ctl = ctl.with_progress(progress_printer());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    install_cancel_handler(cancel.clone());
+    ctl = ctl.with_cancel(cancel);
 
     let t = std::time::Instant::now();
-    let (file, rep) = parallel::compress(&data, &opts)?;
+    let rep = match implode_core::stream::compress_stream_seek(reader, &mut sink, &opts, &mut ctl) {
+        Ok(rep) => rep,
+        Err(e) => {
+            drop(sink);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    };
     let ms = t.elapsed().as_micros() as u64;
-
-    write_file(&out_path, &file)?;
+    if let Err(e) = sink.flush() {
+        drop(sink);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(tmp.display(), e));
+    }
+    drop(sink);
+    // Windows refuses a rename over a path held open by this process, hence the drop above.
+    if let Err(e) = std::fs::rename(&tmp, &out_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(out_path.display(), e));
+    }
 
     // Machine-readable in-process telemetry for the benchmark harness (docs/BENCH.md):
     // `comp_us` excludes process start, input read and output write, so it isolates the
@@ -286,8 +387,8 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     if trace_enabled() {
         eprintln!(
             "IMPLODE_TRACE comp_us={ms} in={} out={} chunks={} threads={} verified={}",
-            data.len(),
-            file.len(),
+            rep.original_size,
+            rep.file_size,
             rep.chunks,
             rep.threads,
             u8::from(rep.verified)
@@ -300,59 +401,122 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         out_path.display(),
         rep.ratio() * 100.0,
         rep.saved(),
-        (data.len() as f64 / (1 << 20) as f64) / (ms as f64 / 1e6),
+        (rep.original_size as f64 / (1 << 20) as f64) / (ms as f64 / 1e6),
     );
     if rep.verified {
-        println!("round-trip verified");
+        println!("round-trip verified (per chunk)");
     }
     if a.verbose {
-        print_report(&rep, &data, ms, a.threads);
+        print_report(&rep, ms, a.threads);
     }
     Ok(())
 }
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
-    let (file, name) = read_input(&a.input)?;
     let out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
 
+    // The decoder needs no seeking: the chunk table is in the header and payloads follow in
+    // table order, so a pipe works as well as a file.
+    let (mut reader, file_len): (Box<dyn Read>, Option<u64>) = if a.input == "-" {
+        (Box::new(std::io::stdin()), None)
+    } else {
+        let f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
+        let n = f.metadata().map_err(|e| io(&a.input, e))?.len();
+        (Box::new(f), Some(n))
+    };
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+        }
+    }
+    let tmp = tmp_path(&out_path);
+    let sink_file = std::fs::File::create(&tmp).map_err(|e| io(tmp.display(), e))?;
+    let mut sink = BufWriter::with_capacity(1 << 20, sink_file);
+
+    let mut ctl = Control::new().with_threads(a.threads);
+    ctl.max_output_bytes = a.max_output;
+    ctl.max_expansion_ratio = a.max_ratio;
+    if a.progress || a.verbose {
+        ctl = ctl.with_progress(progress_printer());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    install_cancel_handler(cancel.clone());
+    ctl = ctl.with_cancel(cancel);
+
     let t = std::time::Instant::now();
-    let (data, stats) = parallel::decompress(
-        &file,
-        &DecompressOptions { threads: a.threads, ..Default::default() },
-    )?;
+    let rep = match implode_core::stream::decompress_stream(&mut reader, &mut sink, &mut ctl) {
+        Ok(rep) => rep,
+        Err(e) => {
+            drop(sink);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    };
     let us = t.elapsed().as_micros() as u64;
+    if let Err(e) = sink.flush() {
+        drop(sink);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(tmp.display(), e));
+    }
+    drop(sink);
+    // The streaming decoder stops at the last chunk the table declares; a file with bytes
+    // after that is not the container its header says it is. The buffer API rejects it, so
+    // the CLI (which knows the input length) does too.
+    if let Some(n) = file_len {
+        if rep.file_size != n {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow::bail!(
+                "{}: container declares {} bytes but the file is {} bytes (trailing data)",
+                a.input,
+                rep.file_size,
+                n
+            );
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &out_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(out_path.display(), e));
+    }
 
-    write_file(&out_path, &data)?;
-
-    let (header, _) = implode_core::Header::from_bytes(&file)?;
+    // Re-read the header for the report: it is tiny, and the stream API does not hand it
+    // back because a streaming decoder should not have to keep it alive.
+    let header = if a.input == "-" {
+        None
+    } else {
+        let mut head = Vec::new();
+        let mut f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
+        read_prefix(&mut f, &mut head, 1 << 16)?;
+        implode_core::Header::from_bytes(&head).ok().map(|(h, _)| h)
+    };
     if trace_enabled() {
         eprintln!(
             "IMPLODE_TRACE dec_us={us} out={} chunks={} threads={}",
-            data.len(),
-            header.chunks.len(),
-            a.threads
+            rep.original_size, rep.chunks, a.threads
         );
     }
     println!(
         "{} -> {}  ({} bytes, {:.1} MB/s decode)",
-        name,
+        a.input,
         out_path.display(),
-        data.len(),
-        (data.len() as f64 / (1 << 20) as f64) / (us as f64 / 1e6)
+        rep.original_size,
+        (rep.original_size as f64 / (1 << 20) as f64) / (us as f64 / 1e6)
     );
     if a.verbose {
-        println!("  content   : {}", header.content_type.as_str());
-        println!("  mode      : {}", header.mode.as_str());
-        println!("  chunks    : {}", header.chunks.len());
-        println!("  header    : {} bytes", file.len() - header.compressed_size as usize);
-        println!("  flags     : {:#010b}", header.flags);
-        if let Some(p) = header.tlv(implode_core::format::tlv::PIPELINE) {
-            println!("  pipeline  : {}", String::from_utf8_lossy(p));
+        if let Some(header) = &header {
+            println!("  content   : {}", header.content_type.as_str());
+            println!("  mode      : {}", header.mode.as_str());
+            println!("  chunks    : {}", header.chunks.len());
+            println!("  header    : {} bytes", rep.header_len);
+            println!("  flags     : {:#010b}", header.flags);
+            if let Some(p) = header.tlv(implode_core::format::tlv::PIPELINE) {
+                println!("  pipeline  : {}", String::from_utf8_lossy(p));
+            }
+            if header.dict_id != 0 {
+                println!("  dict      : {}", header.dict_id);
+            }
         }
-        if header.dict_id != 0 {
-            println!("  dict      : {}", header.dict_id);
-        }
-        print_stats(&stats);
+        print_stats(&rep.stats);
+        println!("  checksum  : {}", if rep.checksum_verified { "verified" } else { "not checked" });
         println!("  decode    : {}", fmt_us(us));
     }
     Ok(())
@@ -485,25 +649,111 @@ fn io(path: impl std::fmt::Display, e: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(implode_core::io_err(path.to_string(), e))
 }
 
-fn read_input(path: &str) -> anyhow::Result<(Vec<u8>, String)> {
-    if path == "-" {
-        use std::io::Read;
-        let mut v = Vec::new();
-        std::io::stdin().read_to_end(&mut v)?;
-        return Ok((v, "<stdin>".to_string()));
-    }
-    let d = std::fs::read(path).map_err(|e| io(path, e))?;
-    Ok((d, path.to_string()))
-}
-
-fn write_file(path: &Path, data: &[u8]) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+fn read_prefix(r: &mut dyn Read, out: &mut Vec<u8>, n: usize) -> anyhow::Result<()> {
+    let mut buf = [0u8; 8 << 10];
+    while out.len() < n {
+        let step = (n - out.len()).min(buf.len());
+        match r.read(&mut buf[..step]) {
+            Ok(0) => break,
+            Ok(k) => out.extend_from_slice(&buf[..k]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(anyhow::Error::new(e)),
         }
     }
-    std::fs::write(path, data).map_err(|e| io(path.display(), e))?;
     Ok(())
+}
+
+/// `<path>.tmp`, next to `path` so the final rename stays on one volume.
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(".tmp");
+    PathBuf::from(s)
+}
+
+/// A one-line progress display on stderr, redrawn in place at most ten times a second.
+fn progress_printer() -> impl FnMut(Progress) + Send + 'static {
+    let mut last = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    move |p: Progress| {
+        let done = p.chunks_total > 0 && p.chunks_done == p.chunks_total;
+        if !done && last.elapsed() < std::time::Duration::from_millis(100) {
+            return;
+        }
+        last = std::time::Instant::now();
+        let pct = if p.chunks_total > 0 {
+            100.0 * p.chunks_done as f64 / p.chunks_total as f64
+        } else {
+            0.0
+        };
+        let total = if p.chunks_total > 0 {
+            p.chunks_total.to_string()
+        } else {
+            "?".to_string()
+        };
+        eprint!(
+            "\r  {:>5.1}%  in {:>8.1} MiB  out {:>8.1} MiB  chunk {}/{}      ",
+            pct,
+            p.bytes_in as f64 / (1u64 << 20) as f64,
+            p.bytes_out as f64 / (1u64 << 20) as f64,
+            p.chunks_done,
+            total,
+        );
+        if done {
+            eprintln!();
+        }
+    }
+}
+
+/// Ask the OS to set the cancel token on Ctrl+C instead of killing the process.
+///
+/// The first press cancels the run (the CLI then deletes its `.tmp` file and exits with an
+/// error); a second press is passed to the default handler so a stuck process can always be
+/// killed the usual way.
+#[cfg(windows)]
+fn install_cancel_handler(flag: Arc<AtomicBool>) {
+    use std::sync::atomic::AtomicU32;
+    use std::sync::OnceLock;
+    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    static PRESSES: AtomicU32 = AtomicU32::new(0);
+    extern "system" fn on_ctrl(_kind: u32) -> i32 {
+        if PRESSES.fetch_add(1, Ordering::SeqCst) == 0 {
+            if let Some(f) = FLAG.get() {
+                f.store(true, Ordering::SeqCst);
+            }
+            return 1;
+        }
+        0
+    }
+    let _ = FLAG.set(flag);
+    // Safety: the handler only touches process-wide atomics and the flag it was given.
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_ctrl), 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn install_cancel_handler(flag: Arc<AtomicBool>) {
+    use std::sync::OnceLock;
+    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    static PRESSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    extern "C" fn on_signal(_sig: i32) {
+        if PRESSES.fetch_add(1, Ordering::SeqCst) == 0 {
+            if let Some(f) = FLAG.get() {
+                f.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+        // Second press: restore the default disposition and re-raise.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::raise(libc::SIGINT);
+        }
+    }
+    let _ = FLAG.set(flag);
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
+    }
 }
 
 fn default_out_name(input: &str) -> PathBuf {
@@ -546,7 +796,7 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
     }
 }
 
-fn print_report(rep: &implode_core::parallel::CompressReport, data: &[u8], wall_us: u64, threads: usize) {
+fn print_report(rep: &implode_core::parallel::CompressReport, wall_us: u64, threads: usize) {
     println!("--- implode -v ---");
     println!("  input        : {} bytes", rep.original_size);
     println!("  output       : {} bytes ({} header + {} body)", rep.file_size, rep.header_len, rep.file_size - rep.header_len);
@@ -554,14 +804,21 @@ fn print_report(rep: &implode_core::parallel::CompressReport, data: &[u8], wall_
     println!("  route        : {} [{}]", rep.route.content.as_str(), rep.route.reason);
     println!("  passthrough  : {}", rep.route.passthrough);
     println!("  chunks       : {} on {} thread(s)", rep.chunks, if threads == 0 { rep.threads } else { threads });
-    println!("  compress     : {} ({:.1} MB/s wall, {:.1} MB/s engine)", fmt_us(wall_us), (data.len() as f64 / (1 << 20) as f64) / (wall_us as f64 / 1e6), rep.mb_per_sec());
+    println!(
+        "  compress     : {} ({:.1} MB/s wall, {:.1} MB/s engine)",
+        fmt_us(wall_us),
+        (rep.original_size as f64 / (1 << 20) as f64) / (wall_us as f64 / 1e6),
+        rep.mb_per_sec()
+    );
     if rep.verify_us > 0 {
         println!("  verify       : {} (full decompress + compare)", fmt_us(rep.verify_us));
+    }
+    if rep.verified {
+        println!("  verified     : per-chunk decode + compare");
     }
     if rep.stats.literals + rep.stats.matches > 0 {
         print_stats(&rep.stats);
     }
-    let _ = data;
 }
 
 fn print_stats(s: &implode_core::pipeline::generic::Stats) {
