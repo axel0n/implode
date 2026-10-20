@@ -20,7 +20,8 @@
 
 use implode_core::format::{Header, CHUNK_ENTRY_LEN, FIXED_HEADER_LEN};
 use implode_core::parallel::{compress, decompress, CompressOptions, DecompressOptions};
-use implode_core::Mode;
+use implode_core::stream::{compress_stream_to_vec, decompress_stream, Control};
+use implode_core::{Error, Mode};
 
 fn pack(bytes: &[u8]) -> Vec<u8> {
     let opts = CompressOptions { threads: 1, verify: false, ..Default::default() };
@@ -232,4 +233,107 @@ fn arbitrary_bytes_are_lossless_in_every_mode() {
             assert_eq!(back, bytes, "{mode:?} changed {} bytes", bytes.len());
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// SEC through the streaming API: the path a host uses when it must not stage files.
+// ---------------------------------------------------------------------------------------
+
+/// Decode an untrusted container in memory, recompress what came back, and check both
+/// sides. No temp files: the same three calls work on a pipe or inside a service, and the
+/// decoder still verifies the container checksum by default.
+#[test]
+fn stream_path_recompresses_an_archive_without_staging_files() {
+    let all = archives();
+    let mut picked: Vec<_> = all
+        .iter()
+        .filter(|(n, _)| n == "sample.zip" || n == "bomb.xz")
+        .cloned()
+        .collect();
+    assert_eq!(picked.len(), 2, "expected sample.zip and bomb.xz fixtures");
+    picked.dedup();
+    for (name, bytes) in picked {
+        let opts = CompressOptions {
+            threads: 1,
+            verify: false,
+            name: "archive.bin".into(),
+            ..Default::default()
+        };
+        let (first, rep) =
+            compress_stream_to_vec(&bytes, &opts, &mut Control::new()).expect("stream compress");
+        assert_eq!(rep.original_size, bytes.len());
+
+        let mut back = Vec::new();
+        let drep = decompress_stream(&first[..], &mut back, &mut Control::new())
+            .unwrap_or_else(|e| panic!("{name}: stream decode failed: {e}"));
+        assert_eq!(back, bytes, "{name}: stream decode changed the bytes");
+        assert_eq!(drep.original_size, bytes.len() as u64, "{name}");
+        assert!(drep.checksum_verified, "{name}: checksum was not checked");
+        assert!(back.capacity() <= bytes.len() + (4 << 20), "{name}: decode overshot");
+
+        // Recompress the decoded bytes and decode again: the round trip is stable in memory.
+        let (second, _) =
+            compress_stream_to_vec(&back, &opts, &mut Control::new()).expect("recompress");
+        let mut again = Vec::new();
+        decompress_stream(&second[..], &mut again, &mut Control::new()).expect("decode recompressed");
+        assert_eq!(again, bytes, "{name}: recompressed round trip changed the bytes");
+
+        // Every truncation of the streamed container is an error, never a panic or a short
+        // "success": the stream path must be as strict as the buffer path.
+        for eighths in 1..8 {
+            let n = first.len() * eighths / 8;
+            let mut sink = Vec::new();
+            assert!(
+                decompress_stream(&first[..n], &mut sink, &mut Control::new()).is_err(),
+                "{name}: container truncated to {n} bytes was accepted"
+            );
+        }
+    }
+}
+
+/// The streaming decoder refuses a declared-size bomb *before* allocating or writing, with
+/// the default limits and with an explicit absolute cap. Defaults are 4096x expansion and
+/// no absolute byte cap; the caller can lower either.
+#[test]
+fn stream_decoder_rejects_size_bombs_before_allocating() {
+    let data = noise(64 * 1024);
+    let packed = pack(&data);
+    let (header, _) = Header::from_bytes(&packed).unwrap();
+    assert_eq!(header.chunks.len(), 1, "64 KiB should be one chunk");
+    let tlv_at = Header::FIXED_LAYOUT.iter().find(|(n, _, _)| *n == "tlv_len").unwrap().1;
+    let tlv_len = u32::from_le_bytes(packed[tlv_at..tlv_at + 4].try_into().unwrap()) as usize;
+    let table_start = FIXED_HEADER_LEN + tlv_len;
+    let size_at = table_start + 8; // original_size within the single chunk entry
+
+    // A chunk claiming 4 GiB from a 64 KiB container is 65 000x: over the 4096x default.
+    // Both the file-level original size (offset 16) and the chunk size have to agree, or the
+    // table-vs-header check rejects the container before the limit is consulted; a coherent
+    // 4 GiB claim is the case the limit exists for.
+    let mut evil = packed.clone();
+    evil[16..24].copy_from_slice(&(u32::MAX as u64).to_le_bytes());
+    evil[size_at..size_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut sink = Vec::new();
+    let err = decompress_stream(&evil[..], &mut sink, &mut Control::new()).unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "got {err:?}");
+    assert!(sink.is_empty(), "output was written before the limits were checked");
+
+    // The same container with an explicit 1 MiB cap: the claim is only 4 GiB, still refused,
+    // and a *valid* 64 KiB container is refused too when the cap is below its real size.
+    let mut ctl = Control::new();
+    ctl.max_output_bytes = 1 << 20;
+    let err = decompress_stream(&evil[..], &mut sink, &mut ctl).unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "got {err:?}");
+    let mut ctl = Control::new();
+    ctl.max_output_bytes = 1024;
+    let err = decompress_stream(&packed[..], &mut sink, &mut ctl).unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "got {err:?}");
+
+    // A legitimately high-ratio file (8 MiB of zeros) stays under the default ratio and must
+    // decode: the limits are a bomb guard, not a ban on compressible data.
+    let zeros = vec![0u8; 8 << 20];
+    let packed_zeros = pack(&zeros);
+    let mut out = Vec::new();
+    decompress_stream(&packed_zeros[..], &mut out, &mut Control::new())
+        .expect("a legitimate high-ratio container was refused");
+    assert_eq!(out.len(), zeros.len());
 }
