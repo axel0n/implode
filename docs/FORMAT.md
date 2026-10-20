@@ -328,3 +328,53 @@ explicit error message rather than a default.
    exactly this and must not be reused for something else.
 5. **Update this document in the same commit.** It is the freeze: if the format changes and
    this file does not, the file is wrong and the format is not frozen.
+
+---
+
+## 6. Streaming writers (no format change)
+
+The format is unchanged by streaming; this section records *how a writer fills it in* when it
+cannot hold the whole input or output, so a reader can tell a valid container from a patched
+one. `crate::stream` implements it; the buffer API produces the same bytes.
+
+**The header carries the chunk table, so a writer needs to know the plan first.** The chunk
+plan depends only on the input length (`plan_chunks_with`), never on the payload bytes, so a
+known length gives a known table size — and therefore a known `header_len` — before a single
+byte is encoded. The writer uses that, in order of preference:
+
+1. **Known length + seekable output.** Write a header with the correct lengths, a zeroed chunk
+   table and zeroed flags/checksum; write each payload as it is encoded; then seek back once
+   and patch the table entries, `flags`, and the header checksum. Only one chunk per worker is
+   in memory, so peak memory is independent of the file size. This is the CLI path for regular
+   files, and its output is byte-identical to the buffer API.
+2. **Known length + non-seekable output (pipe, socket, stdout).** The table cannot be patched,
+   so the compressed body is buffered and the header is written once the table is final.
+   Bounded by `Control::max_buffered_body` (`DEFAULT_MAX_BUFFERED_BODY` = 256 MiB); past it the
+   call returns `Error::TooLarge` rather than emit a body it cannot label.
+3. **Unknown length.** Fixed-size chunks at the mode's target size, buffered body, same limit.
+
+Two small exceptions where streaming delegates to the buffer path, because the choice depends
+on the data rather than the length:
+
+* **Inputs of 10 KiB or less** use the compact container (`COMPACT_MAX_ORIGINAL` = 10240),
+  whose header length varies with the original size's varint. The input is tiny; buffering it
+  costs nothing.
+* **An unrecognised container (passthrough)** is one verbatim chunk with a passthrough header;
+  streaming writes it in blocks (seekable) or buffers it within the limit above.
+
+**A caveat, deliberately chosen.** With `-j1` and an input larger than the mode's chunk target,
+the buffer API emits one chunk (the single worker gets the whole file), which needs the whole
+file in memory. The streaming planner re-tiles at the mode target instead, so that
+configuration's bytes differ from the buffer API; every other configuration (including `-j1`
+on inputs at or below the target) is byte-identical, and the streaming tests assert it. The
+container stays valid and decodes anywhere; it just has more chunks. `IMPLODE_ONE_CHUNK=1`
+still forces the single-chunk plan.
+
+**Decode.** A seek-free decoder needs nothing beyond §1.3: the table is in the header and
+payloads follow in table order. `decompress_stream` keeps `workers` chunks in flight, checks
+the declared output size against `Control::max_expansion_ratio` (default 1 000 000x, because a
+legitimate 8 MiB of zeros is a 254-byte container) and `Control::max_output_bytes` (default 0 =
+off; hosts should set it) *before* allocating, verifies each chunk's declared size, and
+verifies the container checksum as chunks land. It stops at the last declared chunk, so a
+writer that appends bytes after the body is caught by the caller comparing the file length
+(the CLI does).

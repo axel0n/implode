@@ -39,8 +39,13 @@ pub mod lz;
 pub mod parallel;
 pub mod pipeline;
 pub mod routing;
+pub mod stream;
 
 pub use format::{ChunkEntry, ContentType, Header, LossyParams, Mode, Precision};
+pub use stream::{
+    compress_stream, compress_stream_seek, compress_stream_to_vec, decompress_stream, Control,
+    DecompressReport, Progress, WriteSeek, DEFAULT_MAX_BUFFERED_BODY,
+};
 
 /// Crate-wide result type.
 pub type Result<T> = std::result::Result<T, Error>;

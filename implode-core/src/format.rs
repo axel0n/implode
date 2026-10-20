@@ -451,7 +451,12 @@ impl Header {
         debug_assert!(tlv.len() <= u32::MAX as usize);
 
         let header_len = FIXED_HEADER_LEN + tlv.len() + self.chunks.len() * CHUNK_ENTRY_LEN;
-        debug_assert!(header_len <= u16::MAX as usize, "header too large for v1 field");
+        // Release too, not just debug: a truncated header length writes a file no reader
+        // can parse. `parallel::header_bytes` is the checked entry point.
+        assert!(
+            header_len <= u16::MAX as usize,
+            "header of {header_len} bytes does not fit the u16 header_len field"
+        );
 
         let mut out = Vec::with_capacity(header_len);
         out.extend_from_slice(&MAGIC);

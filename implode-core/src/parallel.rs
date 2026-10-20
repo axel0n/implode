@@ -260,7 +260,8 @@ pub struct DecompressOptions {
     pub threads: usize,
     /// Dictionaries the host can supply, by id.
     pub extra_dicts: Vec<(u32, Vec<u8>)>,
-    /// Verify the xxHash64 in the header. Always on; exposed for symmetry.
+    /// Verify the xxHash64 in the header. Off by default here; [`crate::stream::Control`]
+    /// turns it on by default, and the CLI uses that path.
     pub verify_checksum: bool,
     /// Ceiling on `declared_output / compressed_body`, checked before the output buffer is
     /// allocated. `0` disables it. See [`DEFAULT_MAX_EXPANSION_RATIO`].
@@ -279,12 +280,22 @@ pub struct DecompressOptions {
     pub max_output_bytes: u64,
 }
 
-/// Default [`DecompressOptions::max_expansion_ratio`].
+/// Default [`DecompressOptions::max_expansion_ratio`] (and [`crate::stream::Control`]'s).
 ///
-/// Generous on purpose: implode's own best results on periodic data are around 830x
-/// (`proc-sparse` in `SCORECARD.md`), so a tight ratio would reject real files. 4096x
-/// still stops the hostile case cheaply, because a hostile body is small.
-pub const DEFAULT_MAX_EXPANSION_RATIO: u32 = 4096;
+/// Measured on purpose: 8 MiB of zeros is a legitimate 254-byte `.vdx`, a 33 026x expansion,
+/// and implode's own periodic-data results reach ~830x (`proc-sparse` in `SCORECARD.md`).
+/// A tight ratio would reject real files, so the default only catches absurd claims (a
+/// 1 TB output declared by a kilobyte body) and leaves the *policy* question to
+/// `max_output_bytes`, which a host that knows its budget should set. 0 disables it.
+pub const DEFAULT_MAX_EXPANSION_RATIO: u32 = 1_000_000;
+
+/// Largest original size a single chunk may declare.
+///
+/// The writer emits at most 8 MiB per chunk (Neutron's target; see [`crate::Mode`]), so
+/// 64 MiB is 8x headroom for any future planner and still a hard structural bound on what
+/// one chunk entry can ask a decoder to materialise — independent of the expansion ratio,
+/// which a 4 GiB claim from a 64 KiB body can otherwise satisfy.
+pub const MAX_CHUNK_ORIGINAL: u32 = 64 << 20;
 
 impl Default for DecompressOptions {
     fn default() -> Self {
@@ -451,7 +462,8 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
             compress_us: t0.elapsed().as_micros() as u64,
             verify_us: 0,
             threads: 1,
-            verified: !opts.verify,
+            // Nothing was coded, so there is nothing that could fail to round-trip.
+            verified: true,
         };
         return Ok(([head, body].concat(), report));
     }
@@ -477,47 +489,24 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
         chunk_floor_bytes(opts.mode, opts.max_speed),
     );
     let nthreads = worker_count(opts.threads, plan.len());
-    let mut engine = GenericTextBinaryPipeline::new(opts.level);
-    // Single-chunk inputs leave the pool idle, so lend the workers to windowed
-    // parsing inside the chunk. Multi-chunk inputs parallelize across chunks and
-    // keep windows off (nested parallelism would only add join overhead).
-    if plan.len() == 1 {
-        engine.threads = nthreads;
-    }
-    let level = opts.level;
-    let mode = opts.mode;
     let total_for_ldm = prepared.len();
-
-    // The prefilter is a per-chunk decision: its parameters ride in the chunk payload, so
-    // every chunk stays independently decodable.
-    let prefilter_of = |c: &Chunk| -> Filter {
-        let slice = &prepared[c.offset..c.offset + c.len];
-        match route.content {
-            ContentType::Audio => crate::pipeline::AudioPipeline::new(level).prefilter(slice),
-            _ => pipeline.prefilter(slice),
-        }
-    };
-
-    let encode_one = |c: &Chunk| -> Result<(Vec<u8>, Stats, u8)> {
-        let slice = &prepared[c.offset..c.offset + c.len];
-        let candidate = prefilter_of(c);
-        let filter = trial_filter(&engine, slice, dict, mode, level, total_for_ldm, candidate)?;
-        let r = encode_chunk(&engine, slice, dict, mode, level, total_for_ldm, filter)?;
-        Ok((r.payload, r.stats, r.flag_bits))
-    };
+    let enc = ChunkEncoder::new(route.content, opts, dict, plan.len() == 1, nthreads, total_for_ldm);
 
     let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && plan.len() > 1 {
         install_pool(nthreads);
-        plan.par_iter().map(encode_one).collect()
+        plan.par_iter()
+            .map(|c| enc.encode(&prepared[c.offset..c.offset + c.len]))
+            .collect()
     } else {
-        plan.iter().map(encode_one).collect()
+        plan.iter()
+            .map(|c| enc.encode(&prepared[c.offset..c.offset + c.len]))
+            .collect()
     };
 
     let mut body: Vec<u8> = Vec::with_capacity(prepared.len() / 2 + 1024);
     let mut chunks: Vec<ChunkEntry> = Vec::with_capacity(plan.len());
     let mut stats = Stats::default();
     let mut extra_flags = 0u8;
-    let mut stored_any = false;
     for (c, r) in plan.iter().zip(encoded) {
         let (payload, st, flag_bits) = r?;
         chunks.push(ChunkEntry {
@@ -526,39 +515,22 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
             compressed_size: payload.len() as u32,
         });
         extra_flags |= flag_bits;
-        stored_any |= st.stored_raw;
         merge_stats(&mut stats, &st);
         body.extend_from_slice(&payload);
     }
 
-    // The container flags are the union of what the chunks needed. `RAW_STORE` is
-    // all-or-nothing, not per chunk, because a reader that sees it must be able to skip
-    // the whole body; a mixed container is expressed by each chunk's own `Store` backend
-    // byte instead.
-    let mut flags = extra_flags | route.flag_bits();
-    if stored_any && stats.coded_bytes >= total as u64 {
-        flags |= flag::RAW_STORE;
-    }
-    if opts.lossy.is_some() {
-        flags |= flag::LOSSY;
-    }
-
-    let header = Header {
-        version: FORMAT_VERSION,
-        content_type: route.content,
-        mode: opts.mode,
-        flags,
-        lossy: opts.lossy,
-        original_size: total as u64,
-        compressed_size: body.len() as u64,
-        checksum: original_checksum,
-        dict_id: if dict.is_empty() { 0 } else { dict.id },
+    let header = assemble_header(
+        &route,
+        opts,
+        dict,
+        total as u64,
+        body.len() as u64,
+        original_checksum,
         chunks,
-        extra: extra_tlvs(&route, opts, dict),
-    };
-    // Tiny single-chunk files ride the compact container (drops the chunk table
-    // and the informational TLVs; decode never reads them).
-    let head = header.to_compact_bytes().unwrap_or_else(|| header.to_bytes());
+        &stats,
+        extra_flags,
+    );
+    let head = header_bytes(&header)?;
     let file_size = head.len() + body.len();
     let compress_us = t0.elapsed().as_micros() as u64;
 
@@ -605,7 +577,7 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     Ok((out, report))
 }
 
-fn merge_stats(dst: &mut Stats, src: &Stats) {
+pub(crate) fn merge_stats(dst: &mut Stats, src: &Stats) {
     dst.literals += src.literals;
     dst.matches += src.matches;
     dst.rep_matches += src.rep_matches;
@@ -647,6 +619,178 @@ fn encode_chunk(
     let mut params = crate::pipeline::generic::parse_params(mode, level, total);
     params.filter = filter;
     engine.compress_chunk_with(slice, dict, mode, total, params.filter)
+}
+
+/// One chunk's encoder: the shared engine, the content class's prefilter, and the
+/// dictionary.
+///
+/// The buffer encoder and the streaming encoder both go through this, and `total` is the
+/// length of the *whole* input (LDM decisions depend on it). That is what keeps a streamed
+/// container byte-identical to a buffered one for the same chunk plan.
+pub(crate) struct ChunkEncoder {
+    engine: GenericTextBinaryPipeline,
+    pipeline: Box<dyn crate::pipeline::ContentPipeline>,
+    content: ContentType,
+    dict: Dictionary,
+    mode: Mode,
+    level: u8,
+    total: usize,
+}
+
+impl ChunkEncoder {
+    /// `single_chunk` is the caller's `plan.len() == 1`: a single-chunk input leaves the
+    /// pool idle, so the workers are lent to windowed parsing inside the chunk instead.
+    /// Multi-chunk inputs parallelize across chunks and keep windows off (nested
+    /// parallelism would only add join overhead).
+    pub(crate) fn new(
+        content: ContentType,
+        opts: &CompressOptions,
+        dict: &Dictionary,
+        single_chunk: bool,
+        nthreads: usize,
+        total: usize,
+    ) -> ChunkEncoder {
+        let mut engine = GenericTextBinaryPipeline::new(opts.level);
+        if single_chunk {
+            engine.threads = nthreads;
+        }
+        ChunkEncoder {
+            engine,
+            pipeline: generic_pipeline_for(content, opts.level),
+            content,
+            dict: dict.clone(),
+            mode: opts.mode,
+            level: opts.level,
+            total,
+        }
+    }
+
+    /// The dictionary this encoder resolved, for the header and for verification.
+    pub(crate) fn dict(&self) -> &Dictionary {
+        &self.dict
+    }
+
+    /// Encode one chunk: payload bytes, its counters, and its container flag bits.
+    pub(crate) fn encode(&self, slice: &[u8]) -> Result<(Vec<u8>, Stats, u8)> {
+        // The prefilter is a per-chunk decision: its parameters ride in the chunk payload,
+        // so every chunk stays independently decodable.
+        let candidate = match self.content {
+            ContentType::Audio => crate::pipeline::AudioPipeline::new(self.level).prefilter(slice),
+            _ => self.pipeline.prefilter(slice),
+        };
+        let filter = trial_filter(
+            &self.engine,
+            slice,
+            &self.dict,
+            self.mode,
+            self.level,
+            self.total,
+            candidate,
+        )?;
+        let r = encode_chunk(
+            &self.engine,
+            slice,
+            &self.dict,
+            self.mode,
+            self.level,
+            self.total,
+            filter,
+        )?;
+        Ok((r.payload, r.stats, r.flag_bits))
+    }
+}
+
+/// Assemble the container header from what the chunks produced.
+///
+/// Every field is a pure function of the same inputs the streaming encoder has, which is
+/// what makes the two encoders agree byte for byte.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_header(
+    route: &Route,
+    opts: &CompressOptions,
+    dict: &Dictionary,
+    total: u64,
+    body_len: u64,
+    checksum: u64,
+    chunks: Vec<ChunkEntry>,
+    stats: &Stats,
+    extra_flags: u8,
+) -> Header {
+    // The container flags are the union of what the chunks needed. `RAW_STORE` is
+    // all-or-nothing, not per chunk, because a reader that sees it must be able to skip
+    // the whole body; a mixed container is expressed by each chunk's own `Store` backend
+    // byte instead.
+    let mut flags = extra_flags | route.flag_bits();
+    if stats.stored_raw && stats.coded_bytes >= total {
+        flags |= flag::RAW_STORE;
+    }
+    if opts.lossy.is_some() {
+        flags |= flag::LOSSY;
+    }
+    Header {
+        version: FORMAT_VERSION,
+        content_type: route.content,
+        mode: opts.mode,
+        flags,
+        lossy: opts.lossy,
+        original_size: total,
+        compressed_size: body_len,
+        checksum,
+        dict_id: if dict.is_empty() { 0 } else { dict.id },
+        chunks,
+        extra: extra_tlvs(route, opts, dict),
+    }
+}
+
+/// Assemble the header for a passthrough container: the input wrapped verbatim.
+///
+/// Shared with the streaming encoder for the same reason [`assemble_header`] is.
+pub(crate) fn assemble_passthrough_header(
+    route: &Route,
+    opts: &CompressOptions,
+    total: u64,
+    checksum: u64,
+) -> Header {
+    Header {
+        version: FORMAT_VERSION,
+        content_type: route.content,
+        mode: opts.mode,
+        flags: flag::PASSTHROUGH,
+        lossy: None,
+        original_size: total,
+        compressed_size: total,
+        checksum,
+        dict_id: 0,
+        chunks: vec![ChunkEntry {
+            original_offset: 0,
+            original_size: total as u32,
+            compressed_size: total as u32,
+        }],
+        extra: passthrough_tlvs(route, opts),
+    }
+}
+
+/// Serialise a header, preferring the compact tiny-file container.
+///
+/// Also the one place that checks the header fits the format's `u16` header-length field.
+/// `Header::to_bytes` would truncate that field and produce a file no reader can parse, so
+/// an input whose chunk table is too long for the field is an error here rather than a
+/// corrupt file. (At the mode target sizes that is roughly 32 GiB of Neutron input.)
+pub(crate) fn header_bytes(header: &Header) -> Result<Vec<u8>> {
+    if let Some(compact) = header.to_compact_bytes() {
+        return Ok(compact);
+    }
+    let bytes = header.to_bytes();
+    if bytes.len() > u16::MAX as usize {
+        return Err(Error::TooLarge(format!(
+            "{} chunks need a {} byte header, over the {} byte limit the format's header \
+             length field can express; compress in larger chunks",
+            header.chunks.len(),
+            bytes.len(),
+            u16::MAX
+        )));
+    }
+    Ok(bytes)
 }
 
 /// Trial prefix for the filter gate: the first 256 KiB of the chunk (the whole
@@ -735,7 +879,7 @@ fn passthrough_tlvs(route: &Route, opts: &CompressOptions) -> Vec<(u16, Vec<u8>)
 ///
 /// Best effort: if a pool is already installed (e.g. the caller is itself inside rayon)
 /// we leave it alone rather than fighting over it.
-fn install_pool(n: usize) {
+pub(crate) fn install_pool(n: usize) {
     use std::sync::OnceLock;
     static N: OnceLock<usize> = OnceLock::new();
     if N.get().is_none() {
@@ -815,7 +959,7 @@ fn decompress_passthrough(body: &[u8], header: &Header, opts: &DecompressOptions
 /// offsets in the stream are then resolved against different history, which does not
 /// reliably raise an error; it usually just produces plausible wrong bytes. The
 /// fingerprint TLV turns that silent failure into a loud one for the cost of eight bytes.
-fn check_dict_fingerprint(header: &Header, dict: &Dictionary) -> Result<()> {
+pub(crate) fn check_dict_fingerprint(header: &Header, dict: &Dictionary) -> Result<()> {
     let Some(raw) = header.tlv(tlv::DICT_FINGERPRINT) else {
         return Ok(());
     };
@@ -917,6 +1061,13 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     }
     let mut at = 0u64;
     for (i, c) in header.chunks.iter().enumerate() {
+        if c.original_size > MAX_CHUNK_ORIGINAL {
+            return Err(Error::TooLarge(format!(
+                "chunk {i} declares {} original bytes; the writer never emits more than \
+                 {MAX_CHUNK_ORIGINAL} (MAX_CHUNK_ORIGINAL)",
+                c.original_size
+            )));
+        }
         if c.original_offset != at {
             return Err(format_err(format!(
                 "chunk {i} starts at original offset {} but the previous chunk ends at {at}",
