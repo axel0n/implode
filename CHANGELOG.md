@@ -41,6 +41,24 @@ Notable changes, newest first. The container format is defined by
   hard `assert!` now, and `header_bytes` returns `Error::TooLarge` first.
 - The passthrough compress report claimed `verified = false` exactly when verification was
   requested.
+
+## 0.4.1
+
+### Fixed
+
+- **Windowed single-chunk parsing could silently corrupt the output.** An input that fits in
+  one chunk (≤ 4 MiB Balanced) with more than one worker is parsed in windows, and every
+  window starts from `Reps::new()` while the decoder keeps one global repeat-offset state;
+  `repair_window_reps` rewrites the window-local repeats that would resolve differently. Two
+  cases were missed: a repeat rewritten to an explicit match updated the *worker's* mirror
+  state with `update(distance)` instead of the `move_to_front(k)` the worker actually did
+  (differs for slot ≥ 2), and `Rep0`/`Rep0Short` before a window's first `New` were assumed to
+  converge when slot 0 actually still held the previous window's distance. Either one leaves a
+  later repeat pointing at the wrong distance: the archive decodes to the right length with
+  the wrong bytes, and only the container checksum catches it. Reported by Voidex, whose
+  archives are single-chunk at these sizes. Regression test:
+  `windowed_repair_keeps_the_worker_local_state`.
+
 ## 0.3.0
 
 ### Changed

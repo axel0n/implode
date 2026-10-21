@@ -1721,17 +1721,26 @@ fn repair_window_reps(seqs: &mut [Seq], spans: &[(usize, usize)], start: usize) 
                 let _ = len;
             }
             Seq::Rep0(len) | Seq::Rep0Short(len) => {
-                // Slot 0 converges (every explicit New sets it in both
-                // states), so no check needed; both states treat slot 0 as
-                // a no-op move, which keeps them in step.
-                let _ = len;
+                // A window starts with a fresh `Reps::new()` ([1, 4, 8, 16]) while the
+                // decoder carries the previous window's rep0, so a `Rep0` emitted before
+                // the window's first `New` points at distance 1 locally and at whatever
+                // the previous window left globally. Slot 0 does *not* converge by itself.
+                let want = local.v[0];
+                if global.v[0] != want {
+                    *s = Seq::New(len, want);
+                    global.update(want);
+                    // The worker emitted `move_to_front(0)`, which is a no-op.
+                }
             }
             Seq::Rep(k, len) => {
                 let want = local.v[k as usize];
                 if global.v[k as usize] != want {
                     *s = Seq::New(len, want);
                     global.update(want);
-                    local.update(want);
+                    // `local` mirrors what the *worker* did, not what the rewritten
+                    // token does: the worker emitted a repeat match, i.e.
+                    // `move_to_front(k)`, which differs from `update` for k >= 2.
+                    local.move_to_front(k as usize);
                 } else {
                     global.move_to_front(k as usize);
                     local.move_to_front(k as usize);
@@ -4775,6 +4784,111 @@ mod tests {
             }
             assert_eq!(out, buf, "threads={threads} did not cover input");
         }
+    }
+
+    #[test]
+    fn windowed_repair_keeps_the_worker_local_state() {
+        // Tokens as a windowed worker would emit them. Every window starts from a
+        // fresh `Reps::new()` while the decoder carries one global state, so the
+        // repair rewrites window-local repeats as explicit matches. After a
+        // rewrite the worker's local state moved with `move_to_front(k)`, not with
+        // `update(distance)`; mirroring it wrongly desynchronizes slot 3 and a
+        // later `Rep` then resolves to a different distance than the worker meant
+        // (right length, wrong bytes). `Rep0` before a window's first `New` has
+        // the same problem against a stale global slot 0.
+        struct Worker {
+            data: Vec<u8>,
+            seqs: Vec<Seq>,
+            reps: Reps,
+            split: usize,
+        }
+        impl Worker {
+            fn lit(&mut self, b: u8) {
+                self.data.push(b);
+                self.seqs.push(Seq::Lit(b));
+            }
+            fn young(&mut self, len: u32, off: u32) {
+                copy_match(&mut self.data, off as usize, len);
+                self.seqs.push(Seq::New(len, off));
+                self.reps.update(off);
+            }
+            fn rep(&mut self, k: u8, len: u32) {
+                let off = self.reps.v[k as usize];
+                copy_match(&mut self.data, off as usize, len);
+                self.seqs.push(Seq::Rep(k, len));
+                self.reps.move_to_front(k as usize);
+            }
+            fn rep0(&mut self, len: u32, short: bool) {
+                let off = self.reps.v[0];
+                copy_match(&mut self.data, off as usize, len);
+                self.seqs
+                    .push(if short { Seq::Rep0Short(len) } else { Seq::Rep0(len) });
+            }
+            fn window(&mut self) {
+                self.reps = Reps::new();
+                self.split = self.data.len();
+            }
+        }
+
+        let mut w = Worker {
+            data: Vec::new(),
+            seqs: Vec::new(),
+            reps: Reps::new(),
+            split: 0,
+        };
+        // Window 1 leaves global reps [7, 5, 3, 1].
+        w.lit(b'a');
+        w.young(30, 1);
+        w.young(30, 3);
+        w.young(30, 5);
+        w.young(30, 7);
+        for i in 0..40u8 {
+            w.lit(b'A' + i % 17);
+        }
+        w.window();
+        let split1 = w.split;
+        // Window 2: every repeat is window-local (fresh [1, 4, 8, 16]).
+        w.rep(1, 2);
+        w.rep(2, 12);
+        w.rep(3, 12);
+        for i in 0..12u8 {
+            w.lit(b'k' + i % 5);
+        }
+        w.window();
+        let split2 = w.split;
+        // Window 3 starts with a rep0 against a stale global slot 0 (8, not 1).
+        w.rep0(10, true);
+        w.rep0(6, false);
+
+        let mut seqs = w.seqs;
+        let spans = vec![(0, split1), (split1, split2), (split2, w.data.len())];
+        repair_window_reps(&mut seqs, &spans, 0);
+
+        let mut out: Vec<u8> = Vec::new();
+        let mut reps = Reps::new();
+        for (i, s) in seqs.iter().enumerate() {
+            match *s {
+                Seq::Lit(b) => out.push(b),
+                Seq::New(len, off) => {
+                    copy_match(&mut out, off as usize, len);
+                    reps.update(off);
+                }
+                Seq::Rep0(len) | Seq::Rep0Short(len) => {
+                    copy_match(&mut out, reps.v[0] as usize, len);
+                }
+                Seq::Rep(k, len) => {
+                    reps.move_to_front(k as usize);
+                    copy_match(&mut out, reps.v[0] as usize, len);
+                }
+                Seq::Ldm(len, off) => copy_match(&mut out, off as usize, len),
+            }
+            assert_eq!(
+                &out[..],
+                &w.data[..out.len()],
+                "repaired stream diverges at seq {i} = {s:?}"
+            );
+        }
+        assert_eq!(out.len(), w.data.len(), "repaired stream did not cover the input");
     }
 
     fn round_trip(data: &[u8], mode: Mode) {

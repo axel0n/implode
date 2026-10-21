@@ -1114,6 +1114,7 @@ pub fn peek_route(name: &str, prefix: &[u8]) -> Route {
 mod tests {
     use super::*;
     use crate::Mode;
+    use std::io::Cursor;
 
     fn text(n: usize) -> Vec<u8> {
         let mut v = Vec::with_capacity(n);
@@ -1124,6 +1125,49 @@ mod tests {
         }
         v.truncate(n);
         v
+    }
+
+    /// Content whose window starts land inside a long single-byte run: the first
+    /// token of a window is then `Rep0` (distance 1) while the decoder's global
+    /// rep0 still points at the previous window's distance.
+    fn rep0_at_window_start(n: usize) -> Vec<u8> {
+        let block: Vec<u8> = (0..1024u32)
+            .map(|i| ((i.wrapping_mul(2654435761) >> 13) as u8).wrapping_mul(37))
+            .collect();
+        let mut v = Vec::with_capacity(n + 8192);
+        while v.len() < n {
+            v.extend_from_slice(&block);
+            v.extend(std::iter::repeat(b'Z').take(6000));
+        }
+        v.truncate(n);
+        v
+    }
+
+    /// A single-chunk input (below the 4 MiB Balanced chunk) used to be window-parsed
+    /// with automatic threads, and `Rep0` tokens at a window start resolved against
+    /// the wrong distance: the archive decoded to the right length with the wrong bytes.
+    /// The checksum caught it, but only because Voidex verifies.
+    #[test]
+    fn single_chunk_with_auto_threads_roundtrips() {
+        let data = rep0_at_window_start(3 << 20);
+        for threads in [0usize, 2, 4, 8] {
+            let mut out = Cursor::new(Vec::new());
+            let mut opts = CompressOptions::new(Mode::Balanced, 0);
+            opts.name = "probe.bin".into();
+            opts.threads = threads;
+            let mut ctl = Control::new()
+                .with_threads(threads)
+                .with_input_len(data.len() as u64);
+            let rep = compress_stream_seek(&mut Cursor::new(data.clone()), &mut out, &opts, &mut ctl)
+                .unwrap();
+            assert_eq!(rep.chunks, 1, "the probe must stay a single chunk");
+            let mut back = Vec::new();
+            let mut ctl = Control::new();
+            decompress_stream(Cursor::new(out.into_inner()), &mut back, &mut ctl)
+                .unwrap_or_else(|e| panic!("threads={threads}: {e}"));
+            assert_eq!(back.len(), data.len(), "threads={threads}");
+            assert!(back == data, "threads={threads}: decoded bytes differ");
+        }
     }
 
     #[test]
