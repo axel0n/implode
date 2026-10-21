@@ -32,6 +32,8 @@ use std::fmt;
 pub mod bench;
 pub mod checksum;
 pub mod dict;
+#[doc(hidden)]
+pub mod difftest;
 pub mod entropy;
 pub mod filters;
 pub mod format;
