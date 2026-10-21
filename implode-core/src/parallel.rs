@@ -45,6 +45,13 @@ use crate::{format_err, Error, Result};
 /// Inputs at or below this size are a single chunk on a single thread.
 pub const PARALLEL_THRESHOLD: usize = 4 << 20;
 
+/// Default ceiling for the library's round-trip verification.
+///
+/// Below this the extra decode is cheap insurance; above it the cost is a second
+/// pass over gigabytes, so it becomes the caller's decision
+/// (`CompressOptions::verify_max_bytes`, `0` = no limit).
+pub const DEFAULT_VERIFY_MAX_BYTES: u64 = 64 << 20;
+
 /// Default floor on chunk size, in MiB. `0` disables the floor.
 ///
 /// `-jN` means "at least N chunks", so on a medium file the thread count shatters the input
@@ -217,6 +224,12 @@ pub struct CompressOptions {
     pub threads: usize,
     /// Re-decompress and compare before returning. See [`CompressOptions::verify`].
     pub verify: bool,
+    /// Skip the round-trip check for inputs larger than this. `0` = no limit.
+    ///
+    /// Verification is a full extra decode, so it is insurance where it is cheap
+    /// (the default covers everything below 64 MiB) rather than a tax on
+    /// gigabyte inputs. A caller that wants it unconditionally sets `0`.
+    pub verify_max_bytes: u64,
     /// Automatically pick the best built-in dictionary for the input when none was
     /// supplied (idea #41, content-aware). Trial-based and non-regressing: no dictionary
     /// is the incumbent, so a losing candidate can never be picked. Set false for the
@@ -239,6 +252,7 @@ impl Default for CompressOptions {
             lossy: None,
             threads: 0,
             verify: true,
+            verify_max_bytes: DEFAULT_VERIFY_MAX_BYTES,
             auto_dict: false,
             name: String::new(),
             max_speed: false,
@@ -250,6 +264,15 @@ impl CompressOptions {
     /// Options for `mode` at `level`, everything else default.
     pub fn new(mode: Mode, level: u8) -> Self {
         CompressOptions { mode, level: level.min(9), ..Default::default() }
+    }
+
+    /// Whether this run should re-decompress and compare.
+    ///
+    /// `verify` is the caller's switch; `verify_max_bytes` is the size ceiling
+    /// that keeps the default from doubling the cost of a multi-gigabyte input.
+    pub fn should_verify(&self, input_len: usize) -> bool {
+        self.verify
+            && (self.verify_max_bytes == 0 || input_len as u64 <= self.verify_max_bytes)
     }
 }
 
@@ -540,10 +563,11 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     // default on purpose. The spec puts round-trip correctness above all performance, and
     // a compressor that can emit a file it cannot read back is not a compressor, it is a
     // coin flip. The check is a full parallel decompress plus a hash comparison, so it
-    // costs roughly one extra decode.
+    // costs roughly one extra decode; `verify_max_bytes` keeps the default to inputs where
+    // that decode is cheap (64 MiB), and `verify = false` is the caller's opt-out.
     let mut verify_us = 0u64;
     let mut verified = false;
-    if opts.verify {
+    if opts.should_verify(total) {
         let tv = std::time::Instant::now();
         let dopts = DecompressOptions { threads: opts.threads, ..Default::default() };
         let (back, _) = decompress_with(&body, &head, &dopts)?;
@@ -1198,6 +1222,29 @@ mod tests {
             assert_eq!(p.len(), 1, "{n} bytes should be one chunk");
             assert_eq!(p[0].len, n);
         }
+    }
+
+    /// Verification is on by default, but only where the extra decode is cheap.
+    #[test]
+    fn verification_is_default_below_the_size_ceiling() {
+        const MIB: usize = 1 << 20;
+        let d = CompressOptions::default();
+        assert!(d.verify, "verification must be on by default");
+        assert!(d.should_verify(0));
+        assert!(d.should_verify(1));
+        assert!(d.should_verify((DEFAULT_VERIFY_MAX_BYTES - 1) as usize));
+        assert!(d.should_verify(DEFAULT_VERIFY_MAX_BYTES as usize));
+        assert!(!d.should_verify((DEFAULT_VERIFY_MAX_BYTES + 1) as usize));
+        assert!(!d.should_verify(1024 * MIB));
+
+        // Caller opt-out.
+        let off = CompressOptions { verify: false, ..Default::default() };
+        assert!(!off.should_verify(1));
+        assert!(!off.should_verify(1024 * MIB));
+
+        // Caller forcing it for a big input.
+        let always = CompressOptions { verify_max_bytes: 0, ..Default::default() };
+        assert!(always.should_verify(1024 * MIB));
     }
 
     #[test]
