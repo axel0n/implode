@@ -24,6 +24,9 @@ proptest = "1.5"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+# Line tables for sampling profiles (samply/ETW, perf). No runtime cost; the
+# binary grows by a few MB, which is why this is `1` and not `"full"`.
+debug = 1
 # `unwind`, not `abort`: the proptest fuzz suite and libtest's panic reporting both
 # need to catch unwinds. `abort` buys ~nothing here (the crate has no FFI boundary)
 # and would make `cargo test --release` unusable.
