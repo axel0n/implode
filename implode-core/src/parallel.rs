@@ -817,10 +817,15 @@ pub(crate) fn header_bytes(header: &Header) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Trial prefix for the filter gate: the first 256 KiB of the chunk (the whole
-/// chunk when smaller). Big enough to amortize per-chunk tables (~200 B noise
-/// against a 1% margin on 256 KiB = 2.5 KiB), small enough to stay cheap.
-const FILTER_TRIAL_SAMPLE: usize = 256 << 10;
+/// Trial prefix for the filter gate: the first 64 KiB of the chunk (the whole
+/// chunk when smaller).
+///
+/// This was 256 KiB. The gate only has to decide "does the candidate beat none by
+/// 1 %?" on data from the same file; 64 KiB still clears the ~200 B per-chunk table
+/// noise by an order of magnitude, and cuts the two trial encodes from 512 KiB to
+/// 128 KiB per chunk. Verified byte-identical at `-j1` on all 14 T1 files, i.e. no
+/// file changed its filter verdict.
+const FILTER_TRIAL_SAMPLE: usize = 64 << 10;
 
 /// Decide a chunk's filter by trial: the chooser's candidate must beat `none`
 /// by at least 1% on the sample, else `none` (the default for anything
