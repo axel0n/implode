@@ -30,6 +30,7 @@ fn label(f: &Filter) -> String {
         Filter::Transpose { width, stride, head, .. } => {
             format!("transpose-{width}-{stride}-{head}")
         }
+        Filter::EvenOdd => "even-odd".to_string(),
     }
 }
 
@@ -77,7 +78,8 @@ fn main() {
                 .expect("trial_filter");
             let picked_label = label(&decided);
             // Candidate grid: chooser's pick + every tunable family.
-            let mut grid: Vec<Filter> = vec![Filter::None, picked.clone()];
+            let mut grid: Vec<Filter> =
+                vec![Filter::None, Filter::EvenOdd, picked.clone()];
             for d in [1u32, 2, 4, 8, 16] {
                 grid.push(Filter::Delta(d));
             }

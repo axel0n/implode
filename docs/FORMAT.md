@@ -211,9 +211,13 @@ One tag byte, then the filter's parameters as varints:
 | 1 | delta | distance, `≥ 1` |
 | 2 | fixed-width numbers | width, `1..=255` |
 | 3 | numbers + transpose | width `1..=255`, stride `≥ 2`, head length |
+| 4 | even/odd byte planes | — |
 
 The tag byte was written even by version-1 payloads, but versions < 5 only accept tag 0, and
-the transpose filter requires version ≥ 6 (its table layout did not exist before).
+the transpose filter requires version ≥ 6 (its table layout did not exist before). Tag 4 is
+the reversible `out = data[0::2] ++ data[1::2]` split used for UTF-16 text: it separates the
+zero high-byte plane from the character plane, carries no parameters, and is
+length-preserving. Old readers reject it as an unknown tag rather than misreading the payload.
 
 ### 2.5 Streams
 

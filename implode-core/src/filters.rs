@@ -65,6 +65,14 @@ pub enum Filter {
     /// carries width/stride/head only) and never consulted on decode (the
     /// decoder rebuilds from columns). Empty on filters read back from disk.
     Transpose { width: u32, stride: u32, head: u32, padded: std::sync::Arc<Vec<u8>> },
+    /// Split even and odd byte positions into two contiguous planes:
+    /// `out = data[0::2] ++ data[1::2]`. UTF-16 text stores one zero-byte
+    /// plane next to the character plane, so this turns every code unit's
+    /// high byte into a long zero run and lets the normal LZ path match the
+    /// text as 8-bit data. Universal and reversible for any length (the
+    /// even plane owns the extra byte when the input length is odd), so the
+    /// gate only has to decide whether it pays; it is not lossy.
+    EvenOdd,
 }
 
 impl Filter {
@@ -84,6 +92,7 @@ impl Filter {
             Filter::Delta(d) => *d,
             Filter::Numbers(_) => 0,
             Filter::Transpose { .. } => 0,
+            Filter::EvenOdd => 0,
         }
     }
 
@@ -100,6 +109,8 @@ impl Filter {
             // gate (v6+) carry the signal, and old binaries reject the chunk
             // version first — same rationale as the FILTER_NUMBERS comment.
             Filter::Transpose { .. } => 0,
+            // Tag 4; old decoders reject the unknown tag loudly.
+            Filter::EvenOdd => 0,
         }
     }
 
@@ -129,6 +140,7 @@ impl Filter {
                 let cached = if padded.is_empty() { None } else { Some(&padded[..]) };
                 apply_transpose(data, *width as usize, *stride as usize, *head as usize, cached)
             }
+            Filter::EvenOdd => apply_even_odd(data),
         }
     }
 
@@ -145,6 +157,7 @@ impl Filter {
             Filter::Transpose { width, stride, head, .. } => {
                 undo_transpose(data, *width as usize, *stride as usize, *head as usize)
             }
+            Filter::EvenOdd => Ok(undo_even_odd(data)),
         }
     }
 }
@@ -171,6 +184,7 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             // never serializes (matched by `..` above).
             put_u32_varint(out, *head);
         }
+        Filter::EvenOdd => out.push(4),
     }
 }
 
@@ -247,6 +261,7 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
             let empty: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(Vec::new());
             Ok((Filter::Transpose { width: w, stride: s, head: h, padded: empty }, &b[i..]))
         }
+        4 => Ok((Filter::EvenOdd, &b[1..])),
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -561,6 +576,69 @@ fn undo_delta(data: &[u8], d: usize) -> Vec<u8> {
     out
 }
 
+/// `out = data[0::2] ++ data[1::2]`. The even plane owns the extra byte when
+/// the input length is odd.
+fn apply_even_odd(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    out.extend(data.iter().step_by(2));
+    out.extend(data.iter().skip(1).step_by(2));
+    out
+}
+
+/// Exact inverse of [`apply_even_odd`]. Total for every input, including
+/// truncated/corrupt payloads: the container checksum and length gate reject
+/// a bad stream, and this transform has no structure to validate.
+fn undo_even_odd(data: &[u8]) -> Vec<u8> {
+    let n_even = data.len() - data.len() / 2;
+    let (even, odd) = data.split_at(n_even);
+    let mut out = Vec::with_capacity(data.len());
+    for i in 0..odd.len() {
+        out.push(even[i]);
+        out.push(odd[i]);
+    }
+    if even.len() > odd.len() {
+        out.push(even[even.len() - 1]);
+    }
+    out
+}
+
+/// Detect a UTF-16-like byte layout worth trying [`Filter::EvenOdd`] on.
+///
+/// True when the sample has a UTF-16 BOM, or when one byte plane is almost
+/// entirely zero while the other is not — the signature of ASCII-range
+/// UTF-16LE/BE. This is only a candidate: `trial_filter` encodes the sample
+/// with and without the filter and keeps it only on a real ≥1% win, so a
+/// false positive costs one 64 KiB trial, never bytes.
+pub fn even_odd_gate(data: &[u8]) -> Option<Filter> {
+    const SAMPLE: usize = 64 << 10;
+    let s = &data[..data.len().min(SAMPLE)];
+    if s.len() < 2 {
+        return None;
+    }
+    let bom = (s[0] == 0xFF && s[1] == 0xFE) || (s[0] == 0xFE && s[1] == 0xFF);
+    let n = s.len() & !1;
+    if n == 0 {
+        return None;
+    }
+    let mut zeros = [0usize; 2];
+    for i in (0..n).step_by(2) {
+        if s[i] == 0 {
+            zeros[0] += 1;
+        }
+        if s[i + 1] == 0 {
+            zeros[1] += 1;
+        }
+    }
+    let half = n / 2;
+    let one_zero_plane = (zeros[0] * 100 >= half * 90 && zeros[1] * 100 <= half * 25)
+        || (zeros[1] * 100 >= half * 90 && zeros[0] * 100 <= half * 25);
+    if bom || one_zero_plane {
+        Some(Filter::EvenOdd)
+    } else {
+        None
+    }
+}
+
 /// Choose a delta distance for a payload by measuring which one compresses smallest.
 ///
 /// Cheap heuristic used by future media pipelines and available for experiments now:
@@ -666,8 +744,41 @@ mod tests {
     }
 
     #[test]
+    fn even_odd_round_trips_for_every_length() {
+        for n in 0..=1000usize {
+            let data: Vec<u8> = (0..n).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+            let t = Filter::EvenOdd.apply(&data);
+            assert_eq!(t.len(), data.len(), "length changed at n={n}");
+            assert_eq!(Filter::EvenOdd.undo(&t).unwrap(), data, "n={n}");
+        }
+    }
+
+    #[test]
+    fn even_odd_separates_utf16_byte_planes() {
+        // UTF-16LE ASCII: the odd plane is all zero, so the transformed stream
+        // must have a long zero run and the text must stay contiguous.
+        let text = b"Jun 9 06:06:20 combo syslogd 1.4.1: restart.\r\n";
+        let mut utf16 = Vec::with_capacity(text.len() * 2 + 2);
+        utf16.extend_from_slice(&[0xFF, 0xFE]);
+        for &b in text {
+            utf16.push(b);
+            utf16.push(0);
+        }
+        let t = Filter::EvenOdd.apply(&utf16);
+        assert_eq!(Filter::EvenOdd.undo(&t).unwrap(), utf16);
+        assert!(t.windows(8).any(|w| w == [0u8; 8]), "zero plane should be contiguous");
+        assert!(even_odd_gate(&utf16).is_some());
+    }
+
+    #[test]
+    fn even_odd_gate_rejects_plain_text() {
+        let text = b"the quick brown fox jumps over the lazy dog\n".repeat(100);
+        assert!(even_odd_gate(&text).is_none());
+    }
+
+    #[test]
     fn filter_header_round_trips() {
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8)] {
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
