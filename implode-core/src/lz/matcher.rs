@@ -156,7 +156,12 @@ impl Config {
                 min_match: 4,
                 depth: 8 + level * 3, // 8..35
                 window: 8 << 20,      // 8 MiB
-                hash_bits: 17,
+                // 20 bits: an 8 MiB chunk has 8 positions per bucket on average, so
+                // the chain depth reaches real 8-byte matches instead of hash
+                // collisions. Measured at -j1 L0 over text/csv/logs: -0.64 % bytes
+                // and -14.1 % instructions vs 17 bits; L5: -0.3 % bytes, -16.5 %
+                // instructions (text). The head table grows 0.5 -> 4 MiB.
+                hash_bits: 20,
                 hash_count: 2,
                 lazy_ahead: 1 + (level >= 3) as u32,
                 lazy_min_gain: 1 + (level >= 3) as u32,
