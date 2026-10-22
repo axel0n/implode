@@ -6,7 +6,48 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
-## 2026-10-20 (1): identity copies, streaming API, decode limits, mode names (STEP 1–4)
+## 2026-10-22: v2 size gate — every T1 file below `zstd -9`
+
+Goal: format v2, size only. zstd 1.5.7 was measured once (`-9 -T1`) and frozen in
+`bench-cache/zstd-t1-9.json`; every comparison below reads that snapshot and never re-runs
+zstd. Corpus: T1, 14 files, `-j1`.
+
+Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. The generic prefilter now
+offers an even/odd byte-plane filter for UTF-16 text (filter tag 4); the existing 64 KiB
+trial keeps it only on a ≥1% win. Every file below round-tripped exactly.
+
+| file | implode | zstd | delta |
+|---|---:|---:|---:|
+| exe__git.elf | 2,067,735 | 2,136,992 | −3.24% |
+| exe__notepad.exe | 197,271 | 202,890 | −2.77% |
+| ghcn-centralpark.dly | 563,830 | 629,420 | −10.42% |
+| github-2012-01-01-0.json | 237,140 | 251,543 | −5.73% |
+| iem-nyc-2023.csv | 351,364 | 375,623 | −6.46% |
+| logs__android.log | 521,918 | 541,430 | −3.60% |
+| logs__apache.log | 172,130 | 209,083 | −17.67% |
+| logs__linux.log | 145,846 | 174,054 | −16.21% |
+| logs__mac.log | 212,370 | 250,772 | −15.31% |
+| owid-co2.csv | 2,106,957 | 2,340,827 | −9.99% |
+| owid-energy.csv | 2,010,798 | 2,211,624 | −9.08% |
+| text__dictsrctext.bin | 606,106 | 638,466 | −5.07% |
+| text__enwik8-10m.bin | 2,450,766 | 2,644,556 | −7.33% |
+| text__sourcetree.tar | 145,440 | 150,021 | −3.05% |
+| **TOTAL** | **11,789,671** | **12,757,301** | **−7.58%** |
+
+Gate: `python scripts/size_gate.py --level 4 --verify` (exit 0). Encode time 72.4 s for the
+corpus; time is not gated in v2.
+
+Notes:
+
+- `-m max -l 2` also clears the gate (−9.00%) but takes 423 s, so Balanced L4 is the v3 base.
+- L4 is the cheapest Balanced level that clears every file. L3 still loses on linux, iem,
+  dictsrc, sourcetree, and android.
+- The UTF-16 filter is worth 16–18% on apache/linux/mac; android is already smaller at L4 and
+  the trial declines the filter there.
+- Thinnest margins: notepad −2.77%, sourcetree −3.05%, git −3.24%, android −3.60%. v3 must
+  not spend those.
+
+## 2026-10-20 (1): identity copies, streaming API, decode limits, mode names (STEP 1-4)
 
 Tier **T1** (whole-file 100 MB / 1 GB probes with `scripts/probe_rss.ps1`; peak RSS is the
 process peak, `-j0` = auto = 12 logical CPUs on the Ryzen 5 3600). Times are process wall as
