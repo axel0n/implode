@@ -1824,6 +1824,14 @@ fn parse_greedy_range(
     };
 
     let min_match = params.mz.min_match as usize;
+    // Measurement knob for item 6: insert only every Nth position covered by a
+    // long match (>= `LONG_MATCH_STRIDE_MIN`). 1 = current behaviour.
+    let insert_stride: usize = std::env::var("IMPLODE_INSERT_STRIDE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    const LONG_MATCH_STRIDE_MIN: usize = 32;
     let mut reps = Reps::new();
     let mut pos = start;
     // Price-state for idea 33, mirrored exactly from the encode pass (which starts
@@ -2060,7 +2068,8 @@ fn parse_greedy_range(
                 // Everything the token covers is not in the tables yet; `pos` itself was
                 // inserted at the top of the loop.
                 let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
-                mf.catch_up(pos + 1, pos + used as usize);
+                let step = if used as usize >= LONG_MATCH_STRIDE_MIN { insert_stride } else { 1 };
+                mf.catch_up_step(pos + 1, pos + used as usize, step);
                 if let Some(l) = ldm.as_mut() {
                     l.advance_to(pos + used as usize);
                 }
@@ -2110,7 +2119,8 @@ fn parse_greedy_range(
         }
         // `pos` itself is already in the tables; everything it covers is not.
         let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
-        mf.catch_up(pos + 1, pos + len as usize);
+        let step = if len as usize >= LONG_MATCH_STRIDE_MIN { insert_stride } else { 1 };
+        mf.catch_up_step(pos + 1, pos + len as usize, step);
         if let Some(l) = ldm.as_mut() {
             l.advance_to(pos + len as usize);
         }

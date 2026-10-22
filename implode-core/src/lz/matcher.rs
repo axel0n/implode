@@ -43,6 +43,20 @@ pub trait MatchFinderBase<'a> {
     fn max_len_at(&self, pos: usize) -> u32;
     fn advance(&mut self, pos: usize);
     fn catch_up(&mut self, from: usize, to: usize);
+    /// Insert `from..to`, but only every `step`-th position. `step == 1` is
+    /// [`MatchFinderBase::catch_up`]. Used by the measurement knob that skips
+    /// index entries inside long matches (`IMPLODE_INSERT_STRIDE`).
+    fn catch_up_step(&mut self, from: usize, to: usize, step: usize) {
+        if step <= 1 {
+            self.catch_up(from, to);
+            return;
+        }
+        let mut p = from;
+        while p < to {
+            self.advance(p);
+            p += step;
+        }
+    }
     fn prime_dictionary(&mut self);
     fn best_match(&self, pos: usize) -> Option<Match>;
     fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match>;
@@ -120,7 +134,7 @@ impl Config {
     /// which is how the benchmark harness sweeps effort.
     pub fn for_mode(mode: crate::Mode, level: u8) -> Config {
         let level = level.min(9) as u32;
-        match mode {
+        let mut cfg = match mode {
             crate::Mode::Fast => Config {
                 parse: Parse::Greedy,
                 min_match: 4,
@@ -167,7 +181,26 @@ impl Config {
                 chain3: true,
                 nice_len: 128,
             },
+        };
+        // Measurement-only overrides for the depth/nice-length sweep. They are read
+        // once per finder (per chunk), not per position, and are inert unless the
+        // environment asks for them. Production callers never set them.
+        if let Ok(v) = std::env::var("IMPLODE_DEPTH") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.depth = v.clamp(1, 256);
+            }
         }
+        if let Ok(v) = std::env::var("IMPLODE_NICE") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.nice_len = v.clamp(4, 4096);
+            }
+        }
+        if let Ok(v) = std::env::var("IMPLODE_HASH_BITS") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.hash_bits = v.clamp(10, 22);
+            }
+        }
+        cfg
     }
 }
 
