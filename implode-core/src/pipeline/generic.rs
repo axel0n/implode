@@ -1812,7 +1812,11 @@ fn parse_greedy_range(
             p += 1;
         }
     }
-    let mut ldm = if use_ldm && params.ldm.enabled {
+    // LDM exists to reach pairs the chain window cannot. When the whole matchable
+    // span already fits in the chain window, the chain can see every position LDM
+    // could, so the extra table and probe are pure cost (measured ~6 % of text L0).
+    let ldm_worth_it = end > params.mz.window as usize;
+    let mut ldm = if use_ldm && params.ldm.enabled && ldm_worth_it {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
             Some(l)
@@ -2399,7 +2403,9 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     // Without this the tables start empty at `start` and dictionary matches never
     // fire (the decoder has always supported them â€” see `decode_chunk`'s floor).
     mf.prime_dictionary();
-    let mut ldm = if params.ldm.enabled {
+    // See `parse_greedy_range`: LDM only pays when the span is wider than the chain
+    // window; otherwise its table is redundant.
+    let mut ldm = if params.ldm.enabled && end > params.mz.window as usize {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
             Some(l)
