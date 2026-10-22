@@ -45,7 +45,7 @@ use crate::entropy::{
 use crate::entropy::huffman::{deserialize_tables, serialize_tables, HuffmanBitReader};
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
-use crate::lz::{MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
+use crate::lz::{Match, MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
 use crate::{Error, Mode, Result};
 use rayon::prelude::*;
 
@@ -2417,6 +2417,9 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     // `New` the DP's lookahead happened to like.
     let mut dp_reps = Reps::new();
     let mut reps = Reps::new();
+    // Reused across every position in every block: `candidates_into` clears it, so the
+    // DP does no per-position allocation.
+    let mut cand_buf: Vec<Match> = Vec::with_capacity(params.mz.opt_candidates.max(1) as usize);
 
     let mut block_start = start;
     while block_start < end {
@@ -2497,7 +2500,8 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
             }
 
             // --- main matcher ---
-            for cand in mf.candidates(pos, params.mz.opt_candidates as usize) {
+            mf.candidates_into(pos, params.mz.opt_candidates as usize, &mut cand_buf);
+            for cand in cand_buf.iter().copied() {
                 if (cand.len as usize) < min_match {
                     continue;
                 }

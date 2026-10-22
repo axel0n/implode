@@ -46,6 +46,11 @@ pub trait MatchFinderBase<'a> {
     fn prime_dictionary(&mut self);
     fn best_match(&self, pos: usize) -> Option<Match>;
     fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match>;
+    /// Write the candidate list into a caller-owned buffer. Implementations that can
+    /// fill it in place should override this; the default is the allocating wrapper.
+    fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        *out = self.candidates(pos, max_candidates);
+    }
     fn byte(&self, pos: usize) -> u8;
     fn buf(&self) -> &'a [u8];
 }
@@ -366,77 +371,35 @@ impl<'a> MatchFinder<'a> {
         }
     }
 
-    /// Walk the hash chain at `pos` and return every candidate with `len >= min_match`,
-    /// longest first, deduplicated by offset and capped at `max_candidates`.
+    /// Walk the hash chain at `pos` and write the best `max_candidates` matches into
+    /// `out`, longest first, ties toward the newer (smaller) offset.
+    ///
+    /// This is the DP's hot path: `parse_optimal` calls it at every byte. The old
+    /// implementation collected every candidate into stack arrays, then allocated a
+    /// `Vec`, sorted it and truncated. Here the top-K is maintained directly (K is 4 at
+    /// Balanced L5, not 20) and the caller's buffer is reused, so the DP does no
+    /// allocation and no comparison sort per position. The ordering is exactly the same
+    /// total order `sort_by` produced: lengths are compared first, offsets (all distinct,
+    /// because a chain holds each position once) break ties.
     ///
     /// `max_candidates == 0` means unlimited (only sensible for small `depth`).
-    ///
-    /// `max_candidates` caps the *result list*, not the search: the search budget is
-    /// [`Config::depth`] alone. The two used to be conflated, and the search terminated
-    /// as soon as the list reached the cap — which meant [`MatchFinder::best_match`]
-    /// (a cap of 1) returned whichever same-key position the chain happened to reach
-    /// first, not the longest match. A chain routinely holds a short recent occurrence
-    /// and a much longer older one, and every greedy/lazy parse silently took the short
-    /// one because of it.
-    pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+    pub fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        out.clear();
         let min_match = self.cfg.min_match as usize;
         if pos + min_match > self.data_end {
-            return Vec::new();
+            return;
         }
         let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
         let window = self.cfg.window as usize;
         let depth = self.cfg.depth as usize;
+        // MatchFinder depths top out at 35 (Balanced L9), so 64 covers both the capped
+        // and the "unlimited" call.
+        const TOP: usize = 64;
+        let cap = if max_candidates == 0 { TOP } else { max_candidates.min(TOP) };
+        let mut top = [Match { offset: 0, len: 0 }; TOP];
+        let mut n = 0usize;
         let mut cur = self.head[self.hash(pos)];
         let mut steps = 0usize;
-
-        // Stack buffers for the common case: 32 candidates and 32 seen offsets.
-        // Falls back to Vec only when the stack buffer overflows (rare).
-        const STACK_CAP: usize = 32;
-        let mut stack_out: [Match; STACK_CAP] = [Match { offset: 0, len: 0 }; STACK_CAP];
-        let mut stack_n: usize = 0;
-        let mut stack_seen: [u32; STACK_CAP] = [0; STACK_CAP];
-        let mut seen_n: usize = 0;
-        // Fallback allocations (only used when stack buffers overflow)
-        let mut heap_out: Option<Vec<Match>> = None;
-        let mut heap_seen: Option<Vec<u32>> = None;
-
-        // Helper to check if an offset is already in the seen list
-        let seen_contains = |off: u32, seen: &[u32], n: usize| -> bool {
-            for i in 0..n {
-                if seen[i] == off {
-                    return true;
-                }
-            }
-            false
-        };
-
-        // Helper to push a candidate
-        let push_candidate = |off: u32, len: u32,
-                                   stack_out: &mut [Match; STACK_CAP], stack_n: &mut usize,
-                                   stack_seen: &mut [u32; STACK_CAP], seen_n: &mut usize,
-                                   heap_out: &mut Option<Vec<Match>>, heap_seen: &mut Option<Vec<u32>>| {
-            if *stack_n < STACK_CAP {
-                stack_out[*stack_n] = Match { offset: off, len };
-                *stack_n += 1;
-            } else {
-                // Stack overflow: migrate to heap
-                if heap_out.is_none() {
-                    let mut v = Vec::with_capacity(STACK_CAP * 2);
-                    v.extend_from_slice(&stack_out[..*stack_n]);
-                    *heap_out = Some(v);
-                    let mut sv = Vec::with_capacity(STACK_CAP * 2);
-                    sv.extend_from_slice(&stack_seen[..*seen_n]);
-                    *heap_seen = Some(sv);
-                }
-                heap_out.as_mut().unwrap().push(Match { offset: off, len });
-            }
-            if *seen_n < STACK_CAP {
-                stack_seen[*seen_n] = off;
-                *seen_n += 1;
-            } else {
-                heap_seen.as_mut().unwrap().push(off);
-            }
-        };
 
         'walk: while cur != 0 {
             let cand = (cur - 1) as usize;
@@ -466,25 +429,36 @@ impl<'a> MatchFinder<'a> {
 
             for c in [Some(cand), cand2].into_iter().flatten() {
                 let off = (pos - c) as u32;
-                // Check seen list (stack or heap)
-                let in_seen = if seen_n <= STACK_CAP {
-                    seen_contains(off, &stack_seen, seen_n)
-                } else {
-                    heap_seen.as_ref().unwrap().contains(&off)
-                };
-                if in_seen {
+                let len = self.compare(pos, off as usize, max_len as u32);
+                if len < self.cfg.min_match {
                     continue;
                 }
-                let len = self.compare(pos, off as usize, max_len as u32);
-                if len >= self.cfg.min_match {
-                    push_candidate(off, len, &mut stack_out, &mut stack_n, &mut stack_seen, &mut seen_n, &mut heap_out, &mut heap_seen);
-                    // Nice-length early exit, best_match path only: a match this
-                    // long is worth taking without walking the rest of the chain.
-                    // The optimal parser (max_candidates > 1) always gets the full
-                    // list, so its pricing never sees this cutoff.
-                    if max_candidates == 1 && len >= self.cfg.nice_len {
-                        break 'walk;
+                // Insert into the sorted top-K, dropping the worst element when full.
+                let mut j = n.min(cap);
+                while j > 0 {
+                    let prev = top[j - 1];
+                    if prev.len > len || (prev.len == len && prev.offset <= off) {
+                        break;
                     }
+                    j -= 1;
+                }
+                if j < cap {
+                    let end = n.min(cap - 1);
+                    let mut k = end;
+                    while k > j {
+                        top[k] = top[k - 1];
+                        k -= 1;
+                    }
+                    top[j] = Match { offset: off, len };
+                    if n < cap {
+                        n += 1;
+                    }
+                }
+                // Nice-length early exit, best_match path only: a match this long is
+                // worth taking without walking the rest of the chain. The optimal parser
+                // (max_candidates > 1) always gets the full list.
+                if max_candidates == 1 && len >= self.cfg.nice_len {
+                    break 'walk;
                 }
             }
             if steps >= depth {
@@ -492,19 +466,13 @@ impl<'a> MatchFinder<'a> {
             }
         }
 
-        // Collect results from stack and heap
-        let mut out: Vec<Match> = Vec::with_capacity(stack_n + heap_out.as_ref().map_or(0, |v| v.len()));
-        out.extend_from_slice(&stack_out[..stack_n]);
-        if let Some(ho) = &heap_out {
-            out.extend_from_slice(ho);
-        }
+        out.extend_from_slice(&top[..n]);
+    }
 
-        // Longest first; ties broken toward the newer (smaller) offset, which matches the
-        // bias of hash chains and is slightly cheaper to encode.
-        out.sort_by(|x, y| y.len.cmp(&x.len).then(x.offset.cmp(&y.offset)));
-        if max_candidates > 0 && out.len() > max_candidates {
-            out.truncate(max_candidates);
-        }
+    /// Collecting wrapper around [`MatchFinder::candidates_into`].
+    pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        let mut out = Vec::new();
+        self.candidates_into(pos, max_candidates, &mut out);
         out
     }
 
@@ -626,6 +594,9 @@ impl<'a> MatchFinderBase<'a> for MatchFinder<'a> {
     fn prime_dictionary(&mut self) { self.prime_dictionary(); }
     fn best_match(&self, pos: usize) -> Option<Match> { self.best_match(pos) }
     fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> { self.candidates(pos, max_candidates) }
+    fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        self.candidates_into(pos, max_candidates, out)
+    }
     fn byte(&self, pos: usize) -> u8 { self.byte(pos) }
     fn buf(&self) -> &'a [u8] { self.buf() }
 }
