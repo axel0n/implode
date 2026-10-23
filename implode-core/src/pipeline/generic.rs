@@ -1293,6 +1293,9 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         if let Some(f) = crate::filters::even_odd_gate(data) {
             return f;
         }
+        if let Some(f) = crate::filters::x86_bcj_gate(data) {
+            return f;
+        }
         if numbers_gate(&data[..data.len().min(SAMPLE)]).is_none() {
             return Filter::None;
         }
@@ -4391,7 +4394,11 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // full pad). Transpose permutes the padded stream, so the same W+1 bound covers it
     // exactly. (Saturating: a corrupt orig_len must error here, never wrap.)
     let max_out = match filter {
-        Filter::None | Filter::Delta(_) | Filter::EvenOdd | Filter::CsvTranspose { .. } => orig_len,
+        Filter::None
+        | Filter::Delta(_)
+        | Filter::EvenOdd
+        | Filter::CsvTranspose { .. }
+        | Filter::X86Bcj => orig_len,
         Filter::Numbers(w) => orig_len.saturating_mul(w as usize + 1).saturating_add(64),
         Filter::Transpose { width, .. } => {
             orig_len.saturating_mul(width as usize + 1).saturating_add(64)

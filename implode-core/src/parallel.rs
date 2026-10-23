@@ -844,7 +844,17 @@ pub fn trial_filter(
     if candidate.is_none() {
         return Ok(Filter::None);
     }
-    let sample = &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)];
+    // BCJ gains live in the code section, not in the ELF/PE headers at offset
+    // zero: a first-64-KiB trial rejected git.elf even though the full chunk
+    // saves 6%. Sample the middle for BCJ; the verdict is still a real encode.
+    let sample = if matches!(candidate, Filter::X86Bcj)
+        && slice.len() > 4 * FILTER_TRIAL_SAMPLE
+    {
+        let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
+        &slice[mid..mid + FILTER_TRIAL_SAMPLE]
+    } else {
+        &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)]
+    };
     // A Transpose built for the full chunk carries its padded buffer; rebuild
     // the descriptor without the cache so the trial pads the sample, not the
     // chunk. Reusing the stale buffer would "trial" 2 MB as a 256 KB sample.

@@ -84,6 +84,17 @@ pub enum Filter {
     /// encoder saw; `head`/`tail` are byte lengths. Quoted fields (embedded
     /// commas) and NUL bytes are rejected by the gate.
     CsvTranspose { head: u32, rows: u32, cols: u32, tail: u32 },
+    /// x86 branch conversion (BCJ): turn the 32-bit relative operand of every
+    /// `E8`/`E9` (call/jmp) into an offset from the start of this chunk.
+    ///
+    /// Relative call targets vary with the call site, so the same function
+    /// reached from two places has two different byte patterns. Adding the
+    /// instruction position makes both patterns the same chunk-relative
+    /// address, which the matcher can then repeat. The transform is its own
+    /// inverse with a subtract, and only the four operand bytes change; the
+    /// scanner skips those bytes, so encode and decode visit identical
+    /// positions. No parameters: the chunk start is the origin.
+    X86Bcj,
 }
 
 impl Filter {
@@ -105,6 +116,7 @@ impl Filter {
             Filter::Transpose { .. } => 0,
             Filter::EvenOdd => 0,
             Filter::CsvTranspose { .. } => 0,
+            Filter::X86Bcj => 0,
         }
     }
 
@@ -125,6 +137,8 @@ impl Filter {
             Filter::EvenOdd => 0,
             // Tag 5; same unknown-tag rejection story.
             Filter::CsvTranspose { .. } => 0,
+            // Tag 6; same.
+            Filter::X86Bcj => 0,
         }
     }
 
@@ -156,6 +170,7 @@ impl Filter {
             }
             Filter::EvenOdd => apply_even_odd(data),
             Filter::CsvTranspose { .. } => apply_csv_transpose(data),
+            Filter::X86Bcj => apply_x86_bcj(data),
         }
     }
 
@@ -180,6 +195,7 @@ impl Filter {
                 *cols as usize,
                 *tail as usize,
             ),
+            Filter::X86Bcj => Ok(undo_x86_bcj(data)),
         }
     }
 }
@@ -214,6 +230,7 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *cols);
             put_u32_varint(out, *tail);
         }
+        Filter::X86Bcj => out.push(6),
     }
 }
 
@@ -302,6 +319,7 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
             }
             Ok((Filter::CsvTranspose { head, rows, cols, tail }, &b[i..]))
         }
+        6 => Ok((Filter::X86Bcj, &b[1..])),
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -816,6 +834,73 @@ fn undo_csv_transpose(
     Ok(out)
 }
 
+/// Detect x86 code worth trying [`Filter::X86Bcj`] on.
+///
+/// ELF and PE headers are the strong signal, but only chunk zero has them. Later
+/// chunks fall back to E8/E9 density: x86 call/jmp opcodes are ~1-2% of an
+/// executable's bytes, versus ~0.8% for uniform random data and ~0.002% for
+/// text. The trial is still the verdict, so a false positive costs one 64 KiB
+/// encode.
+pub fn x86_bcj_gate(data: &[u8]) -> Option<Filter> {
+    if data.len() < 4096 {
+        return None;
+    }
+    let magic = data.starts_with(b"\x7fELF") || data.starts_with(b"MZ");
+    if magic {
+        return Some(Filter::X86Bcj);
+    }
+    let sample = &data[..data.len().min(64 << 10)];
+    let mut branches = 0usize;
+    let mut i = 0usize;
+    while i + 4 < sample.len() {
+        if sample[i] == 0xE8 || sample[i] == 0xE9 {
+            branches += 1;
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+    if branches * 1000 >= sample.len() * 9 {
+        Some(Filter::X86Bcj)
+    } else {
+        None
+    }
+}
+
+/// Add the instruction position to every E8/E9 relative operand.
+fn apply_x86_bcj(data: &[u8]) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let mut i = 0usize;
+    while i + 4 < out.len() {
+        if out[i] == 0xE8 || out[i] == 0xE9 {
+            let v = u32::from_le_bytes([out[i + 1], out[i + 2], out[i + 3], out[i + 4]]);
+            let v = v.wrapping_add((i + 5) as u32);
+            out[i + 1..i + 5].copy_from_slice(&v.to_le_bytes());
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Exact inverse of [`apply_x86_bcj`].
+fn undo_x86_bcj(data: &[u8]) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let mut i = 0usize;
+    while i + 4 < out.len() {
+        if out[i] == 0xE8 || out[i] == 0xE9 {
+            let v = u32::from_le_bytes([out[i + 1], out[i + 2], out[i + 3], out[i + 4]]);
+            let v = v.wrapping_sub((i + 5) as u32);
+            out[i + 1..i + 5].copy_from_slice(&v.to_le_bytes());
+            i += 5;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Choose a delta distance for a payload by measuring which one compresses smallest.
 ///
 /// Cheap heuristic used by future media pipelines and available for experiments now:
@@ -983,9 +1068,22 @@ mod tests {
     }
 
     #[test]
+    fn x86_bcj_round_trips_and_rewrites_operands() {
+        let mut data = vec![0u8; 4096];
+        data[10] = 0xE8;
+        data[11..15].copy_from_slice(&0x100u32.to_le_bytes());
+        data[100] = 0xE9;
+        data[101..105].copy_from_slice(&0x200u32.to_le_bytes());
+        let t = Filter::X86Bcj.apply(&data);
+        assert_eq!(t.len(), data.len());
+        assert_ne!(t, data, "operands should change");
+        assert_eq!(Filter::X86Bcj.undo(&t).unwrap(), data);
+    }
+
+    #[test]
     fn filter_header_round_trips() {
         let csv = Filter::CsvTranspose { head: 17, rows: 300, cols: 9, tail: 4 };
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv] {
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();

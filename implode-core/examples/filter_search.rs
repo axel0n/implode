@@ -32,6 +32,7 @@ fn label(f: &Filter) -> String {
         }
         Filter::EvenOdd => "even-odd".to_string(),
         Filter::CsvTranspose { rows, cols, .. } => format!("csv-{rows}-{cols}"),
+        Filter::X86Bcj => "x86-bcj".to_string(),
     }
 }
 
