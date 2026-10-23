@@ -379,15 +379,21 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
 /// covers every multi-threaded run and any input at or below the mode target. The one
 /// deliberate difference: the buffer API puts a `-j1` input in a *single* chunk, which for
 /// a large file means holding all of it (and its ~10x LZ scratch) in memory. Streaming
-/// re-tiles that case at the mode target so memory stays bounded; the container it writes
-/// is valid, decodes anywhere, and simply has more chunks. `IMPLODE_ONE_CHUNK` is a
-/// measurement escape hatch and is left alone.
+/// re-tiles only past [`STREAM_ONE_CHUNK_MAX`], where one chunk would cost hundreds of
+/// megabytes; up to that cap a single chunk is both smaller (no boundary loss, one set of
+/// models) and still bounded. `IMPLODE_ONE_CHUNK` is a measurement escape hatch and is
+/// left alone.
+///
+/// The cap is a size/time trade, not a format decision: every plan writes the same
+/// container and decodes anywhere. 32 MiB keeps the LZ scratch under a few hundred
+/// megabytes while covering the benchmark corpus (largest file 8 MiB) in one chunk.
+const STREAM_ONE_CHUNK_MAX: usize = 32 << 20;
+
 fn stream_plan(total: usize, mode: Mode, threads: usize, max_speed: bool) -> Vec<Chunk> {
     let plan = plan_chunks_with(total, mode, threads, chunk_floor_bytes(mode, max_speed));
-    let target = chunk_size(mode);
     let one_chunk_forced = std::env::var_os("IMPLODE_ONE_CHUNK").is_some();
-    if plan.len() == 1 && total > target && !one_chunk_forced {
-        return plan_chunks_with(total, mode, 0, Some(target));
+    if plan.len() == 1 && total > STREAM_ONE_CHUNK_MAX && !one_chunk_forced {
+        return plan_chunks_with(total, mode, 0, Some(STREAM_ONE_CHUNK_MAX));
     }
     plan
 }
@@ -1141,6 +1147,17 @@ mod tests {
         }
         v.truncate(n);
         v
+    }
+
+    #[test]
+    fn j1_keeps_medium_inputs_in_one_chunk_and_bounds_large_ones() {
+        // Up to the cap a serial stream pays one set of models, not two.
+        assert_eq!(stream_plan(8 << 20, Mode::Balanced, 1, false).len(), 1);
+        assert_eq!(stream_plan(STREAM_ONE_CHUNK_MAX, Mode::Balanced, 1, false).len(), 1);
+        // Past it, chunks are bounded but still far larger than the mode target.
+        let p = stream_plan(STREAM_ONE_CHUNK_MAX + (1 << 20), Mode::Balanced, 1, false);
+        assert!(p.len() >= 2);
+        assert!(p.iter().all(|c| c.len <= STREAM_ONE_CHUNK_MAX));
     }
 
     /// A single-chunk input (below the 4 MiB Balanced chunk) used to be window-parsed
