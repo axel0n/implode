@@ -31,6 +31,7 @@ fn label(f: &Filter) -> String {
             format!("transpose-{width}-{stride}-{head}")
         }
         Filter::EvenOdd => "even-odd".to_string(),
+        Filter::CsvTranspose { rows, cols, .. } => format!("csv-{rows}-{cols}"),
     }
 }
 

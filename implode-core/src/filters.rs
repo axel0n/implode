@@ -73,6 +73,17 @@ pub enum Filter {
     /// even plane owns the extra byte when the input length is odd), so the
     /// gate only has to decide whether it pays; it is not lossy.
     EvenOdd,
+    /// Transpose a rectangular CSV chunk from row-major to column-major.
+    ///
+    /// Every complete row is split on `,`; the fields are emitted column by
+    /// column (fields inside a column separated by `,`, columns separated by
+    /// `0x00`). Commas and the row newlines are replaced exactly, so the
+    /// transform is length-preserving. The leading partial row (`head`) and the
+    /// trailing partial row (`tail`) are copied verbatim: chunk boundaries are
+    /// not row boundaries. `rows`/`cols` are the complete rows/fields the
+    /// encoder saw; `head`/`tail` are byte lengths. Quoted fields (embedded
+    /// commas) and NUL bytes are rejected by the gate.
+    CsvTranspose { head: u32, rows: u32, cols: u32, tail: u32 },
 }
 
 impl Filter {
@@ -93,6 +104,7 @@ impl Filter {
             Filter::Numbers(_) => 0,
             Filter::Transpose { .. } => 0,
             Filter::EvenOdd => 0,
+            Filter::CsvTranspose { .. } => 0,
         }
     }
 
@@ -111,6 +123,8 @@ impl Filter {
             Filter::Transpose { .. } => 0,
             // Tag 4; old decoders reject the unknown tag loudly.
             Filter::EvenOdd => 0,
+            // Tag 5; same unknown-tag rejection story.
+            Filter::CsvTranspose { .. } => 0,
         }
     }
 
@@ -141,6 +155,7 @@ impl Filter {
                 apply_transpose(data, *width as usize, *stride as usize, *head as usize, cached)
             }
             Filter::EvenOdd => apply_even_odd(data),
+            Filter::CsvTranspose { .. } => apply_csv_transpose(data),
         }
     }
 
@@ -158,6 +173,13 @@ impl Filter {
                 undo_transpose(data, *width as usize, *stride as usize, *head as usize)
             }
             Filter::EvenOdd => Ok(undo_even_odd(data)),
+            Filter::CsvTranspose { head, rows, cols, tail } => undo_csv_transpose(
+                data,
+                *head as usize,
+                *rows as usize,
+                *cols as usize,
+                *tail as usize,
+            ),
         }
     }
 }
@@ -185,6 +207,13 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *head);
         }
         Filter::EvenOdd => out.push(4),
+        Filter::CsvTranspose { head, rows, cols, tail } => {
+            out.push(5);
+            put_u32_varint(out, *head);
+            put_u32_varint(out, *rows);
+            put_u32_varint(out, *cols);
+            put_u32_varint(out, *tail);
+        }
     }
 }
 
@@ -262,6 +291,17 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
             Ok((Filter::Transpose { width: w, stride: s, head: h, padded: empty }, &b[i..]))
         }
         4 => Ok((Filter::EvenOdd, &b[1..])),
+        5 => {
+            let mut i = 1usize;
+            let head = get_u32_varint(b, &mut i, "csv head")?;
+            let rows = get_u32_varint(b, &mut i, "csv rows")?;
+            let cols = get_u32_varint(b, &mut i, "csv cols")?;
+            let tail = get_u32_varint(b, &mut i, "csv tail")?;
+            if rows < 2 || cols < 2 || cols > 512 {
+                return Err(crate::format_err("csv layout out of range"));
+            }
+            Ok((Filter::CsvTranspose { head, rows, cols, tail }, &b[i..]))
+        }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -639,6 +679,143 @@ pub fn even_odd_gate(data: &[u8]) -> Option<Filter> {
     }
 }
 
+/// Parse the CSV layout of a chunk: `(head, rows, cols, tail)`.
+///
+/// The first line is always `head` (a mid-line chunk start must not be split),
+/// and the bytes after the last newline are `tail` (the next chunk owns the
+/// rest of that row). Every line in between must be complete and have the same
+/// field count. Quoted fields and NUL bytes are rejected: the first can contain
+/// commas (which would break the field split) and the second is the column
+/// separator.
+fn csv_layout(data: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    let first_nl = data.iter().position(|&b| b == b'\n')?;
+    let last_nl = data.iter().rposition(|&b| b == b'\n')?;
+    if last_nl <= first_nl {
+        return None;
+    }
+    let head = first_nl + 1;
+    let tail = data.len() - (last_nl + 1);
+    let region = &data[head..=last_nl];
+    if region.contains(&0) || region.contains(&b'"') {
+        return None;
+    }
+    let mut rows = 0usize;
+    let mut cols = 0usize;
+    let mut start = 0usize;
+    for (i, &b) in region.iter().enumerate() {
+        if b != b'\n' {
+            continue;
+        }
+        let line = &region[start..i];
+        let n = line.iter().filter(|&&c| c == b',').count() + 1;
+        if rows == 0 {
+            if n < 2 || n > 512 {
+                return None;
+            }
+            cols = n;
+        } else if n != cols {
+            return None;
+        }
+        rows += 1;
+        start = i + 1;
+    }
+    if rows < 2 {
+        return None;
+    }
+    Some((head, rows, cols, tail))
+}
+
+/// Detect a rectangular CSV chunk worth trying [`Filter::CsvTranspose`] on.
+/// Conservative: at least eight complete rows, two fields, no quotes/NUL. The
+/// per-chunk trial still decides; this only supplies a candidate.
+pub fn csv_transpose_gate(data: &[u8]) -> Option<Filter> {
+    if data.len() < 4096 || data.len() > u32::MAX as usize {
+        return None;
+    }
+    let (head, rows, cols, tail) = csv_layout(data)?;
+    if rows < 8 {
+        return None;
+    }
+    Some(Filter::CsvTranspose {
+        head: head as u32,
+        rows: rows as u32,
+        cols: cols as u32,
+        tail: tail as u32,
+    })
+}
+
+/// Row-major to column-major over the complete rows, `head`/`tail` verbatim.
+/// Length-preserving: the commas between rows become the commas between
+/// fields, and the row newlines become one NUL per column.
+fn apply_csv_transpose(data: &[u8]) -> Vec<u8> {
+    let (head, rows, cols, tail) = match csv_layout(data) {
+        Some(v) => v,
+        None => return data.to_vec(),
+    };
+    let last_nl = data.len() - tail - 1;
+    let region = &data[head..=last_nl];
+    let mut bufs: Vec<Vec<u8>> = (0..cols).map(|_| Vec::new()).collect();
+    for (i, line) in region.split(|&b| b == b'\n').take(rows).enumerate() {
+        let mut it = line.split(|&b| b == b',');
+        for buf in bufs.iter_mut() {
+            let field = it.next().unwrap_or(&[]);
+            buf.extend_from_slice(field);
+            if i + 1 < rows {
+                buf.push(b',');
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&data[..head]);
+    for buf in bufs {
+        out.extend_from_slice(&buf);
+        out.push(0);
+    }
+    out.extend_from_slice(&data[data.len() - tail..]);
+    debug_assert_eq!(out.len(), data.len());
+    out
+}
+
+/// Exact inverse of [`apply_csv_transpose`]. The layout comes from the chunk
+/// filter header, so corrupt params are a format error rather than garbage.
+fn undo_csv_transpose(
+    data: &[u8],
+    head: usize,
+    rows: usize,
+    cols: usize,
+    tail: usize,
+) -> crate::Result<Vec<u8>> {
+    if rows == 0 || cols < 2 || head > data.len() || tail > data.len() - head {
+        return Err(crate::format_err("csv layout outside chunk"));
+    }
+    let mid = &data[head..data.len() - tail];
+    let parts: Vec<&[u8]> = mid.split(|&b| b == 0).collect();
+    if parts.len() != cols + 1 || !parts[cols].is_empty() {
+        return Err(crate::format_err("csv column count mismatch"));
+    }
+    let mut out_rows: Vec<Vec<u8>> = (0..rows).map(|_| Vec::new()).collect();
+    for (j, part) in parts[..cols].iter().enumerate() {
+        let fields: Vec<&[u8]> = part.split(|&b| b == b',').collect();
+        if fields.len() != rows {
+            return Err(crate::format_err("csv row count mismatch"));
+        }
+        for (i, field) in fields.iter().enumerate() {
+            if j > 0 {
+                out_rows[i].push(b',');
+            }
+            out_rows[i].extend_from_slice(field);
+        }
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&data[..head]);
+    for row in out_rows {
+        out.extend_from_slice(&row);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(&data[data.len() - tail..]);
+    Ok(out)
+}
+
 /// Choose a delta distance for a payload by measuring which one compresses smallest.
 ///
 /// Cheap heuristic used by future media pipelines and available for experiments now:
@@ -777,8 +954,38 @@ mod tests {
     }
 
     #[test]
+    fn csv_transpose_round_trips_rows_and_partial_edges() {
+        // Header line (head), complete rectangular rows, then a partial row
+        // (tail) -- exactly the shape a mid-file chunk has.
+        let data = b"country,year,value\nUS,1990,12\nUS,1991,13\nCA,1990,7\nCA,1991,8\nFR,19";
+        let (head, rows, cols, tail) = csv_layout(data).expect("layout");
+        let f = Filter::CsvTranspose {
+            head: head as u32,
+            rows: rows as u32,
+            cols: cols as u32,
+            tail: tail as u32,
+        };
+        let t = f.apply(data);
+        assert_eq!(t.len(), data.len(), "transform must be length-preserving");
+        assert_eq!(f.undo(&t).unwrap(), data);
+        // And the column layout really is column-major: the US/CA/FR runs
+        // must be adjacent in the transformed stream.
+        let pos_us = t.windows(2).position(|w| w == b"US").unwrap();
+        let pos_ca = t.windows(2).position(|w| w == b"CA").unwrap();
+        let pos_fr = t.windows(2).position(|w| w == b"FR").unwrap();
+        assert!(pos_us < pos_ca && pos_ca < pos_fr);
+    }
+
+    #[test]
+    fn csv_transpose_gate_rejects_ragged_and_quoted() {
+        assert!(csv_layout(b"a,b\n1,2\n3\n").is_none());
+        assert!(csv_layout(b"a,b\n\"x,y\",2\n3,4\n").is_none());
+    }
+
+    #[test]
     fn filter_header_round_trips() {
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd] {
+        let csv = Filter::CsvTranspose { head: 17, rows: 300, cols: 9, tail: 4 };
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();

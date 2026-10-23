@@ -1277,6 +1277,14 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     fn prefilter(&self, data: &[u8]) -> Filter {
         const SAMPLE: usize = 64 << 10;
         const MAX_WIDTH: u32 = 32;
+        // CSV columns are the highest-yield layout the byte-oriented LZ path
+        // cannot see: row-major puts a country/year/value at a different offset
+        // on every line, so the matcher only finds short repeats. Column-major
+        // turns each field into a long, slowly varying run. The per-chunk trial
+        // is still the verdict; this gate only supplies a candidate.
+        if let Some(f) = crate::filters::csv_transpose_gate(data) {
+            return f;
+        }
         // UTF-16 is the one text layout the byte-oriented LZ path cannot see:
         // every character alternates with a zero byte, so matches stop at one
         // code unit. Splitting the byte planes turns that into 8-bit text plus
@@ -4383,7 +4391,7 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // full pad). Transpose permutes the padded stream, so the same W+1 bound covers it
     // exactly. (Saturating: a corrupt orig_len must error here, never wrap.)
     let max_out = match filter {
-        Filter::None | Filter::Delta(_) | Filter::EvenOdd => orig_len,
+        Filter::None | Filter::Delta(_) | Filter::EvenOdd | Filter::CsvTranspose { .. } => orig_len,
         Filter::Numbers(w) => orig_len.saturating_mul(w as usize + 1).saturating_add(64),
         Filter::Transpose { width, .. } => {
             orig_len.saturating_mul(width as usize + 1).saturating_add(64)
