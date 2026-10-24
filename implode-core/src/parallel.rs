@@ -698,9 +698,9 @@ impl ChunkEncoder {
     pub(crate) fn encode(&self, slice: &[u8]) -> Result<(Vec<u8>, Stats, u8)> {
         // The prefilter is a per-chunk decision: its parameters ride in the chunk payload,
         // so every chunk stays independently decodable.
-        let candidate = match self.content {
-            ContentType::Audio => crate::pipeline::AudioPipeline::new(self.level).prefilter(slice),
-            _ => self.pipeline.prefilter(slice),
+        let candidates = match self.content {
+            ContentType::Audio => vec![crate::pipeline::AudioPipeline::new(self.level).prefilter(slice)],
+            _ => self.pipeline.prefilter_candidates(slice),
         };
         let filter = trial_filter(
             &self.engine,
@@ -709,7 +709,7 @@ impl ChunkEncoder {
             self.mode,
             self.level,
             self.total,
-            candidate,
+            candidates,
         )?;
         let r = encode_chunk(
             &self.engine,
@@ -839,43 +839,133 @@ pub fn trial_filter(
     mode: Mode,
     level: u8,
     total: usize,
-    candidate: Filter,
+    candidates: Vec<Filter>,
 ) -> Result<Filter> {
-    if candidate.is_none() {
+    if candidates.is_empty() {
         return Ok(Filter::None);
     }
-    // BCJ gains live in the code section, not in the ELF/PE headers at offset
-    // zero: a first-64-KiB trial rejected git.elf even though the full chunk
-    // saves 6%. Sample the middle for BCJ; the verdict is still a real encode.
-    let sample = if matches!(candidate, Filter::X86Bcj)
-        && slice.len() > 4 * FILTER_TRIAL_SAMPLE
-    {
-        let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
-        &slice[mid..mid + FILTER_TRIAL_SAMPLE]
-    } else {
-        &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)]
-    };
-    // A Transpose built for the full chunk carries its padded buffer; rebuild
-    // the descriptor without the cache so the trial pads the sample, not the
-    // chunk. Reusing the stale buffer would "trial" 2 MB as a 256 KB sample.
-    // Padding is a pure function of (data, width), so the bytes are identical
-    // to a fresh decision on the sample.
-    let trial_candidate = match &candidate {
-        Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
-            width: *width,
-            stride: *stride,
-            head: *head,
-            padded: std::sync::Arc::new(Vec::new()),
-        },
-        f => f.clone(),
-    };
-    let cand = encode_chunk(engine, sample, dict, mode, level, total, trial_candidate)?;
-    let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
-    if (cand.payload.len() as u64) * 100 <= (none.payload.len() as u64) * 99 {
-        Ok(candidate)
-    } else {
-        Ok(Filter::None)
+    let mut best: Option<(u64, Filter)> = None;
+    for candidate in candidates {
+        if candidate.is_none() {
+            continue;
+        }
+        // The prefix transpose's width is data-dependent. Try a small set
+        // of widths on a cheap Fast/L0 encode of a 1 MiB sample and keep the
+        // best that clears the 2% bar; the winner is rebuilt with the full
+        // chunk's layout so its header describes what was actually encoded.
+        // The prefix gain grows with the number of transposed lines: on a
+        // 16 KiB sample android looks 1-3% worse, while on the full 8 MiB
+        // it saves 24%.
+        let candidate = if let Filter::PrefixTranspose { width: 0, .. } = candidate {
+            const PREFIX_TRIAL_SAMPLE: usize = 1 << 20;
+            let sample = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE)];
+            let none =
+                encode_chunk(engine, sample, dict, Mode::Fast, 0, sample.len(), Filter::None)?;
+            let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+            if trace {
+                eprintln!(
+                    "prefix trial sample={} none={}",
+                    sample.len(),
+                    none.payload.len()
+                );
+            }
+            let mut widths: Option<(u64, u32)> = None;
+            for width in [8u32, 16, 24, 32, 40, 48, 64] {
+                let f = match crate::filters::prefix_filter_for(sample, width) {
+                    Some(f) => f,
+                    None => continue,
+                };
+                let cand =
+                    encode_chunk(engine, sample, dict, Mode::Fast, 0, sample.len(), f)?;
+                let cand_len = cand.payload.len() as u64;
+                if trace {
+                    eprintln!("  width={width} cand={cand_len}");
+                }
+                if cand_len * 100 <= (none.payload.len() as u64) * 98
+                    && widths.map_or(true, |(n, _)| cand_len < n)
+                {
+                    widths = Some((cand_len, width));
+                }
+            }
+            let width = match widths {
+                Some((_, w)) => w,
+                None => continue,
+            };
+            // Step 2: trial at the actual mode/level on a larger sample
+            // (256 KiB) so the prefix transpose has enough lines to show its
+            // benefit. The 64 KiB sample is too small for the mask overhead
+            // to amortize.
+            const PREFIX_TRIAL_SAMPLE_L2: usize = 512 << 10;
+            let sample2 = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE_L2)];
+            let f = crate::filters::prefix_filter_for(sample2, width).unwrap_or(Filter::None);
+            let none2 = encode_chunk(engine, sample2, dict, mode, level, total, Filter::None)?;
+            let cand2 = encode_chunk(engine, sample2, dict, mode, level, total, f.clone())?;
+            let none2_len = none2.payload.len() as u64;
+            let cand2_len = cand2.payload.len() as u64;
+            if trace {
+                eprintln!(
+                    "prefix trial L2 sample={} none={} cand={} width={width} ratio={:.2}%",
+                    sample2.len(),
+                    none2_len,
+                    cand2_len,
+                    (cand2_len as f64 / none2_len as f64) * 100.0
+                );
+            }
+            if cand2_len * 100 <= none2_len * 99 {
+                // The L2 trial passed; add to best with a size normalized to the
+                // standard 64 KiB sample for fair comparison with other candidates.
+                // L2 sample is 512 KiB = 8 * 64 KiB, so divide by 8.
+                let normalized_len = cand2_len / 8;
+                if best.as_ref().map_or(true, |(n, _)| (cand2_len / 8) < *n) {
+                    best = Some((cand2_len / 8, crate::filters::prefix_filter_for(slice, width).unwrap_or(Filter::None)));
+                }
+                continue;
+            } else {
+                if trace {
+                    eprintln!("prefix L2 failed: cand2_len={cand2_len} >= none2_len*0.99={}", none2_len * 99 / 100);
+                }
+                continue;
+            }
+        } else {
+            candidate
+        };
+        // BCJ gains live in the code section, not in the ELF/PE headers at
+        // offset zero: a first-64-KiB trial rejected git.elf even though the
+        // full chunk saves 6%. Sample the middle for BCJ; the verdict is
+        // still a real encode.
+        let sample = if matches!(candidate, Filter::X86Bcj)
+            && slice.len() > 4 * FILTER_TRIAL_SAMPLE
+        {
+            let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
+            &slice[mid..mid + FILTER_TRIAL_SAMPLE]
+        } else {
+            &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)]
+        };
+        // A Transpose built for the full chunk carries its padded buffer;
+        // rebuild the descriptor without the cache so the trial pads the
+        // sample, not the chunk. Padding is a pure function of (data,
+        // width), so the bytes are identical to a fresh decision on the
+        // sample.
+        let trial_candidate = match &candidate {
+            Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
+                width: *width,
+                stride: *stride,
+                head: *head,
+                padded: std::sync::Arc::new(Vec::new()),
+            },
+            f => f.clone(),
+        };
+        let cand = encode_chunk(engine, sample, dict, mode, level, total, trial_candidate)?;
+        let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+        let cand_len = cand.payload.len() as u64;
+        let none_len = none.payload.len() as u64;
+        if cand_len * 100 <= none_len * 99
+            && best.as_ref().map_or(true, |(n, _)| cand_len < *n)
+        {
+            best = Some((cand_len, candidate));
+        }
     }
+    Ok(best.map(|(_, f)| f).unwrap_or(Filter::None))
 }
 
 fn generic_pipeline_for(content: ContentType, level: u8) -> Box<dyn ContentPipeline> {

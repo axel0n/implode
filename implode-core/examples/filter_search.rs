@@ -33,6 +33,7 @@ fn label(f: &Filter) -> String {
         Filter::EvenOdd => "even-odd".to_string(),
         Filter::CsvTranspose { rows, cols, .. } => format!("csv-{rows}-{cols}"),
         Filter::X86Bcj => "x86-bcj".to_string(),
+        Filter::PrefixTranspose { width, rows, .. } => format!("prefix-{width}-{rows}"),
     }
 }
 
@@ -74,9 +75,10 @@ fn main() {
         let chunks = plan_chunks(total, mode, 1);
         for (ci, c) in chunks.iter().enumerate() {
             let slice = &data[c.offset..c.offset + c.len];
-            let picked = chooser.prefilter(slice);
+            let candidates = chooser.prefilter_candidates(slice);
+            let picked = candidates.first().cloned().unwrap_or(Filter::None);
             // Production behavior: the trial gate may demote the pick to none.
-            let decided = trial_filter(&engine, slice, &dict, mode, level, total, picked.clone())
+            let decided = trial_filter(&engine, slice, &dict, mode, level, total, candidates)
                 .expect("trial_filter");
             let picked_label = label(&decided);
             // Candidate grid: chooser's pick + every tunable family.

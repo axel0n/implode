@@ -80,4 +80,15 @@ pub trait ContentPipeline: Send + Sync {
     fn prefilter(&self, _data: &[u8]) -> Filter {
         Filter::None
     }
+
+    /// Every gate this content class wants to fire, in priority order.
+    ///
+    /// The default wraps [`prefilter`]. Generic text/binary overrides this so
+    /// the trial can try CSV, prefix transpose, EvenOdd, BCJ and numbers in one
+    /// pass and keep the smallest winner — a gate that fires but loses must not
+    /// hide a later gate that would have won, which is what a single return
+    /// value used to do.
+    fn prefilter_candidates(&self, data: &[u8]) -> Vec<Filter> {
+        vec![self.prefilter(data)]
+    }
 }

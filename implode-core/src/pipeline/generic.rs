@@ -1274,16 +1274,39 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
     /// comes from a full-slice max-run scan when it fires: early bytes
     /// systematically understate digit width (line numbers grow), and an
     /// underestimated W leaves the long runs raw and misaligned.
+    ///
+    /// The trait returns one candidate; [`prefilter_candidates`] returns every
+    /// gate that fires, so the trial can try them all and keep the smallest
+    /// that clears the 1% bar. Order matters: the prefix transpose used to be
+    /// tried before EvenOdd on syslog and after BCJ on git.elf, and whichever
+    /// came first blocked the other.
     fn prefilter(&self, data: &[u8]) -> Filter {
+        self.prefilter_candidates(data)
+            .into_iter()
+            .next()
+            .unwrap_or(Filter::None)
+    }
+
+    fn prefilter_candidates(&self, data: &[u8]) -> Vec<Filter> {
         const SAMPLE: usize = 64 << 10;
         const MAX_WIDTH: u32 = 32;
+        let mut candidates: Vec<Filter> = Vec::new();
         // CSV columns are the highest-yield layout the byte-oriented LZ path
         // cannot see: row-major puts a country/year/value at a different offset
         // on every line, so the matcher only finds short repeats. Column-major
         // turns each field into a long, slowly varying run. The per-chunk trial
         // is still the verdict; this gate only supplies a candidate.
         if let Some(f) = crate::filters::csv_transpose_gate(data) {
-            return f;
+            candidates.push(f);
+        }
+        // Line-oriented data (logs, records) hides a fixed-width prefix at a
+        // different offset on every line. The prefix transpose is trial-gated
+        // because the width is data-dependent; text that does not benefit is
+        // rejected on the sample. It is tried before EvenOdd: on syslog the
+        // UTF-16 gate fires first and would never let the prefix transpose see
+        // the data, even though the prefix wins by 20%.
+        if let Some(f) = crate::filters::prefix_transpose_gate(data) {
+            candidates.push(f);
         }
         // UTF-16 is the one text layout the byte-oriented LZ path cannot see:
         // every character alternates with a zero byte, so matches stop at one
@@ -1291,13 +1314,13 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         // a zero run. The trial below is the verdict, so a misdetection only
         // costs the trial encode.
         if let Some(f) = crate::filters::even_odd_gate(data) {
-            return f;
+            candidates.push(f);
         }
         if let Some(f) = crate::filters::x86_bcj_gate(data) {
-            return f;
+            candidates.push(f);
         }
         if numbers_gate(&data[..data.len().min(SAMPLE)]).is_none() {
-            return Filter::None;
+            return candidates;
         }
         // Firing: size W from the full slice (second pass only on fire).
         let mut max_run = 0u32;
@@ -1319,9 +1342,10 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         // (same pad, plus the column layout), so uniform line structure
         // upgrades and everything else keeps the proven Numbers behavior.
         if let Some(f) = crate::filters::transpose_filter(data, width) {
-            return f;
+            candidates.push(f);
         }
-        Filter::Numbers(width)
+        candidates.push(Filter::Numbers(width));
+        candidates
     }
 }
 
@@ -4399,6 +4423,11 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         | Filter::EvenOdd
         | Filter::CsvTranspose { .. }
         | Filter::X86Bcj => orig_len,
+        // Prefix transpose adds one mask bit per complete line (at most
+        // ceil(rows/8) bytes) and never removes bytes.
+        Filter::PrefixTranspose { .. } => orig_len
+            .saturating_add(orig_len / 8)
+            .saturating_add(64),
         Filter::Numbers(w) => orig_len.saturating_mul(w as usize + 1).saturating_add(64),
         Filter::Transpose { width, .. } => {
             orig_len.saturating_mul(width as usize + 1).saturating_add(64)
@@ -5285,16 +5314,17 @@ mod tests {
         for i in 1..2000 {
             lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
         }
-        match p.prefilter(&lined) {
-            // Uniform line structure upgrades to Transpose (pad-then-transpose
-            // strictly extends numbers padding); the width clamp still holds.
-            Filter::Transpose { width, stride, head: _, .. } => {
-                assert!((2..=32).contains(&width), "width {width} outside clamp");
-                assert!(stride >= 2, "stride {stride} degenerate");
-            }
-            Filter::None => panic!("numbers gate must fire on line-numbered text"),
-            f => panic!("unexpected filter {f:?}"),
-        }
+        // The gate returns every candidate it wants to fire; the trial picks the
+        // smallest winner. Uniform line structure upgrades to Transpose
+        // (pad-then-transpose strictly extends numbers padding); the width
+        // clamp still holds.
+        let lined_cands = p.prefilter_candidates(&lined);
+        assert!(
+            lined_cands
+                .iter()
+                .any(|f| matches!(f, Filter::Transpose { width, stride, head: _, .. } if (2..=32).contains(width) && *stride >= 2)),
+            "line-numbered text must offer Transpose, got {lined_cands:?}"
+        );
         // Digit-dense but NON-uniform lines keep plain Numbers (transpose
         // declines; the idea-82 behavior is preserved exactly). Multi-digit
         // runs throughout so the density gate fires; alternating templates so
@@ -5305,10 +5335,13 @@ mod tests {
             ragged.extend_from_slice(format!("record-{n}-x\n").as_bytes());
             ragged.extend_from_slice(format!("rec{n}: {}\n", "y".repeat(i % 37)).as_bytes());
         }
-        match p.prefilter(&ragged) {
-            Filter::Numbers(w) => assert!((2..=32).contains(&w), "width {w} outside clamp"),
-            f => panic!("ragged digit data must stay Numbers, got {f:?}"),
-        }
+        let ragged_cands = p.prefilter_candidates(&ragged);
+        assert!(
+            ragged_cands
+                .iter()
+                .any(|f| matches!(f, Filter::Numbers(w) if (2..=32).contains(w))),
+            "ragged digit data must offer Numbers, got {ragged_cands:?}"
+        );
         // Random bytes (~4% digits, runs of ~1) and digit-sparse prose stay off.
         // (Note: sample_text() is line-numbered ["line {i}: ..."] and DOES fire
         // the gate legitimately â€” it has the same structure as the repetitive
@@ -5320,10 +5353,18 @@ mod tests {
                 (x >> 24) as u8
             })
             .collect();
-        assert!(p.prefilter(&random).is_none(), "random must not trigger numbers");
+        assert!(
+            !p.prefilter_candidates(&random)
+                .iter()
+                .any(|f| matches!(f, Filter::Numbers(_))),
+            "random must not trigger numbers"
+        );
         let prose = b"The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. ".repeat(2000);
-        assert!(p.prefilter(&prose).is_none(), "digit-free prose must not trigger numbers");
-        assert!(p.prefilter(&[]).is_none());
+        assert!(
+            p.prefilter_candidates(&prose).is_empty(),
+            "digit-free prose must not trigger numbers"
+        );
+        assert!(p.prefilter_candidates(&[]).is_empty());
     }
 
     #[test]
@@ -5376,14 +5417,14 @@ mod tests {
         for i in 1..2000 {
             lined.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
         }
-        match p.prefilter(&lined) {
-            Filter::Transpose { width, stride, head, .. } => {
-                assert!((2..=32).contains(&width));
-                assert!(stride >= 2 && stride <= crate::filters::MAX_TRANSPOSE_STRIDE as u32);
-                assert!(head < stride);
-            }
-            f => panic!("uniform lines must transpose, got {f:?}"),
-        }
+        // Uniform line structure must offer Transpose (pad-then-transpose extends
+        // numbers padding); the width clamp still holds. The gate now returns
+        // every candidate, so check the list rather than the first pick.
+        let lined_cands = p.prefilter_candidates(&lined);
+        assert!(
+            lined_cands.iter().any(|f| matches!(f, Filter::Transpose { ref width, ref stride, ref head, .. } if (2..=32).contains(width) && *stride >= 2 && *stride <= crate::filters::MAX_TRANSPOSE_STRIDE as u32 && *head < *stride)),
+            "uniform lines must offer Transpose, got {lined_cands:?}"
+        );
     }
 
     #[test]

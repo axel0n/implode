@@ -95,6 +95,21 @@ pub enum Filter {
     /// scanner skips those bytes, so encode and decode visit identical
     /// positions. No parameters: the chunk start is the origin.
     X86Bcj,
+    /// Transpose the first `width` bytes of every complete line.
+    ///
+    /// Logs and other line-oriented records repeat a fixed-width prefix (a
+    /// timestamp, pid/tid, level) while the message varies. Row-major, the
+    /// prefix sits at a different offset in every line, so LZ sees only the
+    /// short repeats inside each prefix. Taking the prefix column-major turns
+    /// each prefix byte into a long, slowly varying run and leaves the message
+    /// line-major, where it still matches normally.
+    ///
+    /// `width == 0` is the gate's "try several widths" marker; the trial
+    /// replaces it with a concrete width before anything is written. Lines
+    /// shorter than `width` are marked in `mask` and copied whole into the
+    /// message section, so blank/short lines do not disable the filter.
+    /// `head`/`tail` are the partial first/last lines at a chunk boundary.
+    PrefixTranspose { width: u32, rows: u32, head: u32, tail: u32, mask: Vec<u8> },
 }
 
 impl Filter {
@@ -117,6 +132,7 @@ impl Filter {
             Filter::EvenOdd => 0,
             Filter::CsvTranspose { .. } => 0,
             Filter::X86Bcj => 0,
+            Filter::PrefixTranspose { .. } => 0,
         }
     }
 
@@ -139,6 +155,8 @@ impl Filter {
             Filter::CsvTranspose { .. } => 0,
             // Tag 6; same.
             Filter::X86Bcj => 0,
+            // Tag 7; same.
+            Filter::PrefixTranspose { .. } => 0,
         }
     }
 
@@ -171,6 +189,7 @@ impl Filter {
             Filter::EvenOdd => apply_even_odd(data),
             Filter::CsvTranspose { .. } => apply_csv_transpose(data),
             Filter::X86Bcj => apply_x86_bcj(data),
+            Filter::PrefixTranspose { width, .. } => apply_prefix_transpose(data, *width as usize),
         }
     }
 
@@ -196,6 +215,14 @@ impl Filter {
                 *tail as usize,
             ),
             Filter::X86Bcj => Ok(undo_x86_bcj(data)),
+            Filter::PrefixTranspose { width, rows, head, tail, mask } => undo_prefix_transpose(
+                data,
+                *width as usize,
+                *rows as usize,
+                *head as usize,
+                *tail as usize,
+                mask,
+            ),
         }
     }
 }
@@ -231,6 +258,15 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *tail);
         }
         Filter::X86Bcj => out.push(6),
+        Filter::PrefixTranspose { width, rows, head, tail, mask } => {
+            out.push(7);
+            put_u32_varint(out, *width);
+            put_u32_varint(out, *rows);
+            put_u32_varint(out, *head);
+            put_u32_varint(out, *tail);
+            put_u32_varint(out, mask.len() as u32);
+            out.extend_from_slice(mask);
+        }
     }
 }
 
@@ -320,6 +356,27 @@ pub fn read_filter_header(b: &[u8]) -> crate::Result<(Filter, &[u8])> {
             Ok((Filter::CsvTranspose { head, rows, cols, tail }, &b[i..]))
         }
         6 => Ok((Filter::X86Bcj, &b[1..])),
+        7 => {
+            let mut i = 1usize;
+            let width = get_u32_varint(b, &mut i, "prefix width")?;
+            let rows = get_u32_varint(b, &mut i, "prefix rows")?;
+            let head = get_u32_varint(b, &mut i, "prefix head")?;
+            let tail = get_u32_varint(b, &mut i, "prefix tail")?;
+            let mask_len = get_u32_varint(b, &mut i, "prefix mask")? as usize;
+            if width == 0 || width > 4096 || rows < 2 {
+                return Err(crate::format_err("prefix layout out of range"));
+            }
+            let want = (rows as usize + 7) / 8;
+            if mask_len != 0 && mask_len != want {
+                return Err(crate::format_err("prefix mask length mismatch"));
+            }
+            if i + mask_len > b.len() {
+                return Err(crate::format_err("truncated prefix mask"));
+            }
+            let mask = b[i..i + mask_len].to_vec();
+            i += mask_len;
+            Ok((Filter::PrefixTranspose { width, rows, head, tail, mask }, &b[i..]))
+        }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -834,6 +891,203 @@ fn undo_csv_transpose(
     Ok(out)
 }
 
+/// Split a chunk into the partial first line (`head`), complete lines, and the
+/// partial last line (`tail`), and record which complete lines are at least
+/// `width` bytes long.
+///
+/// Returns `None` when the chunk has fewer than two complete lines or when no
+/// line can contribute a prefix (a width that fits nothing cannot help).
+fn prefix_layout(
+    data: &[u8],
+    width: usize,
+) -> Option<(usize, usize, usize, Vec<u8>, usize)> {
+    if width == 0 || width > 4096 || data.len() > u32::MAX as usize {
+        return None;
+    }
+    let first_nl = data.iter().position(|&b| b == b'\n')?;
+    let last_nl = data.iter().rposition(|&b| b == b'\n')?;
+    if last_nl <= first_nl {
+        return None;
+    }
+    let head = first_nl + 1;
+    let tail = data.len() - (last_nl + 1);
+    let region = &data[head..=last_nl];
+    let mut rows = 0usize;
+    let mut long = 0usize;
+    let mut start = 0usize;
+    let mut mask: Vec<u8> = Vec::new();
+    let mut last_line_len = 0usize;
+    for (i, &b) in region.iter().enumerate() {
+        if b != b'\n' {
+            continue;
+        }
+        let line_len = i - start;
+        last_line_len = line_len;
+        if rows % 8 == 0 {
+            mask.push(0);
+        }
+        if line_len >= width {
+            long += 1;
+            *mask.last_mut().expect("mask byte") |= 1 << (rows % 8);
+        }
+        rows += 1;
+        start = i + 1;
+    }
+    // If the region ends with a newline AND the last line was empty
+    // (length 0), that means there's a phantom empty line after the
+    // final newline (e.g., a trailing newline on a file that already
+    // had complete lines). Exclude that phantom line.
+    if start == region.len() && rows > 0 && last_line_len == 0 {
+        rows -= 1;
+        // Remove the mask bit for the phantom empty line.
+        let byte_idx = rows / 8;
+        let bit_idx = rows % 8;
+        if byte_idx < mask.len() {
+            mask[byte_idx] &= !(1 << bit_idx);
+            if mask[byte_idx] == 0 && byte_idx == mask.len() - 1 {
+                mask.pop();
+            }
+        }
+    }
+    if rows < 2 || long == 0 {
+        return None;
+    }
+    // All-long is the common case (logs); the decoder reads an empty mask as
+    // "every complete line has a prefix" and the header loses nothing.
+    if long == rows {
+        mask.clear();
+    }
+    Some((head, rows, tail, mask, long))
+}
+
+/// Build a concrete [`Filter::PrefixTranspose`] for `data` at `width`, or
+/// `None` when the layout cannot support it.
+pub(crate) fn prefix_filter_for(data: &[u8], width: u32) -> Option<Filter> {
+    let (head, rows, tail, mask, _) = prefix_layout(data, width as usize)?;
+    Some(Filter::PrefixTranspose {
+        width,
+        rows: rows as u32,
+        head: head as u32,
+        tail: tail as u32,
+        mask,
+    })
+}
+
+/// Candidate gate for [`Filter::PrefixTranspose`]. The real width comes from a
+/// small trial; this only rejects chunks that are not line-oriented enough to
+/// bother with one.
+pub fn prefix_transpose_gate(data: &[u8]) -> Option<Filter> {
+    if data.len() < 4096 || data.len() > u32::MAX as usize {
+        return None;
+    }
+    if data.iter().filter(|&&b| b == b'\n').count() < 8 {
+        return None;
+    }
+    Some(Filter::PrefixTranspose {
+        width: 0,
+        rows: 0,
+        head: 0,
+        tail: 0,
+        mask: Vec::new(),
+    })
+}
+
+/// Transpose the first `width` bytes of every complete line; copy `head`, the
+/// per-line remainders, and `tail` verbatim. Output is the input plus the mask
+/// (one bit per complete line), so it is never smaller by construction; the
+/// win comes from what the LZ stage does with the columns.
+fn apply_prefix_transpose(data: &[u8], width: usize) -> Vec<u8> {
+    let (head, rows, tail, mask, _) = match prefix_layout(data, width) {
+        Some(v) => v,
+        None => return data.to_vec(),
+    };
+    let last_nl = data.len() - tail - 1;
+    let region = &data[head..=last_nl];
+    let lines: Vec<&[u8]> = region.split(|&b| b == b'\n').take(rows).collect();
+    let mut out = Vec::with_capacity(data.len() + mask.len());
+    out.extend_from_slice(&data[..head]);
+    out.extend_from_slice(&mask);
+    for j in 0..width {
+        for line in &lines {
+            if line.len() >= width {
+                out.push(line[j]);
+            }
+        }
+    }
+    for line in &lines {
+        if line.len() >= width {
+            out.extend_from_slice(&line[width..]);
+        } else {
+            out.extend_from_slice(line);
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice(&data[data.len() - tail..]);
+    debug_assert_eq!(out.len(), data.len() + mask.len());
+    out
+}
+
+/// Exact inverse of [`apply_prefix_transpose`]. The layout comes from the chunk
+/// header; corrupt params are a format error, never silent garbage.
+fn undo_prefix_transpose(
+    data: &[u8],
+    width: usize,
+    rows: usize,
+    head: usize,
+    tail: usize,
+    mask: &[u8],
+) -> crate::Result<Vec<u8>> {
+    if width == 0 || width > 4096 || rows < 2 || head > data.len() || tail > data.len() - head {
+        return Err(crate::format_err("prefix layout outside chunk"));
+    }
+    let want_mask = (rows + 7) / 8;
+    if !mask.is_empty() && mask.len() != want_mask {
+        return Err(crate::format_err("prefix mask length mismatch"));
+    }
+    let all_long = mask.is_empty();
+    let mut long = 0usize;
+    for i in 0..rows {
+        if all_long || mask[i / 8] & (1 << (i % 8)) != 0 {
+            long += 1;
+        }
+    }
+    let col_start = head + mask.len();
+    let col_bytes = width
+        .checked_mul(long)
+        .ok_or_else(|| crate::format_err("prefix column size overflow"))?;
+    let col_end = col_start
+        .checked_add(col_bytes)
+        .ok_or_else(|| crate::format_err("prefix column end overflow"))?;
+    if col_end > data.len() - tail {
+        return Err(crate::format_err("prefix columns outside chunk"));
+    }
+    let cols = &data[col_start..col_end];
+    let rem = &data[col_end..data.len() - tail];
+    let mut lines: Vec<Vec<u8>> = (0..rows).map(|_| Vec::with_capacity(width)).collect();
+    let mut ci = 0usize;
+    for _ in 0..width {
+        for (i, line) in lines.iter_mut().enumerate() {
+            if all_long || mask[i / 8] & (1 << (i % 8)) != 0 {
+                line.push(cols[ci]);
+                ci += 1;
+            }
+        }
+    }
+    let parts: Vec<&[u8]> = rem.split(|&b| b == b'\n').collect();
+    if parts.len() != rows + 1 || !parts[rows].is_empty() {
+        return Err(crate::format_err("prefix remainder row count mismatch"));
+    }
+    let mut out = Vec::with_capacity(data.len() - mask.len());
+    out.extend_from_slice(&data[..head]);
+    for (line, part) in lines.iter_mut().zip(parts.iter()) {
+        line.extend_from_slice(part);
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(&data[data.len() - tail..]);
+    Ok(out)
+}
+
 /// Detect x86 code worth trying [`Filter::X86Bcj`] on.
 ///
 /// ELF and PE headers are the strong signal, but only chunk zero has them. Later
@@ -1081,9 +1335,54 @@ mod tests {
     }
 
     #[test]
+    fn prefix_transpose_round_trips_long_and_short_lines() {
+        // Partial first/last lines (chunk boundaries), a short line that cannot
+        // contribute a prefix, and ordinary log rows.
+        let data = b"partial-head\n\
+2026-01-01 00:00:01 INFO alpha one\n\
+2026-01-01 00:00:02 INFO beta two\n\
+x\n\
+2026-01-01 00:00:03 WARN gamma three\n\
+2026-01-01 00:00:04 INFO delta four\n\
+partial-tail";
+        let f = prefix_filter_for(data, 16).expect("prefix filter");
+        let t = f.apply(data);
+        let Filter::PrefixTranspose { mask, .. } = &f else { unreachable!() };
+        assert_eq!(t.len(), data.len() + mask.len());
+        assert!(!mask.is_empty(), "the short line must be marked");
+        assert_eq!(f.undo(&t).unwrap(), data);
+        // And the prefix really is column-major: the first prefix byte of
+        // every long line forms one run right after the head and mask.
+        let base = b"partial-head\n".len() + mask.len();
+        assert_eq!(&t[base..base + 4], b"2222");
+    }
+
+    #[test]
+    fn prefix_transpose_omits_an_all_long_mask() {
+        let data = b"h\n\
+2026-01-01 00:00:01 INFO alpha one\n\
+2026-01-01 00:00:02 INFO beta two\n\
+2026-01-01 00:00:03 WARN gamma three\n\
+t";
+        let f = prefix_filter_for(data, 8).expect("prefix filter");
+        let Filter::PrefixTranspose { mask, .. } = &f else { unreachable!() };
+        assert!(mask.is_empty());
+        let t = f.apply(data);
+        assert_eq!(t.len(), data.len());
+        assert_eq!(f.undo(&t).unwrap(), data);
+    }
+
+    #[test]
     fn filter_header_round_trips() {
         let csv = Filter::CsvTranspose { head: 17, rows: 300, cols: 9, tail: 4 };
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj] {
+        let prefix = Filter::PrefixTranspose {
+            width: 16,
+            rows: 3,
+            head: 1,
+            tail: 2,
+            mask: vec![0b101],
+        };
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
