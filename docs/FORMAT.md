@@ -212,12 +212,34 @@ One tag byte, then the filter's parameters as varints:
 | 2 | fixed-width numbers | width, `1..=255` |
 | 3 | numbers + transpose | width `1..=255`, stride `≥ 2`, head length |
 | 4 | even/odd byte planes | — |
+| 5 | CSV columnar | head length, complete rows, complete columns, tail length |
+| 6 | x86 branch conversion (E8/E9) | — |
+| 7 | line-prefix transpose | width, complete rows, head length, tail length, mask length, mask bytes |
 
 The tag byte was written even by version-1 payloads, but versions < 5 only accept tag 0, and
 the transpose filter requires version ≥ 6 (its table layout did not exist before). Tag 4 is
 the reversible `out = data[0::2] ++ data[1::2]` split used for UTF-16 text: it separates the
 zero high-byte plane from the character plane, carries no parameters, and is
 length-preserving. Old readers reject it as an unknown tag rather than misreading the payload.
+
+**Tag 5 (CSV columnar)**: every complete row is split on `,` and the fields are emitted column by
+column (fields inside a column separated by `,`, columns separated by `0x00`). Commas and row
+newlines are replaced exactly, so the transform is length-preserving. The leading partial row
+(`head`) and trailing partial row (`tail`) are copied verbatim: chunk boundaries are not row
+boundaries. Quoted fields and NUL bytes are rejected by the gate.
+
+**Tag 6 (x86 BCJ)**: the 32-bit relative operand of every `E8`/`E9` (call/jmp) is rewritten as an
+offset from the start of this chunk by adding the instruction position. Decoding subtracts the
+same position. Only the four operand bytes change and the scanner skips them, so encode and
+decode visit identical positions. No parameters: the chunk start is the origin.
+
+**Tag 7 (line-prefix transpose)**: the first `width` bytes of every complete line are taken
+column-major; the message remainders stay line-major. Lines shorter than `width` are marked in a
+bit mask (`mask_len = ceil(rows/8)`, empty when every line is long enough) and copied whole into
+the message section. The leading partial line (`head`) and trailing partial line (`tail`) are
+copied verbatim: chunk boundaries are not line boundaries. Output is the input plus the mask
+bytes, so it never shrinks by construction; the win comes from what the LZ stage does with the
+columns. Old readers reject it as an unknown tag.
 
 ### 2.5 Streams
 

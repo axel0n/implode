@@ -6,6 +6,40 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-24: v3 size push — CSV, BCJ, Line-Prefix Transpose, 32 MiB serial chunks
+
+Goal: format v3 size push. zstd 1.5.7 baseline frozen in `bench-cache/zstd-t1-9.json` (`12,757,301 B`).
+Corpus: T1, 14 files, `-j1`.
+
+Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`.
+
+Key changes in this pass:
+- **CSV Columnar Filter (tag 5)**: Transposes rectangular CSV data column-major.
+- **x86 BCJ Filter (tag 6)**: Relative call/jmp operand normalization for executables.
+- **Line-Prefix Transpose Filter (tag 7)**: Transposes the fixed-width prefix (timestamp, pid, tid, level) of log lines.
+- **32 MiB Serial Chunks**: Streaming encoder keeps serial streams in a single chunk up to 32 MiB (was 4 MiB).
+- **Multi-Candidate Prefilter Trial**: `prefilter_candidates` returns every gate that fires; trial encodes each and keeps the best winner.
+
+| file | implode | zstd | delta |
+|---|---:|---:|---:|
+| exe__git.elf | 1,900,999 | 2,136,992 | −11.04% |
+| exe__notepad.exe | 195,521 | 202,890 | −3.63% |
+| ghcn-centralpark.dly | 538,569 | 629,420 | −14.43% |
+| github-2012-01-01-0.json | 237,140 | 251,543 | −5.73% |
+| iem-nyc-2023.csv | 304,607 | 375,623 | −18.91% |
+| logs__android.log | 379,256 | 541,430 | **−29.95%** |
+| logs__apache.log | 171,212 | 209,083 | −18.11% |
+| logs__linux.log | 138,635 | 174,054 | **−20.35%** |
+| logs__mac.log | 197,243 | 250,772 | **−21.35%** |
+| owid-co2.csv | 1,705,776 | 2,340,827 | **−27.13%** |
+| owid-energy.csv | 1,705,719 | 2,211,624 | **−22.87%** |
+| text__dictsrctext.bin | 592,351 | 638,466 | −7.22% |
+| text__enwik8-10m.bin | 2,384,051 | 2,644,556 | −9.85% |
+| text__sourcetree.tar | 145,440 | 150,021 | −3.05% |
+| **TOTAL** | **10,596,519** | **12,757,301** | **−16.94%** |
+
+Gate: `python scripts/size_gate.py --level 4 --verify` (exit 0). All 14 files pass and verify round-trip.
+
 ## 2026-10-22: v2 size gate — every T1 file below `zstd -9`
 
 Goal: format v2, size only. zstd 1.5.7 was measured once (`-9 -T1`) and frozen in
