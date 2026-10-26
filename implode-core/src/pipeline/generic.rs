@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 15;
+const CHUNK_VERSION: u8 = 17;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -149,6 +149,13 @@ const MODE_LIT_MIX3: u8 = 1 << 7;
 const CHUNK_VERSION_MIX: u8 = 14;
 /// Version written when the 3-model mixed literal model is used (v15).
 const CHUNK_VERSION_MIX3: u8 = 15;
+
+/// Adaptive offset low-nibble stream (v16).
+const CHUNK_VERSION_LOW: u8 = 16;
+    /// Chunk version that adds the `Deint` (UTF-16 plane split) wrapper and the
+    /// plain prefix split (tag 11). Old chunks stay decodable; the version
+    /// guards below reject these filters on older chunks.
+    pub const CHUNK_VERSION_DEINT: u8 = 17;
 /// Version written when adaptive length/offset streams are used (v12).
 const CHUNK_VERSION_ADAPT2: u8 = 12;
 /// Version written when adaptive literals use the richer exact-previous-byte context (v13).
@@ -492,7 +499,16 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // nearly free and already captures most of the win.
         Mode::Fast => (1u32, false),
         // Balanced: 3 context bits (2 from the previous byte + the flag).
-        Mode::Balanced => (3, true),
+        // `IMPLODE_LIT_CTX` is a measurement-only override for context sweeps;
+        // production never sets it.
+        Mode::Balanced => (
+            std::env::var("IMPLODE_LIT_CTX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map(|v: u32| v.min(8))
+                .unwrap_or(3),
+            true,
+        ),
         // Neutron: order-1 with 4 context bits for now (3 from the previous byte
         // + the flag). Order-2 (6 bits, idea E4) is implemented and proven correct
         // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text â€”
@@ -597,6 +613,7 @@ pub struct Stats {
     pub stream_len: u64,
     pub stream_off: u64,
     pub stream_rep: u64,
+    pub stream_low: u64,
     pub stream_bits: u64,
     /// Histogram of `offset & 15` over explicit-distance matches (idea 68).
     /// The low nibble rides raw (4 bits per match, no model); if a few values
@@ -635,6 +652,10 @@ struct Hist {
     /// stream (chunk v2), so the DP prices each kind against its own table.
     len_rep: [u32; LEN_ALPHABET],
     off: Vec<[u32; OFF_ALPHABET]>,
+    /// Low 4 bits of explicit distances (v16). Skewed on line-structured data,
+    /// where the stride repeats, so they get their own adaptive model instead of
+    /// riding raw.
+    off_low: [u32; 16],
     n_ctx: usize,
 }
 
@@ -646,6 +667,7 @@ impl Hist {
             len_new: [0; LEN_ALPHABET],
             len_rep: [0; LEN_ALPHABET],
             off: vec![[0u32; OFF_ALPHABET]; OFF_CTX_ROWS],
+            off_low: [0; 16],
             n_ctx,
         }
     }
@@ -670,8 +692,9 @@ impl Hist {
             Seq::New(len, off) => {
                 self.flag[flags::MATCH_NEW as usize] += 1;
                 self.add_len(len, false);
-                let (code, _, _) = off_encode(off);
+                let (code, low, _) = off_encode(off);
                 self.off[off_ctx(*prev_off)][code] += 1;
+                self.off_low[low as usize] += 1;
                 *prev_off = off;
                 *prev_was_lit = false;
             }
@@ -699,8 +722,9 @@ impl Hist {
             Seq::Ldm(len, off) => {
                 self.flag[flags::MATCH_LDM as usize] += 1;
                 self.add_len(len, false);
-                let (code, _, _) = off_encode(off);
+                let (code, low, _) = off_encode(off);
                 self.off[off_ctx(*prev_off)][code] += 1;
+                self.off_low[low as usize] += 1;
                 *prev_off = off;
                 *prev_was_lit = false;
             }        }
@@ -807,6 +831,8 @@ struct Models {
     /// (measured +38-62% on repetitive). Transmitted once per chunk; see `write`.
     len_rep: Model,
     off: Vec<Model>,
+    /// Adaptive model for the low 4 bits of an explicit distance (v16).
+    off_low: Model,
     /// Prices for the optimal parser.
     price_flag: Vec<f64>,
     price_lit: Vec<f64>,
@@ -818,6 +844,8 @@ struct Models {
     /// order-1 context a new distance will be coded in. The mean over contexts is the
     /// least-wrong estimate; the per-context rows are deliberately not kept.
     price_off_avg: Vec<f64>,
+    /// Per-symbol price of the adaptive low-nibble model.
+    price_off_low: Vec<f64>,
     n_ctx: usize,
 }
 
@@ -889,6 +917,8 @@ impl Models {
         let flag = Model::from_histogram(flags::N, &h.flag);
         let len_new = Model::from_histogram(LEN_ALPHABET, &h.len_new);
         let len_rep = Model::from_histogram(LEN_ALPHABET, &h.len_rep);
+        let off_low = Model::from_histogram(16, &h.off_low);
+        let price_off_low: Vec<f64> = (0..16).map(|s| off_low.price_bits(s)).collect();
         let price_flag: Vec<f64> = (0..flags::N).map(|s| flag.price_bits(s)).collect();
         let price_len_new: Vec<f64> = (0..LEN_ALPHABET).map(|s| len_new.price_bits(s)).collect();
         let price_len_rep: Vec<f64> = (0..LEN_ALPHABET).map(|s| len_rep.price_bits(s)).collect();
@@ -899,11 +929,13 @@ impl Models {
             len_new,
             len_rep,
             off: off_models,
+            off_low,
             price_flag,
             price_lit,
             price_len_new,
             price_len_rep,
             price_off_avg,
+            price_off_low,
             n_ctx,
         }
     }
@@ -934,6 +966,7 @@ impl Models {
         for m in &self.off {
             m.write(out);
         }
+        self.off_low.write(out);
     }
 }
 
@@ -957,8 +990,10 @@ impl Models {
 
     #[inline]
     fn price_off(&self, off: u32) -> f64 {
-        let (code, _, _) = off_encode(off);
-        self.price_off_avg[code] + (OFF_LOW_BITS + off_extra_bits(code)) as f64
+        let (code, low, _) = off_encode(off);
+        self.price_off_avg[code]
+            + self.price_off_low[low as usize]
+            + off_extra_bits(code) as f64
     }
 
     #[inline]
@@ -1139,7 +1174,8 @@ impl GenericTextBinaryPipeline {
         // `IMPLODE_Q3_ITERS` caps the count, `IMPLODE_Q3_MIN_GAIN` overrides the bar,
         // `IMPLODE_Q3_PATIENCE` overrides the consecutive-dip patience,
         // `IMPLODE_Q3_TRACE=1` prints each iteration's size/gain to stderr.
-        if mode == Mode::Neutron
+        if (mode == Mode::Neutron
+            || (mode == Mode::Balanced && params.level >= 4))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
@@ -1291,6 +1327,28 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         const SAMPLE: usize = 64 << 10;
         const MAX_WIDTH: u32 = 32;
         let mut candidates: Vec<Filter> = Vec::new();
+        // UTF-16 is the one text layout the byte-oriented LZ path cannot see:
+        // every character alternates with a zero byte, so matches stop at one
+        // code unit. Splitting the byte planes is a *normalisation*, not a
+        // competing transform: it has to happen before the line/CSV/prefix
+        // gates so those gates see 8-bit text at all. Each candidate below is
+        // `Deint(inner)`; the trial picks the inner transform on the split
+        // bytes, and `Deint(None)` covers the old standalone EvenOdd case.
+        if crate::filters::even_odd_gate(data).is_some() {
+            let head = &data[..data.len().min(SAMPLE)];
+            let split = crate::filters::Filter::EvenOdd.apply(head);
+            candidates.push(Filter::Deint(Box::new(Filter::None)));
+            if let Some(f) = crate::filters::csv_transpose_gate(&split) {
+                candidates.push(Filter::Deint(Box::new(f)));
+            }
+            if let Some(f) = crate::filters::prefix_split_gate(&split) {
+                candidates.push(Filter::Deint(Box::new(f)));
+            }
+            if let Some(f) = crate::filters::indent_strip_gate(&split) {
+                candidates.push(Filter::Deint(Box::new(f)));
+            }
+            return candidates;
+        }
         // CSV columns are the highest-yield layout the byte-oriented LZ path
         // cannot see: row-major puts a country/year/value at a different offset
         // on every line, so the matcher only finds short repeats. Column-major
@@ -1300,25 +1358,29 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
             candidates.push(f);
         }
         // Line-oriented data (logs, records) hides a fixed-width prefix at a
-        // different offset on every line. The prefix transpose is trial-gated
-        // because the width is data-dependent; text that does not benefit is
-        // rejected on the sample. It is tried before EvenOdd: on syslog the
-        // UTF-16 gate fires first and would never let the prefix transpose see
-        // the data, even though the prefix wins by 20%.
-        if let Some(f) = crate::filters::prefix_transpose_gate(data) {
+        // different offset on every line. Moving that prefix into its own
+        // block is trial-gated because the width is data-dependent; text that
+        // does not benefit is rejected on the sample. The plain split measures
+        // 10-20% better than the column-major transpose on the T1 syslogs, so
+        // it is the candidate the trial sees.
+        if let Some(f) = crate::filters::prefix_split_gate(data) {
             candidates.push(f);
         }
-        // UTF-16 is the one text layout the byte-oriented LZ path cannot see:
-        // every character alternates with a zero byte, so matches stop at one
-        // code unit. Splitting the byte planes turns that into 8-bit text plus
-        // a zero run. The trial below is the verdict, so a misdetection only
-        // costs the trial encode.
-        if let Some(f) = crate::filters::even_odd_gate(data) {
+        // Indentation is the text analogue of the log prefix: every line's
+        // leading spaces sit at a different column, so the matcher only sees
+        // the short repeats inside each indent. Stripping them turns every
+        // message into a column-0 line. The trial is the verdict.
+        if let Some(f) = crate::filters::indent_strip_gate(data) {
             candidates.push(f);
         }
         if let Some(f) = crate::filters::x86_bcj_gate(data) {
             candidates.push(f);
         }
+        // Fixed-record column transpose (tag 9) is deliberately not a
+        // candidate: measured on ghcn it costs 195 KiB (689,245 vs 494,107)
+        // because the 31 daily values are correlated within a record and
+        // splitting them destroys the long record-to-record matches. The tag
+        // stays decodable for old chunks.
         if numbers_gate(&data[..data.len().min(SAMPLE)]).is_none() {
             return candidates;
         }
@@ -1654,12 +1716,14 @@ fn new_match_beats_literals(
         pb = b;
         pwl = true;
     }
-    // Match cost: flag + length + order-1 offset symbol + raw offset bits.
-    let (ocode, _, _) = off_encode(off);
+    // Match cost: flag + length + order-1 offset symbol + adaptive low nibble + raw
+    // offset bits.
+    let (ocode, olow, _) = off_encode(off);
     let mcost = models.price_flag[flags::MATCH_NEW as usize]
         + models.price_len_new(len)
         + models.off[off_ctx(prev_off)].price_bits(ocode)
-        + (OFF_LOW_BITS + off_extra_bits(ocode)) as f64;
+        + models.price_off_low[olow as usize]
+        + off_extra_bits(ocode) as f64;
     mcost < lcost
 }
 
@@ -2935,6 +2999,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut low_nibbles: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut bit_enc = BitWriter::new();
 
     let mut prev_was_lit = false;
@@ -2972,7 +3037,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             Seq::New(len, off) => {
                 flags.push(flags::MATCH_NEW as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
-                collect_off(&mut offs, &mut bit_enc, prev_off, off);
+                collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
                 reps.update(off);
                 last_match_off = off;
@@ -3014,7 +3079,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             Seq::Ldm(len, off) => {
                 flags.push(flags::MATCH_LDM as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
-                collect_off(&mut offs, &mut bit_enc, prev_off, off);
+                collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
                 last_match_off = off;
                 has_match = true;
@@ -3400,6 +3465,18 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // Repeat-length stream (written after the offset stream).
     stats.stream_rep += put_stream(&mut out, &rep_out) as u64;
 
+    // Low-nibble stream (v16): one adaptive symbol per explicit distance,
+    // replacing the four raw bits that used to ride the bit stream.
+    let low_out = if low_nibbles.is_empty() {
+        Vec::new()
+    } else {
+        let lows: Vec<usize> = low_nibbles.iter().map(|&n| n as usize).collect();
+        let mut enc = RansEncoder::default();
+        enc.put_run(&lows, |_| &models.off_low);
+        enc.finish()?
+    };
+    stats.stream_low += put_stream(&mut out, &low_out) as u64;
+
     stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
     if tprof {
         eprintln!(
@@ -3461,11 +3538,17 @@ fn collect_len(lens: &mut Vec<u8>, bits: &mut BitWriter, len: u32) {
 }
 
 #[inline]
-fn collect_off(offs: &mut Vec<u16>, bits: &mut BitWriter, prev_off: u32, off: u32) {
+fn collect_off(
+    offs: &mut Vec<u16>,
+    low_nibbles: &mut Vec<u8>,
+    bits: &mut BitWriter,
+    prev_off: u32,
+    off: u32,
+) {
     let (code, low, extra) = off_encode(off);
     debug_assert!((code as usize) < OFF_ALPHABET, "offset code {code} exceeds the alphabet");
     offs.push(pack_ctx(off_ctx(prev_off), code as u16));
-    bits.put(low, OFF_LOW_BITS);
+    low_nibbles.push(low as u8);
     let eb = off_extra_bits(code);
     if eb > 0 {
         bits.put(extra, eb);
@@ -3489,21 +3572,10 @@ fn assemble(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
     out.push(Backend::Rans as u8);
-    let version = if streams.lit_adaptive && streams.lit_mix3 {
-        CHUNK_VERSION_MIX3
-    } else if streams.lit_adaptive && streams.lit_mix {
-        CHUNK_VERSION_MIX
-    } else if streams.lit_adaptive {
-        CHUNK_VERSION_ACTX
-    } else if streams.len_adapt || streams.off_adapt {
-        CHUNK_VERSION_ADAPT2
-    } else if streams.flag_order1 {
-        CHUNK_VERSION_MODES
-    } else if streams.lit_huffman {
-        CHUNK_VERSION_HUFF
-    } else {
-        CHUNK_VERSION_RANS_LIT
-    };
+    // v16 always: every chunk this encoder writes carries the adaptive
+    // low-nibble stream, and the version is what tells the decoder to expect
+    // it. Older versions stay readable.
+    let version = CHUNK_VERSION;
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
@@ -3549,6 +3621,9 @@ fn assemble(
                 m.write(&mut out);
             }
         }
+        // v16: the adaptive low-nibble model is independent of the offset
+        // stream's coder, so it is always present.
+        models.off_low.write(&mut out);
     } else if streams.lit_huffman {
         // v8: the literal section is `varint(n_ctx)` + Huffman code tables, then the
         // usual flag/length/offset models.
@@ -3600,6 +3675,11 @@ struct MetaState<'a> {
     len_new_model: Model,
     len_rep_model: Model,
     off_models: Vec<Model>,
+    /// v16 adaptive model for the low nibble of explicit distances.
+    off_low: Model,
+    /// True when the chunk carries the v16 low-nibble stream.
+    is_low: bool,
+    low_dec: Option<RansDecoder<'a>>,
     len_dec: Option<RansDecoder<'a>>,
     off_dec: Option<RansDecoder<'a>>,
     rep_dec: Option<RansDecoder<'a>>,
@@ -3637,9 +3717,12 @@ impl<'a> MetaState<'a> {
         len_new_model: Model,
         len_rep_model: Model,
         off_models: Vec<Model>,
+        off_low: Model,
+        is_low: bool,
         len_bytes: &'a [u8],
         off_bytes: &'a [u8],
         rep_bytes: &'a [u8],
+        low_bytes: &'a [u8],
         bit_bytes: &'a [u8],
     ) -> Result<Self> {
         // The encoder drops empty streams (a rANS payload needs its 4-byte state word, so
@@ -3678,6 +3761,16 @@ impl<'a> MetaState<'a> {
             len_new_model,
             len_rep_model,
             off_models,
+            off_low,
+            is_low,
+            low_dec: if is_low && !low_bytes.is_empty() {
+                Some(RansDecoder::new(low_bytes)?)
+            } else {
+                if is_low && n_off > 0 {
+                    return Err(Error::CorruptStream("missing low-nibble stream".into()));
+                }
+                None
+            },
             len_dec,
             off_dec,
             rep_dec,
@@ -3737,7 +3830,14 @@ impl<'a> MetaState<'a> {
                     &self.off_models,
                     off_ctx(self.prev_off),
                 )?;
-                let low = self.bit.get(OFF_LOW_BITS)?;
+                let low = if self.is_low {
+                    self.low_dec
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("low-nibble stream exhausted".into()))?
+                        .decode(&self.off_low)? as u32
+                } else {
+                    self.bit.get(OFF_LOW_BITS)?
+                };
                 let eb = off_extra_bits(ocode);
                 let extra = if eb > 0 { self.bit.get(eb)? } else { 0 };
                 let off = off_decode(ocode, low, extra)?;
@@ -3825,6 +3925,9 @@ impl<'a> MetaState<'a> {
             d.expect_end()?;
         }
         if let Some(d) = self.rep_dec.as_ref() {
+            d.expect_end()?;
+        }
+        if let Some(d) = self.low_dec.as_ref() {
             d.expect_end()?;
         }
         Ok(())
@@ -4103,6 +4206,34 @@ fn produce_meta(
 /// metadata is decoded on a producer thread running ahead of the literals and copies
 /// (see [`SeqMeta`]), which pays only when the decoder is not already using the machine's
 /// cores for something else. [`decode_chunk`] is the same thing with the split off.
+/// Upper bound on the bytes a filter may legitimately produce from `orig_len`
+/// input bytes. The decoder errors out past this before allocating, so a
+/// corrupt chunk cannot turn a small `orig_len` into an unbounded expansion.
+fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
+    match filter {
+        Filter::None
+        | Filter::Delta(_)
+        | Filter::EvenOdd
+        | Filter::CsvTranspose { .. }
+        | Filter::X86Bcj
+        | Filter::RecordTranspose { .. } => orig_len,
+        // Prefix transpose adds one mask bit per complete line (at most
+        // ceil(rows/8) bytes) and never removes bytes.
+        Filter::PrefixTranspose { .. } | Filter::PrefixSplit { .. } => {
+            orig_len.saturating_add(orig_len / 8).saturating_add(64)
+        }
+        // Indent strip removes the leading spaces of every line, so the
+        // decoded filtered stream is at most orig_len.
+        Filter::IndentStrip { .. } => orig_len,
+        Filter::Numbers(w) => orig_len.saturating_mul(*w as usize + 1).saturating_add(64),
+        Filter::Transpose { width, .. } => {
+            orig_len.saturating_mul(*width as usize + 1).saturating_add(64)
+        }
+        // The plane split is length-preserving, so the inner bound stands.
+        Filter::Deint(inner) => max_filtered_len(inner, orig_len),
+    }
+}
+
 pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> Result<(Vec<u8>, Stats)> {
     // `IMPLODE_DEC_PIPE` overrides the caller, for measurement: 0 forces inline, 1 puts the
     // metadata in batches on this thread (which is how the split is measured), 2 forces the
@@ -4158,6 +4289,12 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     }
     if version < 6 && matches!(filter, Filter::Transpose { .. }) {
         return Err(Error::CorruptStream("transpose filter needs chunk version 6".into()));
+    }
+    if version < 17 && matches!(filter, Filter::PrefixSplit { .. }) {
+        return Err(Error::CorruptStream("prefix split filter needs chunk version 17".into()));
+    }
+    if version < 17 && matches!(filter, Filter::Deint(_)) {
+        return Err(Error::CorruptStream("deint filter needs chunk version 17".into()));
     }
 
     if !(3..=8).contains(&min_match) {
@@ -4280,6 +4417,16 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         }
         v
     };
+    let off_low_model = if version >= CHUNK_VERSION_LOW {
+        let (m, rest) = Model::read_split(p)?;
+        if m.alphabet != 16 {
+            return Err(Error::CorruptStream("bad low-nibble model alphabet".into()));
+        }
+        p = rest;
+        m
+    } else {
+        Model::from_histogram(16, &[1u32; 16])
+    };
 
     // Streams: version 1 carries five (flag/lit/len/off/bits) with one merged
     // length model; version 2 carries six, splitting repeat lengths into their
@@ -4292,12 +4439,17 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // lifetime. The v1 arm takes from an empty literal (no bytes consumed) and
     // then reads the bit stream from `p` â€” same shape as the v2 arm.
     let empty: &[u8] = &[];
-    let (rep_bytes, bit_bytes): (&[u8], &[u8]) = if is_v2 {
+    let (rep_bytes, low_bytes, bit_bytes): (&[u8], &[u8], &[u8]) = if is_v2 {
         let r = take_stream(&mut p)?;
+        let l = if version >= CHUNK_VERSION_LOW {
+            take_stream(&mut p)?
+        } else {
+            empty
+        };
         let b = take_stream(&mut p)?;
-        (r, b)
+        (r, l, b)
     } else {
-        (empty, take_stream(&mut p)?)
+        (empty, empty, take_stream(&mut p)?)
     };
     if !p.is_empty() {
         return Err(Error::CorruptStream("trailing bytes after chunk streams".into()));
@@ -4400,9 +4552,12 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         len_new_model,
         len_rep_model,
         off_models,
+        off_low_model,
+        version >= CHUNK_VERSION_LOW,
         len_bytes,
         off_bytes,
         rep_bytes,
+        low_bytes,
         bit_bytes,
     )?;
     // Pass 2: literals and copies.
@@ -4417,22 +4572,7 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // exact bound; the numbers filter adds at most W+1 output bytes per input byte (marker +
     // full pad). Transpose permutes the padded stream, so the same W+1 bound covers it
     // exactly. (Saturating: a corrupt orig_len must error here, never wrap.)
-    let max_out = match filter {
-        Filter::None
-        | Filter::Delta(_)
-        | Filter::EvenOdd
-        | Filter::CsvTranspose { .. }
-        | Filter::X86Bcj => orig_len,
-        // Prefix transpose adds one mask bit per complete line (at most
-        // ceil(rows/8) bytes) and never removes bytes.
-        Filter::PrefixTranspose { .. } => orig_len
-            .saturating_add(orig_len / 8)
-            .saturating_add(64),
-        Filter::Numbers(w) => orig_len.saturating_mul(w as usize + 1).saturating_add(64),
-        Filter::Transpose { width, .. } => {
-            orig_len.saturating_mul(width as usize + 1).saturating_add(64)
-        }
-    };
+    let max_out = max_filtered_len(&filter, orig_len);
     let floor = dict.payload.len();
     let mut cons = Consumer {
         out: Vec::with_capacity(orig_len),
