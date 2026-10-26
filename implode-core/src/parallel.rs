@@ -615,6 +615,7 @@ pub(crate) fn merge_stats(dst: &mut Stats, src: &Stats) {
     dst.stream_len += src.stream_len;
     dst.stream_off += src.stream_off;
     dst.stream_rep += src.stream_rep;
+    dst.stream_low += src.stream_low;
     dst.stream_bits += src.stream_bits;
     for (d, s) in dst.off_low_hist.iter_mut().zip(src.off_low_hist.iter()) {
         *d += *s;
@@ -827,6 +828,13 @@ pub(crate) fn header_bytes(header: &Header) -> Result<Vec<u8>> {
 /// file changed its filter verdict.
 const FILTER_TRIAL_SAMPLE: usize = 64 << 10;
 
+/// Sample used to rank the candidates that clear their cheap gate (stage B).
+///
+/// 512 KiB is the smallest slice where the line-prefix and CSV layouts amortize
+/// their masks the way they do on a full chunk, so a winner on this sample is a
+/// winner on the chunk. Every survivor is measured on this same slice.
+const STAGE_B_SAMPLE: usize = 512 << 10;
+
 /// Decide a chunk's filter by trial: the chooser's candidate must beat `none`
 /// by at least 1% on the sample, else `none` (the default for anything
 /// unproven). Both trials run the real chunk encoder, so headers and tables
@@ -844,9 +852,20 @@ pub fn trial_filter(
     if candidates.is_empty() {
         return Ok(Filter::None);
     }
-    let mut best: Option<(u64, Filter)> = None;
+    let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+    // Candidates that clear their cheap gate; ranked in stage B.
+    let mut passing: Vec<Filter> = Vec::new();
     for candidate in candidates {
         if candidate.is_none() {
+            continue;
+        }
+        // UTF-16: the plane split is decided first and the inner transform is
+        // chosen on the *split* bytes, because every line/CSV/prefix gate needs
+        // 8-bit text to see anything at all.
+        if let Filter::Deint(inner) = &candidate {
+            if let Some(f) = trial_deint(engine, slice, dict, mode, level, total, inner)? {
+                passing.push(f);
+            }
             continue;
         }
         // The prefix transpose's width is data-dependent. Try a small set
@@ -856,12 +875,11 @@ pub fn trial_filter(
         // The prefix gain grows with the number of transposed lines: on a
         // 16 KiB sample android looks 1-3% worse, while on the full 8 MiB
         // it saves 24%.
-        let candidate = if let Filter::PrefixTranspose { width: 0, .. } = candidate {
+        let candidate = if let Filter::PrefixSplit { width: 0, .. } = candidate {
             const PREFIX_TRIAL_SAMPLE: usize = 1 << 20;
             let sample = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE)];
             let none =
                 encode_chunk(engine, sample, dict, Mode::Fast, 0, sample.len(), Filter::None)?;
-            let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
                     "prefix trial sample={} none={}",
@@ -871,7 +889,7 @@ pub fn trial_filter(
             }
             let mut widths: Option<(u64, u32)> = None;
             for width in [8u32, 16, 24, 32, 40, 48, 64] {
-                let f = match crate::filters::prefix_filter_for(sample, width) {
+                let f = match crate::filters::prefix_split_filter_for(sample, width) {
                     Some(f) => f,
                     None => continue,
                 };
@@ -897,7 +915,7 @@ pub fn trial_filter(
             // to amortize.
             const PREFIX_TRIAL_SAMPLE_L2: usize = 512 << 10;
             let sample2 = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE_L2)];
-            let f = crate::filters::prefix_filter_for(sample2, width).unwrap_or(Filter::None);
+            let f = crate::filters::prefix_split_filter_for(sample2, width).unwrap_or(Filter::None);
             let none2 = encode_chunk(engine, sample2, dict, mode, level, total, Filter::None)?;
             let cand2 = encode_chunk(engine, sample2, dict, mode, level, total, f.clone())?;
             let none2_len = none2.payload.len() as u64;
@@ -912,18 +930,99 @@ pub fn trial_filter(
                 );
             }
             if cand2_len * 100 <= none2_len * 99 {
-                // The L2 trial passed; add to best with a size normalized to the
-                // standard 64 KiB sample for fair comparison with other candidates.
-                // L2 sample is 512 KiB = 8 * 64 KiB, so divide by 8.
-                let normalized_len = cand2_len / 8;
-                if best.as_ref().map_or(true, |(n, _)| (cand2_len / 8) < *n) {
-                    best = Some((cand2_len / 8, crate::filters::prefix_filter_for(slice, width).unwrap_or(Filter::None)));
-                }
+                // Width accepted; rank the full-chunk descriptor against the
+                // other survivors on a common sample in stage B.
+                passing.push(
+                    crate::filters::prefix_filter_for(slice, width).unwrap_or(Filter::None),
+                );
                 continue;
             } else {
                 if trace {
                     eprintln!("prefix L2 failed: cand2_len={cand2_len} >= none2_len*0.99={}", none2_len * 99 / 100);
                 }
+                continue;
+            }
+        } else {
+            candidate
+        };
+        // Trace for indent strip
+        if trace && matches!(candidate, Filter::IndentStrip { .. }) {
+            eprintln!("indent strip trial: candidate={candidate:?}");
+        }
+        // The indent strip's benefit is spread across the whole file; a 64 KiB
+        // trial is too small to amortize the mask overhead. Use a 512 KiB
+        // sample at the real mode/level.
+        let candidate = if let Filter::IndentStrip { .. } = candidate {
+            const INDENT_TRIAL_SAMPLE: usize = 512 << 10;
+            let sample = &slice[..slice.len().min(INDENT_TRIAL_SAMPLE)];
+            let none =
+                encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+            let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+            if trace {
+                eprintln!(
+                    "indent trial sample={} none={}",
+                    sample.len(),
+                    none.payload.len()
+                );
+            }
+            let f = crate::filters::indent_strip_gate(sample).unwrap_or(Filter::None);
+            if f.is_none() {
+                continue;
+            }
+            let cand = encode_chunk(engine, sample, dict, mode, level, total, f.clone())?;
+            let cand_len = cand.payload.len() as u64;
+            let none_len = none.payload.len() as u64;
+            if trace {
+                eprintln!(
+                    "indent trial: none={} cand={} ratio={:.2}%",
+                    none_len,
+                    cand_len,
+                    (cand_len as f64 / none_len as f64) * 100.0
+                );
+            }
+            if cand_len * 100 <= none_len * 99 {
+                // Rebuild with full chunk layout
+                crate::filters::indent_filter_for(slice).unwrap_or(Filter::None)
+            } else {
+                continue;
+            }
+        } else {
+            candidate
+        };
+        // Record transpose (like CSV/prefix) benefits from columnar layout across
+        // many records; a 64 KiB sample is too small. Use 512 KiB at real mode/level.
+        let candidate = if let Filter::RecordTranspose { .. } = candidate {
+            const RECORD_TRIAL_SAMPLE: usize = 4 << 20; // 4 MiB
+            let sample = &slice[..slice.len().min(RECORD_TRIAL_SAMPLE)];
+            let none =
+                encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+            let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+            if trace {
+                eprintln!(
+                    "record trial sample={} none={}",
+                    sample.len(),
+                    none.payload.len()
+                );
+            }
+            let f = crate::filters::record_transpose_gate(sample).unwrap_or(Filter::None);
+            if f.is_none() {
+                continue;
+            }
+            let cand = encode_chunk(engine, sample, dict, mode, level, total, f.clone())?;
+            let cand_len = cand.payload.len() as u64;
+            let none_len = none.payload.len() as u64;
+            if trace {
+                eprintln!(
+                    "record trial: none={} cand={} ratio={:.2}%",
+                    none_len,
+                    cand_len,
+                    (cand_len as f64 / none_len as f64) * 100.0
+                );
+            }
+            if cand_len * 100 <= none_len * 99 {
+                // Rebuild with full chunk layout
+                crate::filters::record_transpose_gate(slice).unwrap_or(Filter::None)
+            } else {
                 continue;
             }
         } else {
@@ -946,26 +1045,213 @@ pub fn trial_filter(
         // sample, not the chunk. Padding is a pure function of (data,
         // width), so the bytes are identical to a fresh decision on the
         // sample.
-        let trial_candidate = match &candidate {
-            Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
-                width: *width,
-                stride: *stride,
-                head: *head,
-                padded: std::sync::Arc::new(Vec::new()),
-            },
-            f => f.clone(),
-        };
+        let trial_candidate = rebuild_for_sample(&candidate, sample);
+        if trial_candidate.is_none() {
+            continue;
+        }
         let cand = encode_chunk(engine, sample, dict, mode, level, total, trial_candidate)?;
         let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
         let cand_len = cand.payload.len() as u64;
         let none_len = none.payload.len() as u64;
-        if cand_len * 100 <= none_len * 99
-            && best.as_ref().map_or(true, |(n, _)| cand_len < *n)
-        {
-            best = Some((cand_len, candidate));
+        if cand_len * 100 <= none_len * 99 {
+            passing.push(candidate);
         }
     }
-    Ok(best.map(|(_, f)| f).unwrap_or(Filter::None))
+    if passing.is_empty() {
+        return Ok(Filter::None);
+    }
+    if passing.len() == 1 {
+        return Ok(passing.pop().unwrap());
+    }
+    // Stage B: rank survivors on one common sample at the real mode/level.
+    // Every candidate sees the same bytes and a header that describes those
+    // bytes, so the smallest payload wins on merit rather than on which
+    // sample size its gate happened to use.
+    let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
+    let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+    let none_len = none.payload.len() as u64;
+    let mut ranked: Vec<(u64, Filter)> = Vec::new();
+    for f in passing {
+        let trial = rebuild_for_sample(&f, sample);
+        if trial.is_none() {
+            continue;
+        }
+        let cand = encode_chunk(engine, sample, dict, mode, level, total, trial)?;
+        let cand_len = cand.payload.len() as u64;
+        if trace {
+            eprintln!(
+                "stage B: none={} cand={} ratio={:.2}% filter={f:?}",
+                none_len,
+                cand_len,
+                (cand_len as f64 / none_len as f64) * 100.0
+            );
+        }
+        if cand_len * 100 <= none_len * 99 {
+            ranked.push((cand_len, f));
+        }
+    }
+    if ranked.is_empty() {
+        return Ok(Filter::None);
+    }
+    ranked.sort_by_key(|(n, _)| *n);
+    // A sample cannot rank transforms whose gain grows with input size (the
+    // prefix transpose gains with every extra line, EvenOdd does not). When
+    // the sample score is close, settle it on the real chunk: linux picks
+    // EvenOdd at 512 KiB and loses 12 KiB against the prefix transpose.
+    if ranked.len() >= 2 && ranked[1].0 * 100 <= ranked[0].0 * 103 {
+        let cutoff = ranked[0].0 * 103 / 100;
+        let mut best: Option<(u64, Filter)> = None;
+        for (n, f) in ranked {
+            if n > cutoff {
+                break;
+            }
+            let cand = encode_chunk(engine, slice, dict, mode, level, slice.len(), f.clone())?;
+            let cand_len = cand.payload.len() as u64;
+            if trace {
+                eprintln!("full: cand={cand_len} filter={f:?}");
+            }
+            if best.as_ref().map_or(true, |(b, _)| cand_len < *b) {
+                best = Some((cand_len, f));
+            }
+        }
+        return Ok(best.map(|(_, f)| f).unwrap_or(Filter::None));
+    }
+    Ok(ranked.remove(0).1)
+}
+
+/// Decide the inner transform for a UTF-16 chunk.
+///
+/// The plane split is a normalisation: it is scored against `none` on the *raw*
+/// slice (the honest question is "does split+inner beat doing nothing?"), while
+/// the inner transform is chosen on the split bytes. Widths are searched with a
+/// cheap Fast/L0 encode on a 1 MiB sample; the winner is then re-measured at the
+/// real mode/level on a 512 KiB sample before it is accepted.
+fn trial_deint(
+    engine: &GenericTextBinaryPipeline,
+    slice: &[u8],
+    dict: &Dictionary,
+    mode: Mode,
+    level: u8,
+    total: usize,
+    inner: &Filter,
+) -> Result<Option<Filter>> {
+    let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+    const DEINT_SAMPLE: usize = 1 << 20;
+    let head = &slice[..slice.len().min(DEINT_SAMPLE)];
+    let split = Filter::EvenOdd.apply(head);
+    // 1) resolve the inner transform on the split sample.
+    let inner = match inner {
+        Filter::PrefixSplit { .. } => {
+            let split_none =
+                encode_chunk(engine, &split, dict, Mode::Fast, 0, split.len(), Filter::None)?;
+            let mut best: Option<(u64, u32)> = None;
+            for width in [8u32, 16, 24, 32, 40, 48, 64] {
+                let f = match crate::filters::prefix_split_filter_for(&split, width) {
+                    Some(f) => f,
+                    None => continue,
+                };
+                let cand =
+                    encode_chunk(engine, &split, dict, Mode::Fast, 0, split.len(), f)?;
+                let n = cand.payload.len() as u64;
+                if trace {
+                    eprintln!(
+                        "deint prefix width={width} cand={n} none={}",
+                        split_none.payload.len()
+                    );
+                }
+                if n * 100 <= (split_none.payload.len() as u64) * 98
+                    && best.map_or(true, |(b, _)| n < b)
+                {
+                    best = Some((n, width));
+                }
+            }
+            match best {
+                Some((_, w)) => Filter::PrefixSplit {
+                    width: w,
+                    rows: 0,
+                    head: 0,
+                    tail: 0,
+                    mask: Vec::new(),
+                },
+                None => return Ok(None),
+            }
+        }
+        other => other.clone(),
+    };
+    // 2) composite verdict against the raw sample at the real mode/level.
+    // The 512 KiB sample is representative here: the split puts the whole zero
+    // plane in `tail`, but tail is copied verbatim so its size does not affect
+    // the parse, and the text half is the same fraction of the sample as of the
+    // full chunk. (The full-chunk verdict agrees with it on all three T1
+    // UTF-16 files, so this cheaper check is used.)
+    let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
+    let raw_none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+    let split_sample = Filter::EvenOdd.apply(sample);
+    let resolved = rebuild_for_sample(&inner, &split_sample);
+    let cand = encode_chunk(
+        engine,
+        sample,
+        dict,
+        mode,
+        level,
+        total,
+        Filter::Deint(Box::new(resolved)),
+    )?;
+    let cand_len = cand.payload.len() as u64;
+    let none_len = raw_none.payload.len() as u64;
+    if trace {
+        eprintln!(
+            "deint trial sample={} none={} cand={} ratio={:.2}% inner={inner:?}",
+            sample.len(),
+            none_len,
+            cand_len,
+            (cand_len as f64 / none_len as f64) * 100.0
+        );
+    }
+    if cand_len * 100 > none_len * 99 {
+        return Ok(None);
+    }
+    // 3) full-chunk descriptor for the winner.
+    let full_split = Filter::EvenOdd.apply(slice);
+    let full = rebuild_for_sample(&inner, &full_split);
+    Ok(Some(Filter::Deint(Box::new(full))))
+}
+
+/// Rebuild a filter's per-chunk metadata for `sample`.
+///
+/// A descriptor built for the full chunk carries a mask sized for every row of
+/// the full chunk. Trialing it on a slice would charge the sample for metadata
+/// it will never ship, which is enough to reject the best filter (iem's CSV
+/// transpose lost ~1.4 KiB of mask on a 64 KiB sample).
+fn rebuild_for_sample(f: &Filter, sample: &[u8]) -> Filter {
+    match f {
+        Filter::Deint(inner) => {
+            let split = Filter::EvenOdd.apply(sample);
+            Filter::Deint(Box::new(rebuild_for_sample(inner, &split)))
+        }
+        Filter::CsvTranspose { .. } => {
+            crate::filters::csv_transpose_gate(sample).unwrap_or_else(|| f.clone())
+        }
+        Filter::PrefixTranspose { width, .. } => {
+            crate::filters::prefix_filter_for(sample, *width).unwrap_or_else(|| f.clone())
+        }
+        Filter::PrefixSplit { width, .. } => {
+            crate::filters::prefix_split_filter_for(sample, *width).unwrap_or_else(|| f.clone())
+        }
+        Filter::IndentStrip { .. } => {
+            crate::filters::indent_strip_gate(sample).unwrap_or_else(|| f.clone())
+        }
+        Filter::RecordTranspose { .. } => {
+            crate::filters::record_transpose_gate(sample).unwrap_or_else(|| f.clone())
+        }
+        Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
+            width: *width,
+            stride: *stride,
+            head: *head,
+            padded: std::sync::Arc::new(Vec::new()),
+        },
+        other => other.clone(),
+    }
 }
 
 fn generic_pipeline_for(content: ContentType, level: u8) -> Box<dyn ContentPipeline> {

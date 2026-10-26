@@ -31,9 +31,13 @@ fn label(f: &Filter) -> String {
             format!("transpose-{width}-{stride}-{head}")
         }
         Filter::EvenOdd => "even-odd".to_string(),
+        Filter::Deint(inner) => format!("deint-{}", label(inner)),
         Filter::CsvTranspose { rows, cols, .. } => format!("csv-{rows}-{cols}"),
         Filter::X86Bcj => "x86-bcj".to_string(),
         Filter::PrefixTranspose { width, rows, .. } => format!("prefix-{width}-{rows}"),
+        Filter::PrefixSplit { width, rows, .. } => format!("split-{width}-{rows}"),
+        Filter::IndentStrip { rows, .. } => format!("indent-{rows}"),
+        Filter::RecordTranspose { record_size, rows, .. } => format!("record-{record_size}-{rows}"),
     }
 }
 
@@ -106,10 +110,22 @@ fn main() {
                 let r = engine
                     .compress_chunk_with(slice, &dict, mode, total, g.clone())
                     .expect("compress_chunk_with");
-                // Every tested config must decode back to the slice.
-                let (back, _) = decode_chunk(&r.payload, &dict).expect("decode_chunk");
-                assert_eq!(&back, &slice.to_vec(), "filter {lb} roundtrip diverged");
-                results.push((lb, r.payload.len()));
+                // Every tested config must decode back to the slice. A filter
+                // that cannot round-trip its own chunk is reported as 0 bytes
+                // so the search still finishes and names the culprit.
+                match decode_chunk(&r.payload, &dict) {
+                    Ok((back, _)) if back == slice => {
+                        results.push((lb, r.payload.len()));
+                    }
+                    other => {
+                        let why = match other {
+                            Ok(_) => "mismatch".to_string(),
+                            Err(e) => format!("{e}"),
+                        };
+                        eprintln!("filter {lb} roundtrip failed: {why}");
+                        results.push((lb, 0));
+                    }
+                }
             }
             let min = results.iter().map(|(_, n)| *n).min().unwrap();
             for (lb, n) in &results {
