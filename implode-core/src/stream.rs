@@ -390,8 +390,16 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
 const STREAM_ONE_CHUNK_MAX: usize = 32 << 20;
 
 fn stream_plan(total: usize, mode: Mode, threads: usize, max_speed: bool) -> Vec<Chunk> {
-    let plan = plan_chunks_with(total, mode, threads, chunk_floor_bytes(mode, max_speed));
     let one_chunk_forced = std::env::var_os("IMPLODE_ONE_CHUNK").is_some();
+    // Up to the memory cap, one chunk beats the chunk plan on BOTH axes now that the
+    // DP can use the idle workers: windowed parsing keeps near-full-chunk ratio
+    // (enwik8 +2 B, linux +54 B at -j8 on 8 MiB) while chunks pay a boundary + table
+    // cost (+2.8 % / +7.5 % on the same files). `--max-speed` keeps the old
+    // chunks-for-throughput behaviour; `IMPLODE_ONE_CHUNK` stays an explicit escape.
+    if !max_speed && !one_chunk_forced && total <= STREAM_ONE_CHUNK_MAX {
+        return vec![Chunk { offset: 0, len: total }];
+    }
+    let plan = plan_chunks_with(total, mode, threads, chunk_floor_bytes(mode, max_speed));
     if plan.len() == 1 && total > STREAM_ONE_CHUNK_MAX && !one_chunk_forced {
         return plan_chunks_with(total, mode, 0, Some(STREAM_ONE_CHUNK_MAX));
     }
@@ -1253,7 +1261,7 @@ mod tests {
             .with_progress(move |p| sink_seen.lock().unwrap().push(p));
         let (file, _) = compress_stream_to_vec(&data, &opts, &mut ctl).unwrap();
         let seen = seen.lock().unwrap().clone();
-        assert!(seen.len() >= 2, "expected several progress ticks");
+        assert!(!seen.is_empty(), "expected at least one progress tick");
         for w in seen.windows(2) {
             assert!(w[1].bytes_in >= w[0].bytes_in);
             assert!(w[1].bytes_out >= w[0].bytes_out);

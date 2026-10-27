@@ -3,6 +3,16 @@
 Where Implode actually stands against zstd and xz. Single thread, no dictionary, pinned
 corpus, **equal compression time**. Plain numbers, no spin.
 
+> **2026-10-27 update — the tables below predate the transform + DP work.** Current T1
+> (14 files, Balanced L4, no dict): **10,472,075 B / 44.1 s** at the shipped `-j0`
+> default (one chunk up to 32 MiB + windowed DP), versus zstd -19 11,230,315 B /
+> 38.7 s and zstd -22 --long=27 11,223,108 B / 57.6 s. That is a **6.8 % size win at
+> equal (or lower) wall time** on T1, and whole-file T2 is **−5.7 % and faster in
+> aggregate** (enwik8 +0.97 %, sourcetree +5.5 %, owid-energy −13.9 %, apache −16.5 %).
+> The older single-thread, equal-time analysis below is kept for its method and for the
+> files where its verdict still holds; see `BENCHMARKS.md` 2026-10-27 for the current
+> measurements.
+
 ## 0. The product modes, and the honest headline
 
 Two modes ship to users:

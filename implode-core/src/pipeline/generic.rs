@@ -2538,7 +2538,23 @@ impl Step {
 /// Restarts every [`DP_BLOCK`] bytes to bound memory; the repeat-offset state carries
 /// across the restart, so only a tiny amount of cross-block optimality is lost.
 fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
-    let end = buf.len();
+    parse_optimal_range(buf, start, buf.len(), params, models, true)
+}
+
+/// Parse `[start, end)` with the DP, optionally without LDM.
+///
+/// `start` is both the first emitted byte and the finder's `data_start`, so
+/// `prime_dictionary` indexes everything before it. Serial calls pass the chunk's
+/// dictionary-prefix boundary; windowed calls pass the window start, which makes the
+/// prior chunk bytes read-only history (exactly like [`parse_greedy_range`]).
+fn parse_optimal_range(
+    buf: &[u8],
+    start: usize,
+    end: usize,
+    params: &ParseParams,
+    models: &Models,
+    use_ldm: bool,
+) -> Vec<Seq> {
     if end <= start {
         return Vec::new();
     }
@@ -2551,7 +2567,7 @@ fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models
     mf.prime_dictionary();
     // See `parse_greedy_range`: LDM only pays when the span is wider than the chain
     // window; otherwise its table is redundant.
-    let mut ldm = if params.ldm.enabled && end > params.mz.window as usize {
+    let mut ldm = if use_ldm && params.ldm.enabled && end > params.mz.window as usize {
         let l = Ldm::new(buf, start, end, params.ldm);
         if l.looks_promising() {
             Some(l)
@@ -2964,10 +2980,54 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
         // Balanced upgrades from lazy to optimal DP at higher levels: the DP's price
         // tables are already built (two_pass), so levels 4+ spend parse time to
         // approach Neutron ratio at a fraction of Neutron's search budget.
-        Mode::Balanced if params.level >= 4 => parse_optimal(buf, start, params, models.expect("DP needs exact price models")),
+        Mode::Balanced if params.level >= 4 => {
+            parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
+        }
         Mode::Balanced => parse_greedy(buf, start, params, true, models),
-        Mode::Neutron => parse_optimal(buf, start, params, models.expect("DP needs exact price models")),
+        Mode::Neutron => {
+            parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
+        }
     }
+}
+
+/// Optimal parse, split across windows when the caller lent us threads.
+///
+/// The greedy parser has always been able to use a single-chunk input's otherwise idle
+/// workers ([`parse_greedy`]); the DP could not, so `-j8` on Balanced L4 or Neutron
+/// left 11 of 12 cores idle and was the slowest configuration rather than the fastest.
+/// Windows are the same 64 KiB-aligned tiles, with the same fresh per-window rep state
+/// and the same [`repair_window_reps`] repair pass. `threads <= 1` takes the serial path
+/// and is byte-identical to the previous parser.
+fn parse_optimal_dispatch(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
+    let end = buf.len();
+    if end <= start {
+        return Vec::new();
+    }
+    let wins = greedy_windows(end - start, params.threads);
+    if wins <= 1 {
+        return parse_optimal_range(buf, start, end, params, models, true);
+    }
+    let mut per = (end - start).div_ceil(wins);
+    const ALIGN: usize = 64 << 10;
+    per = per.next_multiple_of(ALIGN);
+    let mut spans = Vec::with_capacity(wins);
+    let mut off = start;
+    while off < end {
+        let len = per.min(end - off);
+        spans.push((off, off + len));
+        off += len;
+    }
+    let span_bounds = spans.clone();
+    let mut wp = params.clone();
+    // LDM's table is a forward sweep over history this worker does not build.
+    wp.ldm = LdmConfig::OFF;
+    let mut seqs: Vec<Seq> = spans
+        .into_par_iter()
+        .map(|(ws, we)| parse_optimal_range(buf, ws, we, &wp, models, false))
+        .collect::<Vec<_>>()
+        .concat();
+    repair_window_reps(&mut seqs, &span_bounds, start);
+    seqs
 }
 
 // =======================================================================================

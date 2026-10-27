@@ -79,6 +79,15 @@ pub const DEFAULT_VERIFY_MAX_BYTES: u64 = 64 << 20;
 /// behaviour for callers who want `-jN` to mean exactly "split into N".
 pub const DEFAULT_CHUNK_MIN_MB: usize = 4;
 
+/// Largest input kept in a single chunk by the default planner.
+///
+/// One chunk plus windowed parsing beats a chunk plan on both size and wall time for
+/// every mode/level measured on T1 (8 MiB L4 linux: −7.0 % bytes and 2.2× faster than
+/// two chunks). The cap is the streaming buffer bound: 32 MiB keeps the LZ scratch and
+/// the per-window finder tables bounded. `--max-speed` and `IMPLODE_CHUNK_MIN_MB=0`
+/// still force the old chunks-for-throughput plan.
+pub const ONE_CHUNK_MAX: usize = 32 << 20;
+
 /// The chunk-size floor to apply for one compression, in bytes.
 ///
 /// Precedence: `max_speed` disables it; `IMPLODE_CHUNK_MIN_MB` overrides it verbatim (`0`
@@ -160,6 +169,13 @@ pub fn plan_chunks_with(
     if total <= PARALLEL_THRESHOLD || t <= 1 {
         return vec![Chunk { offset: 0, len: total }];
     }
+    // Up to the memory cap, one chunk is the better parallel plan: windowed parsing
+    // lends the idle workers to the chunk, keeps full-chunk history/models, and
+    // measured strictly better than a chunk boundary on both bytes and wall. A floor
+    // of zero is the explicit "no floor / old behaviour" escape.
+    if floor.is_some_and(|f| f > 0) && total <= ONE_CHUNK_MAX {
+        return vec![Chunk { offset: 0, len: total }];
+    }
     let target = chunk_size(mode);
     // Explicit thread counts pin the chunk count up (never fewer chunks than workers);
     // auto mode stays target-driven (model tables + boundary loss per chunk are real).
@@ -200,8 +216,14 @@ pub fn worker_count(threads: usize, chunks: usize) -> usize {
     let avail = rayon::current_num_threads().max(1);
     if threads == 0 {
         avail
+    } else if chunks <= 1 {
+        // One chunk does not mean one worker: the chunk encoder lends idle workers to
+        // windowed parsing inside the chunk (greedy always did, and the DP now does).
+        // Clamping to `chunks` here silently serialized explicit `-jN` on single-chunk
+        // inputs and defeated the window split.
+        threads.max(1).min(avail)
     } else {
-        threads.max(1).min(chunks.max(1)).min(avail.max(1) * 4)
+        threads.max(1).min(chunks).min(avail * 4)
     }
 }
 
@@ -644,11 +666,12 @@ fn encode_chunk(
     dict: &Dictionary,
     mode: Mode,
     level: u8,
+    threads: usize,
     total: usize,
     filter: Filter,
 ) -> Result<crate::pipeline::generic::ChunkResult> {
-    let trial = GenericTextBinaryPipeline { level, threads: 0 };
-    trial.compress_chunk_with(slice, dict, mode, total, filter)
+    let engine = GenericTextBinaryPipeline { level, threads };
+    engine.compress_chunk_with(slice, dict, mode, total, filter)
 }
 
 /// Level used to *choose* a chunk's filter.
@@ -739,6 +762,7 @@ impl ChunkEncoder {
             &self.dict,
             self.mode,
             self.level,
+            self.engine.threads,
             self.total,
             filter,
         )?;
@@ -901,7 +925,7 @@ pub fn trial_filter(
             const PREFIX_TRIAL_SAMPLE: usize = 1 << 20;
             let sample = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE)];
             let none =
-                encode_chunk(engine, sample, dict, Mode::Fast, 0, sample.len(), Filter::None)?;
+                encode_chunk(engine, sample, dict, Mode::Fast, 0, 0, sample.len(), Filter::None)?;
             if trace {
                 eprintln!(
                     "prefix trial sample={} none={}",
@@ -916,7 +940,7 @@ pub fn trial_filter(
                     None => continue,
                 };
                 let cand =
-                    encode_chunk(engine, sample, dict, Mode::Fast, 0, sample.len(), f)?;
+                    encode_chunk(engine, sample, dict, Mode::Fast, 0, 0, sample.len(), f)?;
                 let cand_len = cand.payload.len() as u64;
                 if trace {
                     eprintln!("  width={width} cand={cand_len}");
@@ -938,8 +962,8 @@ pub fn trial_filter(
             const PREFIX_TRIAL_SAMPLE_L2: usize = 512 << 10;
             let sample2 = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE_L2)];
             let f = crate::filters::prefix_split_filter_for(sample2, width).unwrap_or(Filter::None);
-            let none2 = encode_chunk(engine, sample2, dict, mode, tlevel, total, Filter::None)?;
-            let cand2 = encode_chunk(engine, sample2, dict, mode, tlevel, total, f.clone())?;
+            let none2 = encode_chunk(engine, sample2, dict, mode, tlevel, 0, total, Filter::None)?;
+            let cand2 = encode_chunk(engine, sample2, dict, mode, tlevel, 0, total, f.clone())?;
             let none2_len = none2.payload.len() as u64;
             let cand2_len = cand2.payload.len() as u64;
             if trace {
@@ -978,7 +1002,7 @@ pub fn trial_filter(
             const INDENT_TRIAL_SAMPLE: usize = 512 << 10;
             let sample = &slice[..slice.len().min(INDENT_TRIAL_SAMPLE)];
             let none =
-                encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
+                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -991,7 +1015,7 @@ pub fn trial_filter(
             if f.is_none() {
                 continue;
             }
-            let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, f.clone())?;
+            let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, f.clone())?;
             let cand_len = cand.payload.len() as u64;
             let none_len = none.payload.len() as u64;
             if trace {
@@ -1017,7 +1041,7 @@ pub fn trial_filter(
             const RECORD_TRIAL_SAMPLE: usize = 4 << 20; // 4 MiB
             let sample = &slice[..slice.len().min(RECORD_TRIAL_SAMPLE)];
             let none =
-                encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
+                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -1030,7 +1054,7 @@ pub fn trial_filter(
             if f.is_none() {
                 continue;
             }
-            let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, f.clone())?;
+            let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, f.clone())?;
             let cand_len = cand.payload.len() as u64;
             let none_len = none.payload.len() as u64;
             if trace {
@@ -1071,8 +1095,8 @@ pub fn trial_filter(
         if trial_candidate.is_none() {
             continue;
         }
-        let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, trial_candidate)?;
-        let none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
+        let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, trial_candidate)?;
+        let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
         let cand_len = cand.payload.len() as u64;
         let none_len = none.payload.len() as u64;
         if cand_len * 100 <= none_len * 99 {
@@ -1090,7 +1114,7 @@ pub fn trial_filter(
     // bytes, so the smallest payload wins on merit rather than on which
     // sample size its gate happened to use.
     let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
-    let none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
+    let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
     let none_len = none.payload.len() as u64;
     let mut ranked: Vec<(u64, Filter)> = Vec::new();
     for f in passing {
@@ -1098,7 +1122,7 @@ pub fn trial_filter(
         if trial.is_none() {
             continue;
         }
-        let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, trial)?;
+        let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, trial)?;
         let cand_len = cand.payload.len() as u64;
         if trace {
             eprintln!(
@@ -1127,7 +1151,7 @@ pub fn trial_filter(
             if n > cutoff {
                 break;
             }
-            let cand = encode_chunk(engine, slice, dict, mode, level, slice.len(), f.clone())?;
+            let cand = encode_chunk(engine, slice, dict, mode, level, 0, slice.len(), f.clone())?;
             let cand_len = cand.payload.len() as u64;
             if trace {
                 eprintln!("full: cand={cand_len} filter={f:?}");
@@ -1166,7 +1190,7 @@ fn trial_deint(
     let inner = match inner {
         Filter::PrefixSplit { .. } => {
             let split_none =
-                encode_chunk(engine, &split, dict, Mode::Fast, 0, split.len(), Filter::None)?;
+                encode_chunk(engine, &split, dict, Mode::Fast, 0, 0, split.len(), Filter::None)?;
             let mut best: Option<(u64, u32)> = None;
             for width in [8u32, 16, 24, 32, 40, 48, 64] {
                 let f = match crate::filters::prefix_split_filter_for(&split, width) {
@@ -1174,7 +1198,7 @@ fn trial_deint(
                     None => continue,
                 };
                 let cand =
-                    encode_chunk(engine, &split, dict, Mode::Fast, 0, split.len(), f)?;
+                    encode_chunk(engine, &split, dict, Mode::Fast, 0, 0, split.len(), f)?;
                 let n = cand.payload.len() as u64;
                 if trace {
                     eprintln!(
@@ -1208,7 +1232,7 @@ fn trial_deint(
     // full chunk. (The full-chunk verdict agrees with it on all three T1
     // UTF-16 files, so this cheaper check is used.)
     let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
-    let raw_none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
+    let raw_none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
     let split_sample = Filter::EvenOdd.apply(sample);
     let resolved = rebuild_for_sample(&inner, &split_sample);
     let cand = encode_chunk(
@@ -1217,6 +1241,7 @@ fn trial_deint(
         dict,
         mode,
         tlevel,
+        0,
         total,
         Filter::Deint(Box::new(resolved)),
     )?;
@@ -1691,10 +1716,11 @@ mod tests {
         let p = plan(8 * MIB, Mode::Balanced, 8, None);
         assert_eq!(p.len(), 8);
         assert_eq!(p[0].len, MIB);
-        // A 4 MiB floor caps it at the mode's own target size: 2 chunks.
-        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(4 * MIB)).len(), 2);
-        // A 2 MiB floor allows 4.
-        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(2 * MIB)).len(), 4);
+        // A positive floor up to the one-chunk cap: windowed parsing, one chunk.
+        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(4 * MIB)).len(), 1);
+        assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(2 * MIB)).len(), 1);
+        // Above the cap the floor caps the chunk count at ceil(total / floor).
+        assert_eq!(plan(64 * MIB, Mode::Balanced, 8, Some(4 * MIB)).len(), 16);
         // A zero floor is "no floor", not "floor of zero bytes".
         assert_eq!(plan(8 * MIB, Mode::Balanced, 8, Some(0)).len(), 8);
         // The floor never adds splitting: with -j1 the plan is one chunk either way.
@@ -1853,6 +1879,39 @@ mod tests {
             compress(&data, &o).expect("compress").0
         };
         assert_eq!(run(), run(), "windowed output must be deterministic");
+    }
+
+    #[test]
+    fn windowed_dp_round_trips_and_is_deterministic() {
+        // The DP used to ignore `params.threads`, so a single-chunk L4/Neutron input
+        // was parsed serially no matter how many workers the caller supplied. Exercise
+        // the windowed DP path end to end: rep repair must keep it byte-exact, and the
+        // same thread count must reproduce the same container.
+        let data = text(900 << 10);
+        let run = |level: u8| {
+            let mut o = CompressOptions::new(Mode::Balanced, level);
+            o.threads = 4;
+            compress(&data, &o).expect("compress")
+        };
+        let (f1, rep) = run(4);
+        assert!(rep.verified, "windowed DP skipped verification");
+        assert_eq!(rep.chunks, 1, "900 KiB must stay single-chunk");
+        let (f2, _) = run(4);
+        assert_eq!(f1, f2, "windowed DP output must be deterministic");
+        let (back, _) = decompress(&f1, &DecompressOptions::default()).expect("decompress");
+        assert_eq!(back, data, "windowed DP parse diverged");
+    }
+
+    #[test]
+    fn explicit_threads_are_available_to_a_single_chunk() {
+        // `worker_count` used to clamp to `chunks`, so `-j4` on a one-chunk input
+        // returned 1 and the windowed parser never ran.
+        if rayon::current_num_threads() > 1 {
+            assert!(worker_count(4, 1) >= 2);
+            assert!(worker_count(8, 1) >= 2);
+            assert!(worker_count(4, 4) >= 2);
+        }
+        assert_eq!(worker_count(1, 1), 1);
     }
 
     #[test]

@@ -46,27 +46,26 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: Q2-gated Q3 refit on top of the filter-trial commit, on top of `ed373c0`.
-- **Measured truth (T1, 8 MiB slices, `-j1`, no dict, L4)**: implode 10,471,797 B in
-  130.3 s. History this session: 241.7 s → 180.4 s (filter trials at L0) → 130.3 s
-  (selective refit), for +0.104 % bytes total. zstd -19 is 11,230,315 B / 38.7 s;
-  zstd -22 --long=27 is 11,223,108 B / 57.6 s. L4 is 6.7 % smaller and 2.26× -22's
-  time: size is real, equal time is red by 2.26×.
-- **Whole-file T2 check** (enwik8-10m, owid-energy, apache, sourcetree): implode
-  5,017,607 B / 56.3 s vs zstd -22 5,319,799 B / 23.4 s → **−5.7 % bytes, 2.4× time**.
-  enwik8 is **+0.97 %**, sourcetree **+5.5 %**; owid-energy −13.9 %, apache −16.5 %.
-- **What landed**: (1) `encode_chunk` ignored its `level`; trials now run at L0 for
-  Balanced L≥4, bytes identical. (2) Q2 re-encodes the DP's own sequences under
-  self-built models; Q3 reparse only when Q2 ≥0.04 % (predicts Q3 ~25×). Q3 still
-  runs on linux/ghcn/apache, skipped on text/owid/mac/iem/android/dictsrc.
-- **Measured and rejected**: block-selective DP (gain uniform: enwik8 4.11-4.31 % per
-  1 MiB block, linux 10.4-16.4 %), reduced probe set (−7 % wall, +0.5 % bytes), 256 KiB
-  DP blocks (no gain). Details in BENCHMARKS 2026-10-27 (2).
-- **Next**: the remaining cost is the one DP parse (enwik8 L4 ≈ 7.6 s of 9.3 s). Two
-  routes: (a) compact the DP `cost`/`back` working set (24 MB per 1 MiB block) or
-  (b) windowed parallel DP, which changes bytes but is the only likely 4× on `-j0`.
-  Equal time needs 2.26×; PGO with the committed profile measured neutral (stale).
-  Text is +0.64 % vs zstd -22 on enwik8.
+- **HEAD**: windowed parallel DP + one-chunk planner (this commit).
+- **Measured truth (T1, 8 MiB slices, L4, no dict)**:
+  serial `-j1` 10,471,797 B / 122.9 s; **auto `-j0` 10,472,075 B / 44.1 s** (+278 B,
+  +0.003 %). zstd -19 11,230,315 / 38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s.
+  **First equal-time win vs zstd on T1**: at 44.1 s, -22 is ineligible and -19 is 6.8 %
+  bigger; -22 is 6.7 % bigger and 25 % slower outright.
+- **Whole-file T2** (enwik8, owid-energy, apache, sourcetree; `-j0`): 5,017,641 B /
+  21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. enwik8 is **+0.97 %**,
+  sourcetree **+5.5 %**; owid-energy −13.9 %, apache −16.5 %.
+- **What landed this session**: filter trials at L0 (241.7 → 180.4 s, bytes identical);
+  Q2-gated Q3 (180.4 → 130.3 s, +0.104 %); then windowed DP + final-encode thread fix +
+  one-chunk planner (130.3 → 44.1 s, +278 B). The DP now uses the workers; `-j1` is
+  byte-identical to before. 226 tests green.
+- **Measured and not shipped**: block-selective DP (uniform gain), reduced probe sets,
+  256 KiB DP blocks, multi-hash top-K (neutral), hash width 21/22 (real serial win on
+  text, deferred for per-window table memory — revisit with shared/trimmed heads).
+- **Next**: (a) text is still +0.97 % vs -22 on enwik8 — offset/literal modelling is
+  the remaining ratio lever; (b) sourcetree +5.5 % is the small-file/tar case;
+  (c) decode (C8) is untouched this session. Hash-width and PGO-after-reprofile are
+  cheap speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

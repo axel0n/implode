@@ -97,6 +97,9 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 | Filter trials at trial level (2026-10-27) | `encode_chunk` ignored its level (used the pipeline's L4), so every Balanced-L4 filter trial was an optimal-DP encode. Explicit engine at L0 for L≥4: T1 gate 241.7 → 180.4 s, all 14 files byte-identical |
 | Q2 gates Q3 (2026-10-27) | Balanced L4 re-encoded the DP's own sequences under self-built models (Q2) and only reparsed (Q3) when Q2 gained ≥0.04 %. Q2 predicts Q3's payoff ~25×; T1 180.4 → 130.3 s for +0.104 % bytes, Q3's linux/ghcn/apache sizes unchanged |
+| Windowed parallel DP (2026-10-27) | `parse_optimal_range` per 64 KiB-aligned window, `repair_window_reps` stitching; serial path byte-identical. T1 L4 122.9 → 44.1 s for +278 B (+0.003 %), so the DP finally uses the workers the planner already had |
+| One chunk up to 32 MiB (2026-10-27) | Windowed parsing makes one chunk strictly better than the 4-8 MiB chunk plan on both bytes and wall (8 MiB linux L4: −7.0 % / 2.2× vs two chunks). `ONE_CHUNK_MAX` cap bounds memory; `--max-speed` and floor 0 keep the old plan |
+| Final encode kept `threads: 0` (2026-10-27 fix) | The filter-trial helper builds an explicit engine; commit `150ae29` used it for the final chunk encode too, silently serializing it. Trips pass 0, final passes the engine's worker count |
 
 ---
 

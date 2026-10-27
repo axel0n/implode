@@ -6,6 +6,68 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-27 (3): windowed parallel DP + one-chunk planner — T1 equal-time win
+
+Profile: `-m balanced -l 4 --dict none`, T1 14 files, `scripts/size_gate.py --level 4
+--verify`. Serial (`--threads 1`) is the ratio reference; `--threads 0` is the shipped
+default (one chunk up to 32 MiB + windowed parse).
+
+The DP was the last single-thread-only parser: `parse_optimal` ignored `params.threads`,
+so `-jN` on a single chunk left the other workers idle while chunking the file instead.
+Three fixes:
+
+1. **Windowed DP.** `parse_optimal` now has a `(start, end, use_ldm)` range form. When a
+   chunk owns idle workers it splits into the same 64 KiB-aligned windows as the greedy
+   parser, runs one DP per window in parallel, and reuses `repair_window_reps`. Serial
+   (`threads <= 1`) takes the old path and is byte-identical.
+2. **The final encode kept its workers.** Commit `150ae29` made `encode_chunk` build an
+   explicit `{level, threads: 0}` engine for trials — but the final chunk encode goes
+   through the same helper, so it silently forced `threads: 0` and disabled windowed
+   parsing. The helper now takes `threads`; trials pass 0, the final encode passes the
+   engine's count.
+3. **Plan one chunk up to 32 MiB.** `worker_count` no longer clamps a single chunk to one
+   worker. `plan_chunks_with`/`stream_plan` keep inputs ≤ `ONE_CHUNK_MAX` in one chunk
+   when a floor is active; `--max-speed` / `IMPLODE_CHUNK_MIN_MB=0` keep the old plan.
+
+| T1 L4 | bytes | wall |
+|---|---:|---:|
+| serial (`-j1`) | 10,471,797 | 122.9 s |
+| **auto (`-j0`, shipped default)** | **10,472,075 (+278 B, +0.003 %)** | **44.1 s** |
+| zstd -19 | 11,230,315 | 38.7 s |
+| zstd -22 --long=27 | 11,223,108 | 57.6 s |
+
+**This is the first equal-time win against zstd on T1.** At implode's 44.1 s the eligible
+rival point is zstd -19 (38.7 s); -22 (57.6 s) is too slow to be eligible. The smallest
+eligible zstd size is 11,230,315 B, so implode is **6.8 % smaller at that time**. Against
+-22 it is **6.7 % smaller and 25 % faster** outright. Per-file auto-vs-serial cost:
+mac +147 B, linux +54 B, enwik8 +2 B, dictsrc +79 B, apache −36 B; **+278 B total**.
+All 14 `--verify` clean.
+
+**Whole-file T2** (`-j0`, whole files; zstd numbers unchanged from the T2 check):
+
+| file | implode L4 | zstd -22 --long | impl time | z22 time |
+|---|---:|---:|---:|---:|
+| enwik8-10m | 2,820,244 | 2,793,107 | 5.02 s | 5.50 s |
+| owid-energy.csv | **1,882,310** | 2,185,708 | 4.34 s | 6.50 s |
+| apache.log | **169,612** | 203,099 | 11.55 s | 11.10 s |
+| sourcetree.tar | 145,475 | 137,885 | 0.76 s | 0.30 s |
+| **total** | **5,017,641** | **5,319,799** | **21.7 s** | **23.4 s** |
+
+**−5.7 % bytes and faster in aggregate.** The per-file split is unchanged: CSV/logs win
+big, enwik8 is +0.97 %, sourcetree +5.5 %.
+
+**Measured and not shipped.**
+- **Hash width 21/22 bits** on the serial L4 path: enwik8 20 b 2,384,005 B / 8.25 s;
+  21 b 2,383,108 / 7.60 s; 22 b 2,382,727 / 7.35 s. A real −11 % with −1,278 B, but each
+  window allocates two head tables, so 22 b is +24 MiB per worker and would multiply in
+  the new windowed path. Deferred until the window table allocation is shared/trimmed.
+- **Multi-hash top-K rewrite** (no per-position `Vec`/sort): bytes identical, enwik8
+  +1.4 %, linux −4.4 % — neutral; reverted.
+- **Block-selective DP** and reduced probe sets: see 2026-10-27 (2); both rejected.
+
+`cargo test --workspace --release`: **226 green** (new windowed-DP determinism/round-trip
+and single-chunk worker tests).
+
 ## 2026-10-27 (2): selective refit — Q2 gates Q3, Balanced L4 wall −28 %
 
 Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. Corpus: T1, 14 files,

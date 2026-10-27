@@ -3,6 +3,31 @@
 Notable changes, newest first. The container format is defined by
 `implode-core/src/format.rs` + `implode-core/src/pipeline/generic.rs` (chunk v1–v15).
 
+## Unreleased
+
+### Performance
+
+- **Windowed parallel DP.** The optimal parser now splits a chunk into the same
+  64 KiB-aligned windows the greedy parser uses, runs one DP per window on the idle
+  workers, and repairs window-local repeat offsets exactly as before. `-j1` output is
+  byte-identical; `-jN` on a single chunk is no longer serial.
+- **The final chunk encode keeps its workers.** The filter-trial helper (which must be
+  serial and level-cheap) was also used for the final encode, silently forcing
+  `threads: 0`. Trials and the final encode are now separate; this restores windowed
+  parsing for every mode.
+- **One chunk up to 32 MiB.** The default planner keeps inputs ≤ `ONE_CHUNK_MAX` in a
+  single chunk and lets windowed parsing use the workers, instead of paying a chunk
+  boundary and a second set of models. `--max-speed` / `IMPLODE_CHUNK_MIN_MB=0` keep
+  the old chunks-for-throughput plan.
+- **Cheaper effort at Balanced L4.** Filter selection runs at L0 (was accidentally
+  running full DP trials), and the Q3 reparse is gated by a cheap Q2 model refit.
+
+Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
+122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s
+and zstd -22 11,223,108 B / 57.6 s, so implode is **6.8 % smaller at 44.1 s** and
+**6.7 % smaller and 25 % faster than -22**. Full tables in `BENCHMARKS.md`
+(2026-10-27 entries).
+
 ## 0.4.0
 
 ### Added

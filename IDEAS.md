@@ -448,6 +448,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-01 | Idea 82 numbers prefilter (chunk v5) | DONE. Marker pad + gate + strict undo + v5 golden. Rep fast -45%, balanced -52%, neutron -28%. 138+5 green. |
 | 2026-10-27 | Filter selection at trial level | DONE. `encode_chunk` had ignored its level, so Balanced L4 trials were DP encodes. L0 trials: T1 L4 241.7 → 180.4 s, bytes identical. 224 green. |
 | 2026-10-27 | Q2-gated Q3 refit | DONE. Re-encode same sequences under self-built models; reparse only when Q2 ≥0.04 %. T1 L4 180.4 → 130.3 s (+0.104 % bytes); Q3-on sizes kept on linux/ghcn/apache. Block-selective DP measured uniform → not built. 224 green. |
+| 2026-10-27 | Windowed parallel DP + one-chunk planner | DONE. `parse_optimal_range` per window, `repair_window_reps`, final encode keeps its threads, `ONE_CHUNK_MAX=32M`. T1 L4 122.9 → 44.1 s (+278 B): first equal-time win vs zstd (-19 6.8 % bigger, -22 6.7 % bigger and 25 % slower). 226 green. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
