@@ -46,20 +46,25 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: Filter trials at the trial level (this commit) on top of `ed373c0`.
-- **Measured truth (T1, 8 MiB slices, `-j1`, no dict, L4)**: implode 10,460,905 B in
-  180.4 s after this commit (was 241.7 s, bytes identical). zstd -19 is 11,230,315 B /
-  38.7 s; zstd -22 --long=27 is 11,223,108 B / 57.6 s. So L4 is 6.8 % smaller and
-  3.1× slower than -22: size wins are real, equal time is still red.
-- **What landed**: `encode_chunk` was ignoring its `level` and using the pipeline's
-  target level, so every Balanced-L4 filter trial was an optimal-DP encode. It now
-  builds an explicit `{level, threads: 0}` engine; `trial_level` uses L0 for Balanced
-  L≥4. All 14 T1 files byte-identical; 224 tests green.
-- **Next**: selective DP / Q3 refit. Measured on linux L4: `IMPLODE_NO_Q3=1` is
-  125,432 B / 16.7 s vs 120,681 B / 37.5 s with Q3 (3.8 % for 2.2× time); on enwik8
-  Q3 costs 15 s for 0.14 %. Q3 is the next cost. Then block-selective DP (idea 17
-  reopened: the transforms changed the Pareto) and the text +0.64 % gap.
-- **In-flight**: commit 2 (Q3/DP selectivity) being measured.
+- **HEAD**: Q2-gated Q3 refit on top of the filter-trial commit, on top of `ed373c0`.
+- **Measured truth (T1, 8 MiB slices, `-j1`, no dict, L4)**: implode 10,471,797 B in
+  130.3 s. History this session: 241.7 s → 180.4 s (filter trials at L0) → 130.3 s
+  (selective refit), for +0.104 % bytes total. zstd -19 is 11,230,315 B / 38.7 s;
+  zstd -22 --long=27 is 11,223,108 B / 57.6 s. L4 is 6.7 % smaller and 2.26× -22's
+  time: size is real, equal time is red by 2.26×.
+- **What landed**: (1) `encode_chunk` ignored its `level`; trials now run at L0 for
+  Balanced L≥4, bytes identical. (2) Q2 re-encodes the DP's own sequences under
+  self-built models; Q3 reparse only when Q2 ≥0.04 % (predicts Q3 ~25×). Q3 still
+  runs on linux/ghcn/apache, skipped on text/owid/mac/iem/android/dictsrc.
+- **Measured and rejected**: block-selective DP (gain uniform: enwik8 4.11-4.31 % per
+  1 MiB block, linux 10.4-16.4 %), reduced probe set (−7 % wall, +0.5 % bytes), 256 KiB
+  DP blocks (no gain). Details in BENCHMARKS 2026-10-27 (2).
+- **Next**: the remaining cost is the one DP parse (enwik8 L4 ≈ 7.6 s of 9.3 s). Two
+  routes: (a) compact the DP `cost`/`back` working set (24 MB per 1 MiB block) or
+  (b) windowed parallel DP, which changes bytes but is the only likely 4× on `-j0`.
+  Equal time needs 2.26×; PGO with the committed profile measured neutral (stale).
+  Text is +0.64 % vs zstd -22 on enwik8.
+- **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.
 <!-- HANDOFF:END -->

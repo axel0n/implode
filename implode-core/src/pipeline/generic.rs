@@ -1149,6 +1149,37 @@ impl GenericTextBinaryPipeline {
         let t_enc = std::time::Instant::now();
         let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode)?;
         let mut payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
+        // --- Q2: cheap model refit ---------------------------------------------
+        // The DP scored its sequences against models built from a *greedy estimate*.
+        // Re-encoding the same sequences against models built from what the DP actually
+        // chose costs one entropy pass (no parse), can never enlarge the payload (keep
+        // the smaller), and measures how wrong the estimate was. That measurement is a
+        // far cheaper predictor of Q3's value than running Q3 itself, which costs a
+        // whole second parse. Measured on T1: the refit is worth 0.003 % on enwik8 and
+        // 0.004 % on the owid CSVs, but 0.078-0.132 % on the logs and ghcn, and Q3's
+        // 2-4 % wins on those files only appear where the refit finds that mismatch.
+        let mut q2_gain = 0.0f64;
+        if mode == Mode::Balanced
+            && params.level >= 4
+            && buf.len() - start >= Q3_MIN_BYTES
+            && std::env::var_os("IMPLODE_NO_Q2").is_none()
+        {
+            let m2 = Models::build(
+                &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
+                &dict.payload,
+            );
+            let mut st2 = Stats::default();
+            let stm2 = encode(&seqs, &m2, params.lit_ctx_bits, &buf, start, &mut st2, mode)?;
+            let pl2 = assemble(&stm2, &m2, &params, seqs.len(), data.len(), dict.payload.len());
+            if pl2.len() < payload.len() {
+                q2_gain = (payload.len() - pl2.len()) as f64 / payload.len() as f64;
+                stats = st2;
+                payload = pl2;
+            }
+            if std::env::var("IMPLODE_Q3_TRACE").is_ok() {
+                eprintln!("q2 refit: {:.3}% (payload {} B)", q2_gain * 100.0, payload.len());
+            }
+        }
         // --- iterated parse (Q3), neutron only ---------------------------------
         // The DP prices against models built from a *greedy* estimate whose length and
         // offset distributions differ from the DP's own output, so the model it is
@@ -1174,8 +1205,16 @@ impl GenericTextBinaryPipeline {
         // `IMPLODE_Q3_ITERS` caps the count, `IMPLODE_Q3_MIN_GAIN` overrides the bar,
         // `IMPLODE_Q3_PATIENCE` overrides the consecutive-dip patience,
         // `IMPLODE_Q3_TRACE=1` prints each iteration's size/gain to stderr.
-        if (mode == Mode::Neutron
-            || (mode == Mode::Balanced && params.level >= 4))
+        // Neutron always refits (its default level depends on it). Balanced only does
+        // when the cheap Q2 model refit already found a mismatch worth chasing: Q3 costs
+        // a full second parse, and on the T1 corpus it pays 1.3-3.9 % exactly where Q2
+        // finds a real estimate/coded-model gap, but only 0-0.14 % on text and the owid
+        // CSVs. `IMPLODE_Q3_FORCE=1` restores the unconditional refit for measurement.
+        let q3_worth_it = mode == Mode::Neutron
+            || q2_gain >= Q3_Q2_GATE
+            || std::env::var_os("IMPLODE_Q3_FORCE").is_some();
+        if q3_worth_it
+            && (mode == Mode::Neutron || (mode == Mode::Balanced && params.level >= 4))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
@@ -2881,6 +2920,11 @@ const Q3_MAX_ITERS: usize = 8;
 /// less than this fraction counts as "not paying". Files that keep paying keep iterating;
 /// once the refit has converged, further passes are not worth their wall-clock.
 const Q3_MIN_GAIN: f64 = 0.003;
+/// Q2-gain threshold below which Balanced skips the Q3 reparse. Measured T1, Q2 gain
+/// predicts Q3's payoff at roughly 25x: linux 0.132 %→3.9 %, apache 0.078 %→2.1 %,
+/// ghcn 0.122 %→2.8 %, iem 0.038 %→1.3 %, mac 0.025 %→0.6 %; text and the owid CSVs
+/// sit at 0.003-0.007 %. The bar keeps the three high-payoff files and drops the rest.
+const Q3_Q2_GATE: f64 = 0.0004;
 
 /// Consecutive sub-threshold iterations required before the adaptive Q3 loop stops. One is
 /// not enough: an iteration can dip below the bar by noise while the following ones still

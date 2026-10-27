@@ -6,6 +6,57 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-27 (2): selective refit — Q2 gates Q3, Balanced L4 wall −28 %
+
+Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. Corpus: T1, 14 files,
+`scripts/size_gate.py --level 4 --verify`. Baseline is the previous commit
+(10,460,905 B / 180.4 s).
+
+Balanced L4 ran a full **Q3 reparse** on every chunk ≥256 KiB. Measured by disabling it
+(`IMPLODE_NO_Q3=1`), Q3 is not a uniform win:
+
+| file | Q3 on | Q3 off | Q3 gain | wall on → off |
+|---|---:|---:|---:|---:|
+| linux | 120,681 | 125,432 | **3.94 %** | 15.5 → 8.7 s |
+| ghcn | 505,051 | 519,186 | **2.80 %** | 11.2 → 5.4 s |
+| apache | 141,989 | 144,895 | **2.05 %** | 26.8 → 15.2 s |
+| iem | 299,948 | 303,837 | 1.26 % | 4.6 → 2.6 s |
+| mac | 160,430 | 161,402 | 0.61 % | 16.1 → 15.1 s |
+| android | 377,631 | 379,208 | 0.42 % | 10.2 → 10.5 s |
+| enwik8 | 2,380,695 | 2,384,080 | 0.14 % | 9.3 → 10.8 s |
+| owid-co2 / energy | 1,705,482 / 1,705,648 | same | **0.00 %** | 9.5+9.4 → 10.2+9.4 s |
+| TOTAL | 10,460,905 | 10,494,577 | +0.32 % | 180.4 → **107.8 s** |
+
+**Q2 gate.** Before Q3, re-encode the DP's *own* sequences against models built from those
+sequences (one entropy pass, no parse, keep the smaller payload). That refit costs ~1 s per
+8 MiB and its gain predicts Q3's payoff at ~25×: linux 0.132 %→3.9 %, apache
+0.078 %→2.1 %, ghcn 0.122 %→2.8 %, iem 0.038 %→1.3 %, mac 0.025 %→0.6 %; text and the
+owid CSVs sit at 0.003-0.007 %. Q3 now runs only when Q2 ≥ **0.04 %**; Neutron is unchanged.
+
+| T1 L4 | bytes | wall |
+|---|---:|---:|
+| commit 1 (Q3 everywhere) | 10,460,905 | 180.4 s |
+| **Q2-gated Q3** | **10,471,797** (+0.104 %) | **130.3 s** (−27.8 %) |
+| Q3 off everywhere | 10,494,577 (+0.322 %) | 107.8 s |
+
+Q3 still runs on linux/apache/ghcn (their sizes are unchanged); it is skipped on mac, iem,
+android, dictsrc, text and both owid CSVs, where it bought 0.0-0.6 %. Q2 *improved* git.elf
+(−399 B), owid-co2 (−112 B) and owid-energy (−74 B). All 14 files `--verify` clean;
+`cargo test --workspace --release` 224 green. Total from the original filter-trial
+baseline: **241.7 → 130.3 s (−46 %), +0.10 % bytes**.
+
+**Measured and not shipped.**
+- **Block-selective DP:** DP's gain is uniform, not clumped. On 1 MiB pieces of enwik8 it is
+  4.11-4.31 % on every block; on linux 10.4-16.4 %. Skipping DP on a block forfeits its
+  share, so there is no cheap block-level gate.
+- **Reduced probe set** in the DP hot loop: −7 % wall but **+0.5 % bytes** on enwik8;
+  rejected.
+- **256 KiB `DP_BLOCK`:** no wall gain (10.15 s vs 9.95 s) and +31 B; rejected.
+
+Current equal-time position: 10,471,797 B / 130.3 s vs `zstd -19` 11,230,315 / 38.7 s and
+`zstd -22 --long=27` 11,223,108 / 57.6 s. **6.7 % smaller, 2.26× -22's time.** The
+remaining cost is the one DP parse itself; the Q3 second parse is now mostly gone.
+
 ## 2026-10-27: filter trials at the trial level — L4 wall −25 %, bytes identical
 
 Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. Corpus: T1, 14 files,

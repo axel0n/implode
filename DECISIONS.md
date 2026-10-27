@@ -96,6 +96,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | memcpy match expansion (C8) | Strided extend_from_within; +26% decode, identical bytes; C8 at 0.56x |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
 | Filter trials at trial level (2026-10-27) | `encode_chunk` ignored its level (used the pipeline's L4), so every Balanced-L4 filter trial was an optimal-DP encode. Explicit engine at L0 for L≥4: T1 gate 241.7 → 180.4 s, all 14 files byte-identical |
+| Q2 gates Q3 (2026-10-27) | Balanced L4 re-encoded the DP's own sequences under self-built models (Q2) and only reparsed (Q3) when Q2 gained ≥0.04 %. Q2 predicts Q3's payoff ~25×; T1 180.4 → 130.3 s for +0.104 % bytes, Q3's linux/ghcn/apache sizes unchanged |
 
 ---
 
