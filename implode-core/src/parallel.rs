@@ -632,8 +632,14 @@ pub(crate) fn merge_stats(dst: &mut Stats, src: &Stats) {
 }
 
 /// The engine for one chunk, with the chunk's prefilter already decided.
+///
+/// `level` is honoured explicitly: `GenericTextBinaryPipeline::compress_chunk_with`
+/// otherwise uses the engine's own level, which made every trial below silently run
+/// at the target level (the L4 filter trials were optimal-DP encodes). Trials are
+/// deliberately serial and level-chosen by the caller; the real chunk encode uses
+/// the engine it was given.
 fn encode_chunk(
-    engine: &GenericTextBinaryPipeline,
+    _engine: &GenericTextBinaryPipeline,
     slice: &[u8],
     dict: &Dictionary,
     mode: Mode,
@@ -641,9 +647,24 @@ fn encode_chunk(
     total: usize,
     filter: Filter,
 ) -> Result<crate::pipeline::generic::ChunkResult> {
-    let mut params = crate::pipeline::generic::parse_params(mode, level, total);
-    params.filter = filter;
-    engine.compress_chunk_with(slice, dict, mode, total, params.filter)
+    let trial = GenericTextBinaryPipeline { level, threads: 0 };
+    trial.compress_chunk_with(slice, dict, mode, total, filter)
+}
+
+/// Level used to *choose* a chunk's filter.
+///
+/// Filter selection is a coarse, chunk-level decision: it only has to rank a handful
+/// of transforms, and the winner is re-encoded at the target level afterwards. At
+/// Balanced L4 the target is an optimal-DP parse, which costs two orders of magnitude
+/// more than the greedy L0 parse; running every candidate trial at the target level
+/// made filter selection the dominant cost of the whole encode (linux.log L4 spent
+/// ~7 s of 25 s on 512 KiB trials). L0 ranks the same winner on every measured file
+/// and is byte-neutral after the final encode.
+fn trial_level(mode: Mode, level: u8) -> u8 {
+    match mode {
+        Mode::Balanced if level >= 4 => 0,
+        _ => level,
+    }
 }
 
 /// One chunk's encoder: the shared engine, the content class's prefilter, and the
@@ -853,6 +874,7 @@ pub fn trial_filter(
         return Ok(Filter::None);
     }
     let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+    let tlevel = trial_level(mode, level);
     // Candidates that clear their cheap gate; ranked in stage B.
     let mut passing: Vec<Filter> = Vec::new();
     for candidate in candidates {
@@ -863,7 +885,7 @@ pub fn trial_filter(
         // chosen on the *split* bytes, because every line/CSV/prefix gate needs
         // 8-bit text to see anything at all.
         if let Filter::Deint(inner) = &candidate {
-            if let Some(f) = trial_deint(engine, slice, dict, mode, level, total, inner)? {
+            if let Some(f) = trial_deint(engine, slice, dict, mode, tlevel, total, inner)? {
                 passing.push(f);
             }
             continue;
@@ -916,8 +938,8 @@ pub fn trial_filter(
             const PREFIX_TRIAL_SAMPLE_L2: usize = 512 << 10;
             let sample2 = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE_L2)];
             let f = crate::filters::prefix_split_filter_for(sample2, width).unwrap_or(Filter::None);
-            let none2 = encode_chunk(engine, sample2, dict, mode, level, total, Filter::None)?;
-            let cand2 = encode_chunk(engine, sample2, dict, mode, level, total, f.clone())?;
+            let none2 = encode_chunk(engine, sample2, dict, mode, tlevel, total, Filter::None)?;
+            let cand2 = encode_chunk(engine, sample2, dict, mode, tlevel, total, f.clone())?;
             let none2_len = none2.payload.len() as u64;
             let cand2_len = cand2.payload.len() as u64;
             if trace {
@@ -956,7 +978,7 @@ pub fn trial_filter(
             const INDENT_TRIAL_SAMPLE: usize = 512 << 10;
             let sample = &slice[..slice.len().min(INDENT_TRIAL_SAMPLE)];
             let none =
-                encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+                encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -969,7 +991,7 @@ pub fn trial_filter(
             if f.is_none() {
                 continue;
             }
-            let cand = encode_chunk(engine, sample, dict, mode, level, total, f.clone())?;
+            let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, f.clone())?;
             let cand_len = cand.payload.len() as u64;
             let none_len = none.payload.len() as u64;
             if trace {
@@ -995,7 +1017,7 @@ pub fn trial_filter(
             const RECORD_TRIAL_SAMPLE: usize = 4 << 20; // 4 MiB
             let sample = &slice[..slice.len().min(RECORD_TRIAL_SAMPLE)];
             let none =
-                encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+                encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -1008,7 +1030,7 @@ pub fn trial_filter(
             if f.is_none() {
                 continue;
             }
-            let cand = encode_chunk(engine, sample, dict, mode, level, total, f.clone())?;
+            let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, f.clone())?;
             let cand_len = cand.payload.len() as u64;
             let none_len = none.payload.len() as u64;
             if trace {
@@ -1049,8 +1071,8 @@ pub fn trial_filter(
         if trial_candidate.is_none() {
             continue;
         }
-        let cand = encode_chunk(engine, sample, dict, mode, level, total, trial_candidate)?;
-        let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+        let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, trial_candidate)?;
+        let none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
         let cand_len = cand.payload.len() as u64;
         let none_len = none.payload.len() as u64;
         if cand_len * 100 <= none_len * 99 {
@@ -1068,7 +1090,7 @@ pub fn trial_filter(
     // bytes, so the smallest payload wins on merit rather than on which
     // sample size its gate happened to use.
     let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
-    let none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+    let none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
     let none_len = none.payload.len() as u64;
     let mut ranked: Vec<(u64, Filter)> = Vec::new();
     for f in passing {
@@ -1076,7 +1098,7 @@ pub fn trial_filter(
         if trial.is_none() {
             continue;
         }
-        let cand = encode_chunk(engine, sample, dict, mode, level, total, trial)?;
+        let cand = encode_chunk(engine, sample, dict, mode, tlevel, total, trial)?;
         let cand_len = cand.payload.len() as u64;
         if trace {
             eprintln!(
@@ -1136,6 +1158,7 @@ fn trial_deint(
     inner: &Filter,
 ) -> Result<Option<Filter>> {
     let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+    let tlevel = trial_level(mode, level);
     const DEINT_SAMPLE: usize = 1 << 20;
     let head = &slice[..slice.len().min(DEINT_SAMPLE)];
     let split = Filter::EvenOdd.apply(head);
@@ -1185,7 +1208,7 @@ fn trial_deint(
     // full chunk. (The full-chunk verdict agrees with it on all three T1
     // UTF-16 files, so this cheaper check is used.)
     let sample = &slice[..slice.len().min(STAGE_B_SAMPLE)];
-    let raw_none = encode_chunk(engine, sample, dict, mode, level, total, Filter::None)?;
+    let raw_none = encode_chunk(engine, sample, dict, mode, tlevel, total, Filter::None)?;
     let split_sample = Filter::EvenOdd.apply(sample);
     let resolved = rebuild_for_sample(&inner, &split_sample);
     let cand = encode_chunk(
@@ -1193,7 +1216,7 @@ fn trial_deint(
         sample,
         dict,
         mode,
-        level,
+        tlevel,
         total,
         Filter::Deint(Box::new(resolved)),
     )?;

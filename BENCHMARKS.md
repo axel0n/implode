@@ -6,6 +6,35 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-27: filter trials at the trial level — L4 wall −25 %, bytes identical
+
+Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. Corpus: T1, 14 files,
+`scripts/size_gate.py --level 4 --verify`.
+
+The filter chooser (`parallel.rs::trial_filter`) was supposed to try candidates at a cheap
+level, but `encode_chunk` ignored its `level` argument: it called the pipeline's
+`compress_chunk_with`, which reads `self.level`. Every "trial" therefore ran at the target
+level, and at Balanced L4 that meant optimal-DP encodes on 512 KiB samples. `linux.log` spent
+~7 s of its 25 s on trials before the final chunk was encoded at all.
+
+Fix: `encode_chunk` now builds an explicit `{ level, threads: 0 }` engine, and
+`trial_level` chooses L0 for Balanced L≥4 (other modes unchanged). The final chunk still uses
+the target engine. L0 picked the same filter on all 14 T1 files.
+
+| | bytes | gate wall |
+|---|---:|---:|
+| before | 10,460,905 | 241.7 s |
+| **after** | **10,460,905** | **180.4 s** |
+
+Byte-identical on every file, `--verify` clean; **−25.4 %** wall. Per file: linux 25.4 → 14.9 s
+(−41 %), apache 45.9 → 25.6 s (−44 %), mac 39.7 → 28.3 s, notepad 1.9 → 1.1 s, enwik8
+17.4 → 16.3 s. `cargo test --workspace --release`: 224 green.
+
+Still red for equal time vs zstd: `zstd -19` is 11,230,315 B / 38.7 s and `zstd -22 --long=27`
+is 11,223,108 B / 57.6 s on the same slices, so L4 is 6.8 % smaller but 3.1× slower than -22
+after this change. The remaining cost is the target-level parse itself (Q3 refit + DP), not
+the filter choice. Next: selective DP / refit.
+
 ## 2026-10-24: v3 size push — CSV, BCJ, Line-Prefix Transpose, 32 MiB serial chunks
 
 Goal: format v3 size push. zstd 1.5.7 baseline frozen in `bench-cache/zstd-t1-9.json` (`12,757,301 B`).

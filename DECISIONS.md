@@ -95,6 +95,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Filtered estimate depth, neutron (idea 83) | Depth 2 (not 6) when filtered; neutron rep −38.5%, rest byte-identical by gate |
 | memcpy match expansion (C8) | Strided extend_from_within; +26% decode, identical bytes; C8 at 0.56x |
 | Idea 18 REVERTED (2026-09-30) | Rep-first exit: balanced rep −13% but fast +12%, neutron +42%; rep-priority chaos (M1 family); needs DP-edge pricing |
+| Filter trials at trial level (2026-10-27) | `encode_chunk` ignored its level (used the pipeline's L4), so every Balanced-L4 filter trial was an optimal-DP encode. Explicit engine at L0 for L≥4: T1 gate 241.7 → 180.4 s, all 14 files byte-identical |
 
 ---
 

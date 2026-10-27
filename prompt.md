@@ -46,25 +46,22 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: Track C harness + fixed-cost fit (this commit).
-- **Criteria (honest, no-dict)**: C1 GREEN (166+13 both profiles); C3 RED (0.1034/L2
-  0.1028 vs 0.0982; balanced 0.1112); C4 GREEN (rep 0.0005); C5 RED text (rep ok);
-  C6/C7 RED (~2-5x single-thread; trial-pruning banked -19% encode);
-  C8 RED (in-process fresh-text decode F76/B92/N100 MB/s vs xz 500+, zstd lower-bound
-  300-600+); C10 GREEN; C9 marginal fail (1.0006).
-- **Phase 2 status**: Phase 1 DONE (rep + prose F/B crossings only). A0 DONE (walk_chain
-  top; other=profiler overhead). Trial timers kept. Neutron L2 default set. Track C
-  DONE (throughput.rs: in-process median-20 + spawn-corrected refs + fresh-blob decode).
-  Fixed-cost fit DONE (intercept ~0.3ms; slope is lit-density, no fixable constant).
-  B: baselines only (100B:+124B); build pending. A1 QUEUED (matcher ~30% of parse but
-  walk_chain alone ~10% — trial-prediction first: lit trials ~75% of trial cost).
-  D: DONE (neutron dominated end to end; knee L2).
-- **Next**: lit-winner prediction from 64KB prefix (bytes-lost must be ~0); then B
-  compact header; report after A1-A2 and after B per spec order.
-- **In-flight**: none (tree clean).
-- **Blockers**: parallel session active (own corpora commits landing: a45273e);
-  their untracked corpus/*/scripts files are hands-off. Release target dir is
-  lock-contended — use CARGO_TARGET_DIR=C:\Users\porta\AppData\Local\Temp\itarget for local release builds.
+- **HEAD**: Filter trials at the trial level (this commit) on top of `ed373c0`.
+- **Measured truth (T1, 8 MiB slices, `-j1`, no dict, L4)**: implode 10,460,905 B in
+  180.4 s after this commit (was 241.7 s, bytes identical). zstd -19 is 11,230,315 B /
+  38.7 s; zstd -22 --long=27 is 11,223,108 B / 57.6 s. So L4 is 6.8 % smaller and
+  3.1× slower than -22: size wins are real, equal time is still red.
+- **What landed**: `encode_chunk` was ignoring its `level` and using the pipeline's
+  target level, so every Balanced-L4 filter trial was an optimal-DP encode. It now
+  builds an explicit `{level, threads: 0}` engine; `trial_level` uses L0 for Balanced
+  L≥4. All 14 T1 files byte-identical; 224 tests green.
+- **Next**: selective DP / Q3 refit. Measured on linux L4: `IMPLODE_NO_Q3=1` is
+  125,432 B / 16.7 s vs 120,681 B / 37.5 s with Q3 (3.8 % for 2.2× time); on enwik8
+  Q3 costs 15 s for 0.14 %. Q3 is the next cost. Then block-selective DP (idea 17
+  reopened: the transforms changed the Pareto) and the text +0.64 % gap.
+- **In-flight**: commit 2 (Q3/DP selectivity) being measured.
+- **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
+  TEMP target dir; keep `target-dev/` out of git.
 <!-- HANDOFF:END -->
 
 ---
