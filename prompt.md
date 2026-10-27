@@ -52,6 +52,9 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   (selective refit), for +0.104 % bytes total. zstd -19 is 11,230,315 B / 38.7 s;
   zstd -22 --long=27 is 11,223,108 B / 57.6 s. L4 is 6.7 % smaller and 2.26× -22's
   time: size is real, equal time is red by 2.26×.
+- **Whole-file T2 check** (enwik8-10m, owid-energy, apache, sourcetree): implode
+  5,017,607 B / 56.3 s vs zstd -22 5,319,799 B / 23.4 s → **−5.7 % bytes, 2.4× time**.
+  enwik8 is **+0.97 %**, sourcetree **+5.5 %**; owid-energy −13.9 %, apache −16.5 %.
 - **What landed**: (1) `encode_chunk` ignored its `level`; trials now run at L0 for
   Balanced L≥4, bytes identical. (2) Q2 re-encodes the DP's own sequences under
   self-built models; Q3 reparse only when Q2 ≥0.04 % (predicts Q3 ~25×). Q3 still

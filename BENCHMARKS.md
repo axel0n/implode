@@ -57,6 +57,22 @@ Current equal-time position: 10,471,797 B / 130.3 s vs `zstd -19` 11,230,315 / 3
 `zstd -22 --long=27` 11,223,108 / 57.6 s. **6.7 % smaller, 2.26× -22's time.** The
 remaining cost is the one DP parse itself; the Q3 second parse is now mostly gone.
 
+**Whole-file T2 check** (no longer slices; `-j1`, no dict, `--no-verify` for time, sizes
+deterministic). This is where zstd's `--long=27` can actually see the whole file:
+
+| file | in | implode L4 | zstd -19 | zstd -22 --long | impl time | z22 time |
+|---|---:|---:|---:|---:|---:|---:|
+| enwik8-10m | 10.0 MB | 2,820,238 | 2,794,820 | 2,793,107 | 11.4 s | 5.5 s |
+| owid-energy.csv | 9.2 MB | **1,882,327** | 2,186,590 | 2,185,708 | 9.9 s | 6.5 s |
+| apache.log | 10.4 MB | **169,568** | 204,701 | 203,099 | 34.3 s | 11.1 s |
+| sourcetree.tar | 0.6 MB | 145,474 | 137,922 | 137,885 | 0.8 s | 0.3 s |
+| **total** | | **5,017,607** | | **5,319,799** | **56.3 s** | **23.4 s** |
+
+The slice result holds in direction: **−5.7 % aggregate**, all of it from CSV/logs
+(−13.9 % / −16.5 %); text is **+0.97 %** and sourcetree **+5.5 %**. Equal time is still
+red at **2.4×**. The per-file split is now the work queue: DP speed for the aggregate,
+literal/offset modelling for enwik8's 1 %, and the small-file/tar case.
+
 ## 2026-10-27: filter trials at the trial level — L4 wall −25 %, bytes identical
 
 Profile: `implode compress <in> -m balanced -l 4 -j 1 --dict none`. Corpus: T1, 14 files,
