@@ -6,6 +6,42 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (3): content-aware chunking for decode — measured, not default
+
+Decode scales with chunk count (each chunk is independent, and each gets its own metadata
+producer), so splitting high-margin classes was the cheap route to the decode line. It was
+tried as a default for `.csv`/`.log` inputs up to 32 MiB, using the old `--max-speed` plan.
+
+| file | chunks | bytes | vs 1 chunk | decode |
+|---|---:|---:|---:|---:|
+| owid-energy.csv | 1 | 1,882,327 | — | 0.230 s (40 MB/s) |
+| | 4 | 1,921,621 | +2.1 % | 0.106 s (87 MB/s) |
+| | **8** | **1,936,485** | **+2.9 %** | **0.083 s (111 MB/s)** |
+| | 12 / 16 | 1,946,095 / 1,953,935 | +3.4 / +3.8 % | 0.084 / 0.092 s |
+| apache.log | 1 | 169,568 | — | 0.057 s (182 MB/s) |
+| | 4 | 174,311 | +2.8 % | 0.036 s (288 MB/s) |
+| | **8** | **181,090** | **+6.8 %** | **0.031 s (335 MB/s)** |
+
+zstd -22 decodes owid at 230 MB/s and apache at 208 MB/s. So 8 chunks make **logs beat
+zstd on decode** (335 vs 208) while still 10.8 % smaller; CSV improves 2.8× but remains
+~2× behind zstd.
+
+**Rejected as a default.** The T1 gate with `.log`/`.csv` auto-splitting:
+
+```
+logs__android.log  581,763 vs zstd 541,430  +7.45%  NOT SMALLER
+TOTAL            10,910,825 vs zstd -9 12,757,301  -14.47%  (but C2 violated)
+```
+
+`android.log` loses **+53 %** against its own one-chunk size: its compression lives on
+long-range cross-chunk matches, and no cheap pre-check predicts that. A real trial would
+double encode time. Even CSV's +2.9 % is over C2's +0.5 % default budget, and it still
+does not beat zstd's decoder.
+
+**Shipped behaviour:** one chunk remains the default; `--max-speed -jN` is the opt-in
+decode-parallel trade (documented in `docs/BENCH.md`/README). The decode line stays open
+and needs per-symbol throughput, not more chunks.
+
 ## 2026-10-28 (2): static literal coders priced — not viable for v18
 
 Forcing the literal coder on the full stream (`IMPLODE_LIT_STATIC=huff|rans`) prices the

@@ -102,6 +102,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Final encode kept `threads: 0` (2026-10-27 fix) | The filter-trial helper builds an explicit engine; commit `150ae29` used it for the final chunk encode too, silently serializing it. Trips pass 0, final passes the engine's worker count |
 | Single-chunk decode uses the metadata pipe (2026-10-28) | One chunk was counted as "all CPUs" so `2*nthreads <= CPUs` failed, and the streaming decoder hardcoded `false`. One chunk = one worker + producer, ≥1 MiB: enwik8 0.243→0.151 s, owid 0.271→0.219 s, no wire/ratio change |
 | Static literal coders not a decode fix (2026-10-28) | Forced Huffman/rANS on dense streams costs +2.7 % (CSV) to +10.7 % (text) bytes for 1.0-1.5× decode. No v18 on that premise; keep the adaptive model or change the decode structure. |
+| Content-aware chunking for decode: opt-in only (2026-10-28) | 8 chunks give logs 335 MB/s decode (beats zstd 208) for +2.8 %, CSV 111 MB/s for +2.9 %. But `android.log` loses +53 % (long-range matches), failing the size gate, and +2.9 % violates C2's default budget. One chunk stays default; `--max-speed` is the opt-in. |
 
 ---
 

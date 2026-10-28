@@ -451,6 +451,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-27 | Windowed parallel DP + one-chunk planner | DONE. `parse_optimal_range` per window, `repair_window_reps`, final encode keeps its threads, `ONE_CHUNK_MAX=32M`. T1 L4 122.9 → 44.1 s (+278 B): first equal-time win vs zstd (-19 6.8 % bigger, -22 6.7 % bigger and 25 % slower). 226 green. |
 | 2026-10-28 | Single-chunk decode metadata pipe | DONE. One chunk counted as all CPUs, so the pipe gate failed; streaming decoder also hardcoded false. One chunk = 1 worker + producer, ≥1 MiB: enwik8 1.61×, owid 1.23×, apache 1.09×; no ratio change. 226 green. |
 | 2026-10-28 | Static literal coder pricing | WONT for v18. Forced Huffman/rANS on dense streams: enwik8 +10.7 %/+4.2 % bytes for 1.2-1.4× decode; CSV +2.7 % for 1.4×, still 4× behind zstd. `IMPLODE_LIT_STATIC` kept as a probe. |
+| 2026-10-28 | Content-aware chunking for decode | NOT DEFAULT. 8 chunks: logs 335 MB/s (beats zstd) for +2.8 %, CSV 111 MB/s for +2.9 %. `android.log` loses +53 % (long-range matches) and fails the size gate; C2 also forbids the CSV default cost. `--max-speed -jN` is the opt-in. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
