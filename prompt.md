@@ -48,13 +48,13 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 <!-- HANDOFF:START -->
 - **HEAD**: windowed parallel DP + one-chunk planner (this commit).
 - **Measured truth (T1, 8 MiB slices, L4, no dict)**:
-  serial `-j1` 10,471,797 B / 122.9 s; **auto `-j0` 10,472,075 B / 44.1 s** (+278 B,
-  +0.003 %). zstd -19 11,230,315 / 38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s.
-  **First equal-time win vs zstd on T1**: at 44.1 s, -22 is ineligible and -19 is 6.8 %
-  bigger; -22 is 6.7 % bigger and 25 % slower outright.
+  **auto `-j0` 10,446,924 B** (literal ctx 4) in 44-54 s depending on load; serial `-j1`
+  is the same bytes at ~123 s. zstd -19 11,230,315 / 38.7 s; zstd -22 --long=27
+  11,223,108 / 57.6 s. **Equal-time win vs zstd on T1**: at implode's time -22 is
+  ineligible and -19 is ~7.5 % bigger; -22 is ~7.4 % bigger and slower outright.
 - **Whole-file T2** (enwik8, owid-energy, apache, sourcetree; `-j0`): 5,017,641 B /
-  21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. enwik8 is **+0.97 %**,
-  sourcetree **+5.5 %**; owid-energy −13.9 %, apache −16.5 %.
+  21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. With ctx 4 enwik8
+  improved to +0.54 % vs -22; sourcetree is +5.5 %; owid-energy −13.9 %, apache −16.5 %.
 - **What landed this session**: filter trials at L0 (241.7 → 180.4 s, bytes identical);
   Q2-gated Q3 (180.4 → 130.3 s, +0.104 %); then windowed DP + final-encode thread fix +
   one-chunk planner (130.3 → 44.1 s, +278 B). The DP now uses the workers; `-j1` is
@@ -79,8 +79,8 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   +3.0 %/+0.72 % on text for no decode gain, and +2.3 %/+0.88 % on CSV for 1.36×/1.20×
   (still 4-5× behind zstd). mix3 stays; the per-bit range loop, not the model count,
   is the decoder cost.
-- **Next**: (a) text is still +0.97 % vs -22 on enwik8 — offset/literal modelling is
-  the remaining ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
+- **Next**: (a) text is now +0.54 % vs -22 on enwik8 — offset modelling is the remaining
+  ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
   entropy-table/overhead work, not parse (Neutron does not close them); (c) the decode
   gap needs a different literal/consume loop structure, not a coder swap, shallower
   models or more chunks. Hash-width and PGO-after-reprofile are cheap encode-speed

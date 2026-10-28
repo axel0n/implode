@@ -6,6 +6,33 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (5): Balanced literal context 3 → 4 bits — every T1 file smaller
+
+`IMPLODE_LIT_CTX=4` on Balanced L4 (4 context bits = 3 previous-byte bits + the flag)
+improves **every** T1 file; it is now the default. Context bits ride in the chunk payload,
+so this is not a wire change (all versions already accept `lit_ctx_bits ≤ 8`).
+
+| T1 L4, `-j0` | bytes | vs 3 bits |
+|---|---:|---:|
+| git.elf | 1,891,350 | −3,210 |
+| github-json | 236,807 | −326 |
+| iem | 303,179 | −561 |
+| android | 378,827 | −352 |
+| apache | 141,298 | −655 |
+| linux | 120,264 | −471 |
+| mac | 161,372 | −136 |
+| owid-co2 | 1,699,835 | −5,535 |
+| owid-energy | 1,698,756 | −6,811 |
+| dictsrc | 591,228 | −1,076 |
+| enwik8 | 2,378,316 | −5,691 |
+| sourcetree | 145,211 | −264 |
+| **TOTAL** | **10,446,924** | **−25,151 (−0.24 %)** |
+
+Clean A/B on enwik8: 2,384,007 → 2,378,316 for **+4.0 %** encode (4.04 → 4.20 s, median
+of 5); linux +1 %, owid +2.7 %, decode neutral. The T1 point is still undominated vs
+zstd (-19 11,230,315 / 38.7 s; -22 11,223,108 / 57.6 s). enwik8 is now **+0.54 %** vs
+-22, down from +0.79 %. 226 tests green.
+
 ## 2026-10-28 (4): adaptive literal model depth — no decode win
 
 `IMPLODE_LIT_ADAPT=class|mix|mix3` forces the 1-, 2- or 3-model adaptive literal coder.

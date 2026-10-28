@@ -498,15 +498,16 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // speed promise survives. 1 context bit ("previous token was a literal") is
         // nearly free and already captures most of the win.
         Mode::Fast => (1u32, false),
-        // Balanced: 3 context bits (2 from the previous byte + the flag).
-        // `IMPLODE_LIT_CTX` is a measurement-only override for context sweeps;
-        // production never sets it.
+        // Balanced: 4 context bits (3 from the previous byte + the flag). Measured on
+        // T1 at L4: 4 bits improve every file (-25,151 B total, -0.24 %) for ~1-4 %
+        // encode and neutral decode; 3 bits was the old default. `IMPLODE_LIT_CTX` is
+        // a measurement-only override for context sweeps.
         Mode::Balanced => (
             std::env::var("IMPLODE_LIT_CTX")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map(|v: u32| v.min(8))
-                .unwrap_or(3),
+                .unwrap_or(4),
             true,
         ),
         // Neutron: order-1 with 4 context bits for now (3 from the previous byte

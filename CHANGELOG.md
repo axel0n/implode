@@ -27,6 +27,8 @@ Notable changes, newest first. The container format is defined by
   the old chunks-for-throughput plan.
 - **Cheaper effort at Balanced L4.** Filter selection runs at L0 (was accidentally
   running full DP trials), and the Q3 reparse is gated by a cheap Q2 model refit.
+- **Balanced literal context 3 → 4 bits.** Every T1 file got smaller (−25,151 B total,
+  −0.24 %) for 1-4 % encode; the field is per chunk, so no format bump.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s
