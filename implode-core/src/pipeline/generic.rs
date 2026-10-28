@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 18;
+const CHUNK_VERSION: u8 = 19;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -162,6 +162,8 @@ const CHUNK_VERSION_ADAPT2: u8 = 12;
 const CHUNK_VERSION_ACTX: u8 = 13;
 /// v18: adaptive length/offset models get a previous/current match-length context.
 const CHUNK_VERSION_LEN_CTX: u8 = 18;
+/// v19: three-way (short/medium/long) match-length context.
+const CHUNK_VERSION_LEN_CTX3: u8 = 19;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -1091,9 +1093,43 @@ impl GenericTextBinaryPipeline {
         total: usize,
         filter: Filter,
     ) -> Result<ChunkResult> {
+        // Small chunks can afford a full literal-context trial. `lit_ctx_bits` is per
+        // chunk on the wire, and 6/8 bits switch the class model to order-2; notepad and
+        // dictsrc prefer different depths, so try the plausible set and keep the
+        // smallest payload. Gated by size and level so big files keep one encode.
+        const CTX_TRIAL_MAX: usize = 512 << 10;
+        if mode == Mode::Balanced
+            && self.level >= 4
+            && data.len() <= CTX_TRIAL_MAX
+            && std::env::var_os("IMPLODE_LIT_CTX").is_none()
+        {
+            let mut best: Option<ChunkResult> = None;
+            for bits in [4u32, 6, 8] {
+                let r = self.compress_chunk_bits(data, dict, mode, total, filter.clone(), Some(bits))?;
+                if best.as_ref().is_none_or(|b| r.payload.len() < b.payload.len()) {
+                    best = Some(r);
+                }
+            }
+            return Ok(best.expect("context trial always runs"));
+        }
+        self.compress_chunk_bits(data, dict, mode, total, filter, None)
+    }
+
+    fn compress_chunk_bits(
+        &self,
+        data: &[u8],
+        dict: &Dictionary,
+        mode: Mode,
+        total: usize,
+        filter: Filter,
+        bits_override: Option<u32>,
+    ) -> Result<ChunkResult> {
         let mut params = parse_params(mode, self.level, total);
         params.filter = filter;
         params.threads = self.threads;
+        if let Some(bits) = bits_override {
+            params.lit_ctx_bits = bits;
+        }
 
         if data.is_empty() {
             return Ok(ChunkResult {
@@ -3081,7 +3117,8 @@ struct EncodedStreams {
     lit_actx_exact: bool,
     lit_mix: bool,
     lit_mix3: bool,
-    len_ctx: bool,
+    /// 0 = flat (v17), 1 = two-class (v18), 2 = three-class (v19).
+    len_ctx: u8,
     len_adapt: bool,
     off_adapt: bool,
     flag_order1: bool,
@@ -3110,11 +3147,11 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
-    // v18 adaptive-model contexts: length uses the previous match's class, offset uses
-    // the current match's class (its length is decoded before its offset).
-    let mut len_ctxs: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
-    let mut rep_ctxs: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
-    let mut off_long: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
+    // v18/v19 adaptive-model contexts: length uses the previous match's length,
+    // offset uses the current match's length (decoded before the offset).
+    let mut len_prev: Vec<u32> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut rep_prev: Vec<u32> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut off_len: Vec<u32> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut low_nibbles: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut bit_enc = BitWriter::new();
 
@@ -3153,8 +3190,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::New(len, off) => {
                 flags.push(flags::MATCH_NEW as u8);
-                len_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
-                off_long.push((len >= LEN_CTX_THRESHOLD) as u8);
+                len_prev.push(prev_len);
+                off_len.push(len);
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
@@ -3167,7 +3204,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Rep0(len) => {
                 flags.push(flags::MATCH_REP0 as u8);
-                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
+                rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
                 last_match_off = reps.v[0];
@@ -3177,7 +3214,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Rep0Short(len) => {
                 flags.push(flags::MATCH_REP0_SHORT as u8);
-                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
+                rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
                 last_match_off = reps.v[0];
@@ -3190,7 +3227,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
                 // reachable â€” the two must not overlap.
                 flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
-                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
+                rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
                 // No distance, so `prev_off` is deliberately *not* advanced: the order-1
@@ -3204,8 +3241,8 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Ldm(len, off) => {
                 flags.push(flags::MATCH_LDM as u8);
-                len_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
-                off_long.push((len >= LEN_CTX_THRESHOLD) as u8);
+                len_prev.push(prev_len);
+                off_len.push(len);
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
@@ -3447,6 +3484,25 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 adaptive_lit = trial!(4 + winner as usize, { enc_adapt(winner, &full_idx) });
             } else {
                 match mode {
+                    // Small chunks are cheap enough to trial all three adaptive models;
+                    // notepad, for example, prefers the 2-model mix by ~0.5 %. Large
+                    // chunks keep the measured mix3 champion to bound encode time.
+                    Mode::Balanced if buf.len() - start <= (1 << 20) => {
+                        let a1 = trial!(4, { enc_adapt(1, &full_idx) });
+                        let a3 = trial!(5, { enc_adapt(3, &full_idx) });
+                        let a4 = trial!(6, { enc_adapt(4, &full_idx) });
+                        let mut best = a1;
+                        winner = 1;
+                        if a3.len() < best.len() {
+                            best = a3;
+                            winner = 3;
+                        }
+                        if a4.len() < best.len() {
+                            best = a4;
+                            winner = 4;
+                        }
+                        adaptive_lit = best;
+                    }
                     Mode::Fast | Mode::Balanced => {
                         adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
@@ -3522,129 +3578,96 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // The repeat-length stream is written after the offset stream (wire order:
     // flag, lit, len, off, rep, bits); keep it here and emit it later.
     let rep_out: Vec<u8>;
-    // v18: choose the flat (v17) or match-length-context adaptive model per chunk. The
-    // context is free table-wise, but it can dilute small models, so both are encoded
-    // and the smaller wins; the chunk version records the choice for the decoder.
-    let mut use_len_ctx = false;
-    // Length streams: rANS (with tables) vs adaptive range coding (no tables). Trial by
-    // total footprint; never enlarges.
-    {
-        let (rans_len, rans_rep) = trial!(7, {
-            let rans_len = if !len_syms.is_empty() {
-                let mut enc = RansEncoder::default();
-                enc.put_run(&len_syms, |_| &models.len_new);
-                enc.finish()?
-            } else {
-                Vec::new()
-            };
-            let rans_rep = if !rep_syms.is_empty() {
-                let mut enc = RansEncoder::default();
-                enc.put_run(&rep_syms, |_| &models.len_rep);
-                enc.finish()?
-            } else {
-                Vec::new()
-            };
-            (rans_len, rans_rep)
-        });
-        let mut len_tables = 0usize;
-        if !len_syms.is_empty() {
-            let mut t = Vec::new();
-            models.len_new.write(&mut t);
-            len_tables += t.len();
-        }
-        if !rep_syms.is_empty() {
-            let mut t = Vec::new();
-            models.len_rep.write(&mut t);
-            len_tables += t.len();
-        }
-        let adapt_len_ctx = trial!(8, {
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut m = crate::entropy::rc::BitTreeModel::new(2, 7);
-            for (i, &s) in len_syms.iter().enumerate() {
-                m.encode(&mut rc, len_ctxs[i] as usize, s);
-            }
-            let a = rc.finish();
-            let mut rc2 = crate::entropy::rc::RangeEncoder::new();
-            let mut m2 = crate::entropy::rc::BitTreeModel::new(2, 7);
-            for (i, &s) in rep_syms.iter().enumerate() {
-                m2.encode(&mut rc2, rep_ctxs[i] as usize, s);
-            }
-            (a, rc2.finish())
-        });
-        let adapt_len_flat = trial!(8, {
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut m = crate::entropy::rc::BitTreeModel::new(1, 7);
-            for &s in &len_syms {
-                m.encode(&mut rc, 0, s);
-            }
-            let a = rc.finish();
-            let mut rc2 = crate::entropy::rc::RangeEncoder::new();
-            let mut m2 = crate::entropy::rc::BitTreeModel::new(1, 7);
-            for &s in &rep_syms {
-                m2.encode(&mut rc2, 0, s);
-            }
-            (a, rc2.finish())
-        });
-        let rans_total = rans_len.len() + rans_rep.len() + len_tables;
-        use_len_ctx = adapt_len_ctx.0.len() + adapt_len_ctx.1.len()
-            < adapt_len_flat.0.len() + adapt_len_flat.1.len();
-        let (adapt_len, adapt_rep) = if use_len_ctx {
-            adapt_len_ctx
+    // v18: choose the flat (v17) or match-length-context adaptive models per chunk.
+    // The choice is ONE version bit, so it must cover both length and offset; encode all
+    // four adaptive variants and compare the combined footprint.
+    let mut use_len_ctx: u8 = 0;
+    let (rans_len, rans_rep) = trial!(7, {
+        let rans_len = if !len_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&len_syms, |_| &models.len_new);
+            enc.finish()?
         } else {
-            adapt_len_flat
+            Vec::new()
         };
-        let adapt_total = adapt_len.len() + adapt_rep.len();
-        if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
-            len_adapt = true;
-            stats.stream_len += put_stream(&mut out, &adapt_len) as u64;
-            rep_out = adapt_rep;
+        let rans_rep = if !rep_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&rep_syms, |_| &models.len_rep);
+            enc.finish()?
         } else {
-            stats.stream_len += put_stream(&mut out, &rans_len) as u64;
-            rep_out = rans_rep;
+            Vec::new()
+        };
+        (rans_len, rans_rep)
+    });
+    let mut len_tables = 0usize;
+    if !len_syms.is_empty() {
+        let mut t = Vec::new();
+        models.len_new.write(&mut t);
+        len_tables += t.len();
+    }
+    if !rep_syms.is_empty() {
+        let mut t = Vec::new();
+        models.len_rep.write(&mut t);
+        len_tables += t.len();
+    }
+    let mut len_variants = [
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 0)? }),
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 1)? }),
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 2)? }),
+    ];
+
+    let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
+    let rans_off = trial!(9, {
+        if !off_syms.is_empty() {
+            let mut enc = RansEncoder::default();
+            enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
+            enc.finish()?
+        } else {
+            Vec::new()
+        }
+    });
+    let mut off_tables = 0usize;
+    if !off_syms.is_empty() {
+        for m in &models.off {
+            let mut t = Vec::new();
+            m.write(&mut t);
+            off_tables += t.len();
         }
     }
+    let mut off_variants = [
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 0)? }),
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 1)? }),
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 2)? }),
+    ];
 
-    {
-        let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
-        let rans_off = trial!(9, {
-            if !off_syms.is_empty() {
-                let mut enc = RansEncoder::default();
-                enc.put_run(&off_syms, |i| &models.off[ctx_of(offs[i])]);
-                enc.finish()?
-            } else {
-                Vec::new()
-            }
-        });
-        let mut off_tables = 0usize;
-        if !off_syms.is_empty() {
-            for m in &models.off {
-                let mut t = Vec::new();
-                m.write(&mut t);
-                off_tables += t.len();
-            }
+    let mut best = 0usize;
+    let mut best_total = usize::MAX;
+    for i in 0..3 {
+        let total = len_variants[i].0.len() + len_variants[i].1.len() + off_variants[i].len();
+        if total < best_total {
+            best_total = total;
+            best = i;
         }
-        let adapt_off = trial!(10, {
-            let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut m = crate::entropy::rc::BitTreeModel::new(
-                if use_len_ctx { OFF_CTX_ROWS * 2 } else { OFF_CTX_ROWS },
-                8,
-            );
-            for (i, &v) in offs.iter().enumerate() {
-                let ctx = if use_len_ctx {
-                    ctx_of(v) + OFF_CTX_ROWS * off_long[i] as usize
-                } else {
-                    ctx_of(v)
-                };
-                m.encode(&mut rc, ctx, (v & 0xFF) as usize);
-            }
-            rc.finish()
-        });
-        if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
-            off_adapt = true;
-            stats.stream_off += put_stream(&mut out, &adapt_off) as u64;
-        } else {
-            stats.stream_off += put_stream(&mut out, &rans_off) as u64;
-        }
+    }
+    use_len_ctx = best as u8;
+    let (adapt_len, adapt_rep) = std::mem::take(&mut len_variants[best]);
+    let adapt_off = std::mem::take(&mut off_variants[best]);
+
+    let rans_total = rans_len.len() + rans_rep.len() + len_tables;
+    let adapt_total = adapt_len.len() + adapt_rep.len();
+    if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
+        len_adapt = true;
+        stats.stream_len += put_stream(&mut out, &adapt_len) as u64;
+        rep_out = adapt_rep;
+    } else {
+        stats.stream_len += put_stream(&mut out, &rans_len) as u64;
+        rep_out = rans_rep;
+    }
+    if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
+        off_adapt = true;
+        stats.stream_off += put_stream(&mut out, &adapt_off) as u64;
+    } else {
+        stats.stream_off += put_stream(&mut out, &rans_off) as u64;
     }
 
     // Repeat-length stream (written after the offset stream).
@@ -3747,6 +3770,59 @@ fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
     bytes.len()
 }
 
+/// v18/v19 length classes: 0 = flat, 1 = short/long, 2 = short/medium/long.
+#[inline]
+fn len_ctx_class(x: u32, classes: u8) -> usize {
+    match classes {
+        0 => 0,
+        1 => usize::from(x >= LEN_CTX_THRESHOLD),
+        _ => {
+            if x < 8 {
+                0
+            } else if x < 32 {
+                1
+            } else {
+                2
+            }
+        }
+    }
+}
+
+fn encode_adapt_lengths(
+    len_syms: &[usize],
+    len_prev: &[u32],
+    rep_syms: &[usize],
+    rep_prev: &[u32],
+    classes: u8,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let rows = classes as usize + 1;
+    let mut rc = crate::entropy::rc::RangeEncoder::new();
+    let mut m = crate::entropy::rc::BitTreeModel::new(rows, 7);
+    for (i, &s) in len_syms.iter().enumerate() {
+        m.encode(&mut rc, len_ctx_class(len_prev[i], classes), s);
+    }
+    let a = rc.finish();
+    let mut rc2 = crate::entropy::rc::RangeEncoder::new();
+    let mut m2 = crate::entropy::rc::BitTreeModel::new(rows, 7);
+    for (i, &s) in rep_syms.iter().enumerate() {
+        m2.encode(&mut rc2, len_ctx_class(rep_prev[i], classes), s);
+    }
+    Ok((a, rc2.finish()))
+}
+
+fn encode_adapt_offs(offs: &[u16], off_len: &[u32], classes: u8) -> Result<Vec<u8>> {
+    let mut rc = crate::entropy::rc::RangeEncoder::new();
+    let mut m = crate::entropy::rc::BitTreeModel::new(
+        OFF_CTX_ROWS * (classes as usize + 1),
+        8,
+    );
+    for (i, &v) in offs.iter().enumerate() {
+        let ctx = ctx_of(v) + OFF_CTX_ROWS * len_ctx_class(off_len[i], classes);
+        m.encode(&mut rc, ctx, (v & 0xFF) as usize);
+    }
+    Ok(rc.finish())
+}
+
 /// Prefix a payload with the chunk header and the frequency tables.
 fn assemble(
     streams: &EncodedStreams,
@@ -3762,11 +3838,7 @@ fn assemble(
     // low-nibble stream, and the version is what tells the decoder to expect
     // it. Older versions stay readable. v18 is written only when the
     // match-length context actually won its per-chunk trial.
-    let version = if streams.len_ctx {
-        CHUNK_VERSION
-    } else {
-        CHUNK_VERSION_LEN_CTX - 1
-    };
+    let version = CHUNK_VERSION_LEN_CTX - 1 + streams.len_ctx;
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
@@ -3861,7 +3933,7 @@ struct MetaState<'a> {
     is_v2: bool,
     is_v3: bool,
     is_v7: bool,
-    is_v18: bool,
+    len_ctx_classes: u8,
     len_adapt: bool,
     off_adapt: bool,
     len_new_model: Model,
@@ -3903,7 +3975,7 @@ impl<'a> MetaState<'a> {
         is_v2: bool,
         is_v3: bool,
         is_v7: bool,
-        is_v18: bool,
+        len_ctx_classes: u8,
         len_adapt: bool,
         off_adapt: bool,
         n_len: usize,
@@ -3951,7 +4023,7 @@ impl<'a> MetaState<'a> {
             is_v2,
             is_v3,
             is_v7,
-            is_v18,
+            len_ctx_classes,
             len_adapt,
             off_adapt,
             len_new_model,
@@ -3973,7 +4045,10 @@ impl<'a> MetaState<'a> {
             bit: BitReader::new(bit_bytes),
             // v12: adaptive length/offset decoders (models rebuilt from scratch).
             len_am: if len_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(if is_v18 { 2 } else { 1 }, 7))
+                Some(crate::entropy::rc::BitTreeModel::new(
+                    len_ctx_classes as usize + 1,
+                    7,
+                ))
             } else {
                 None
             },
@@ -3983,7 +4058,10 @@ impl<'a> MetaState<'a> {
                 None
             },
             rep_am: if len_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(if is_v18 { 2 } else { 1 }, 7))
+                Some(crate::entropy::rc::BitTreeModel::new(
+                    len_ctx_classes as usize + 1,
+                    7,
+                ))
             } else {
                 None
             },
@@ -3994,7 +4072,7 @@ impl<'a> MetaState<'a> {
             },
             off_am: if off_adapt {
                 Some(crate::entropy::rc::BitTreeModel::new(
-                    if is_v18 { OFF_CTX_ROWS * 2 } else { OFF_CTX_ROWS },
+                    OFF_CTX_ROWS * (len_ctx_classes as usize + 1),
                     8,
                 ))
             } else {
@@ -4018,17 +4096,13 @@ impl<'a> MetaState<'a> {
     /// is a no-op here, because literals are the consumer's work.
     #[inline]
     fn len_ctx(&self) -> usize {
-        usize::from(self.is_v18 && self.prev_len >= LEN_CTX_THRESHOLD)
+        len_ctx_class(self.prev_len, self.len_ctx_classes)
     }
 
     #[inline]
     fn off_ctx_for(&self, len: u32) -> usize {
         off_ctx(self.prev_off)
-            + if self.is_v18 && len >= LEN_CTX_THRESHOLD {
-                OFF_CTX_ROWS
-            } else {
-                0
-            }
+            + OFF_CTX_ROWS * len_ctx_class(len, self.len_ctx_classes)
     }
 
     fn next(&mut self, f: u8) -> Result<SeqMeta> {
@@ -4779,7 +4853,13 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         is_v2,
         is_v3,
         is_v7,
-        version >= CHUNK_VERSION_LEN_CTX,
+        if version >= CHUNK_VERSION_LEN_CTX3 {
+            2
+        } else if version >= CHUNK_VERSION_LEN_CTX {
+            1
+        } else {
+            0
+        },
         len_adapt,
         off_adapt,
         n_len,

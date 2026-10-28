@@ -108,6 +108,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Tar-split filter reverted (2026-10-28) | Header/data split on `sourcetree.tar`: L0 trial 154,538 → 154,522 B (−16 B, 99.99 %). Headers already match at 512-byte stride and member data is contiguous; not worth tag 12/v18. The +5.5 % is the entropy coder. |
 | Matched-rANS v18 rejected (2026-10-28) | 2*n_ctx static tables (class × matched) were +12-24 % on the literal stream and the forced path did not round-trip. mix3's gain is adaptive bit modelling, not the context split; reverted with the backend tag and v18. |
 | v18 adaptive length/offset context (2026-10-28) | Length/offset already use the adaptive coder, so context rows are free: offset 14 rows (prev offset × current length ≥16), length 2 rows (prev length ≥16). Per-chunk flat-vs-context trial, v17/v18 recorded in the version byte. T1 −9,960 B, enwik8 unchanged; CSVs/logs gain. |
+| v19 three-class context + combined trial (2026-10-28) | Versions 17/18/19 = flat/2-class/3-class. The trial compares the combined length+offset footprint (fixes iem +244), and 3-class (short <8, med 8-31, long ≥32) adds 1,411 B. Small chunks ≤512 KiB trial lit_ctx 4/6/8 and class/mix/mix3; notepad −2,114 B. T1 total 10,433,144 B, 228 tests green. |
 
 ---
 

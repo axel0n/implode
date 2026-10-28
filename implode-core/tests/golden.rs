@@ -190,6 +190,25 @@ fn version_18_len_ctx_round_trips() {
     assert_eq!(back.as_slice(), want.as_slice(), "v18 fresh encode diverged");
 }
 
+/// v19balanced_github.vdx exercises the three-class (short/medium/long) v19 context.
+/// The same encode is repeated so the encoder path is covered.
+#[test]
+fn version_19_three_class_ctx_round_trips() {
+    let want = include_bytes!("data/fixture_github.json");
+    let file = include_bytes!("data/v19balanced_github.vdx");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v19 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v19 golden diverged");
+
+    let mut o = CompressOptions::new(Mode::Balanced, 4);
+    o.threads = 1;
+    o.verify = false;
+    let (fresh, _) = compress(want, &o).expect("v19 encode");
+    let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
+    assert_eq!(fresh[hlen + 1], 19, "expected the v19 context to win this chunk");
+    let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v19 re-decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v19 fresh encode diverged");
+}
+
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
 /// fixed header + TLV + chunk table, version field 1): format generation 2
 /// readers must still accept it. Frozen with the last v1-writing encoder

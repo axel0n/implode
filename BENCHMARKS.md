@@ -6,6 +6,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (9): v19 three-class context + small-chunk literal trials — KEPT
+
+Follow-up to v18 (10,436,964 B):
+
+1. **Combined trial.** The v18 choice compared only the length streams, then reused the
+   shape for offsets. It now encodes all three `(length, offset)` variants and compares
+   the combined footprint: **10,436,669 B (−295)**, recovering the iem +244 B.
+2. **v19 three classes.** Short `<8`, medium `8..31`, long `≥32` instead of the single
+   `≥16` split: 3 length rows, 21 offset rows. The version byte is 17 (flat), 18
+   (2-class), or 19 (3-class), chosen by the combined trial. **10,435,258 B (−1,411)**
+   more; git/ghcn/mac/github-json choose v19, CSVs/logs v18, enwik8/dictsrc/sourcetree
+   stay flat v17.
+3. **Small-chunk literal trials.** Chunks ≤512 KiB trial literal context bits 4/6/8
+   (`lit_ctx_bits` is a per-chunk field; 6+ is order-2) and keep the smallest payload.
+   Chunks ≤1 MiB also trial class/mix/mix3. Notepad 195,428 → **193,314 (−2,114)**;
+   sourcetree and json unchanged (the expensive trial is capped at 512 KiB after
+   measuring +2.7 s for 368 B on json).
+
+Final T1: **10,433,144 B**, −3,820 B from v18, every file still below zstd. Goldens:
+`v18balanced_owid1m.vdx` (two-class) and `v19balanced_github.vdx` (three-class), both
+re-encoded by their tests. `cargo test --workspace --release`: **228 green**.
+
 ## 2026-10-28 (8): v18 match-length context on adaptive length/offset — KEPT
 
 Every file already codes length and offset with the adaptive range coder (`modes=0x9E`

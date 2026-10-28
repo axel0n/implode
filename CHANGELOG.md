@@ -34,6 +34,10 @@ Notable changes, newest first. The container format is defined by
   length class). The encoder trials flat v17 and context v18 per chunk and writes
   whichever is smaller, so there is no default regression. T1 −9,960 B; whole-file
   owid-energy −5,472 B and apache −618 B; enwik8 stays flat and byte-identical.
+- **Chunk v19: three-class context + small-chunk literal trials.** Flat/2-class/3-class
+  are compared on the combined length+offset footprint (v17/v18/v19). Chunks ≤512 KiB
+  trial literal context bits 4/6/8 and class/mix/mix3. T1 → **10,433,144 B** (−3,820
+  from v18); notepad −2,114 B.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s
