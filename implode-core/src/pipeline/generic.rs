@@ -3409,26 +3409,39 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         let adaptive_lit: Vec<u8>;
         let mut winner: u8;
         if rich_lits {
-            match mode {
-                Mode::Fast | Mode::Balanced => {
-                    adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
-                    winner = 4;
-                }
-                _ => {
-                    let a1 = trial!(4, { enc_adapt(1, &full_idx) });
-                    let a3 = trial!(5, { enc_adapt(3, &full_idx) });
-                    let a4 = trial!(6, { enc_adapt(4, &full_idx) });
-                    let mut best = a1;
-                    winner = 1;
-                    if a3.len() < best.len() {
-                        best = a3;
-                        winner = 3;
-                    }
-                    if a4.len() < best.len() {
-                        best = a4;
+            // Measurement override for the adaptive-model depth: `class` (1 model),
+            // `mix` (2), `mix3` (3). The decoder cost is proportional to the model
+            // count; this prices the decode/size trade on dense streams.
+            let forced_adapt = std::env::var("IMPLODE_LIT_ADAPT").ok();
+            if let Some(f) = forced_adapt {
+                winner = match f.as_str() {
+                    "class" => 1,
+                    "mix" => 3,
+                    _ => 4,
+                };
+                adaptive_lit = trial!(4 + winner as usize, { enc_adapt(winner, &full_idx) });
+            } else {
+                match mode {
+                    Mode::Fast | Mode::Balanced => {
+                        adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
                     }
-                    adaptive_lit = best;
+                    _ => {
+                        let a1 = trial!(4, { enc_adapt(1, &full_idx) });
+                        let a3 = trial!(5, { enc_adapt(3, &full_idx) });
+                        let a4 = trial!(6, { enc_adapt(4, &full_idx) });
+                        let mut best = a1;
+                        winner = 1;
+                        if a3.len() < best.len() {
+                            best = a3;
+                            winner = 3;
+                        }
+                        if a4.len() < best.len() {
+                            best = a4;
+                            winner = 4;
+                        }
+                        adaptive_lit = best;
+                    }
                 }
             }
         } else {

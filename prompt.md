@@ -75,11 +75,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   335 MB/s decode (beats zstd 208) for +2.8 % and CSV 111 MB/s for +2.9 %, but
   `android.log` loses +53 % (long-range matches) and fails the size gate; C2 also
   forbids the CSV default cost. `--max-speed -jN` remains the opt-in.
+- **Adaptive literal depth probed (2026-10-28)**: `IMPLODE_LIT_ADAPT=class|mix` costs
+  +3.0 %/+0.72 % on text for no decode gain, and +2.3 %/+0.88 % on CSV for 1.36×/1.20×
+  (still 4-5× behind zstd). mix3 stays; the per-bit range loop, not the model count,
+  is the decoder cost.
 - **Next**: (a) text is still +0.97 % vs -22 on enwik8 — offset/literal modelling is
   the remaining ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
-  entropy-table/overhead work, not parse (Neutron does not close them); (c) the CSV
-  decode gap needs per-symbol throughput (adaptive literal/consume loop), not more
-  chunks or static tables. Hash-width and PGO-after-reprofile are cheap encode-speed
+  entropy-table/overhead work, not parse (Neutron does not close them); (c) the decode
+  gap needs a different literal/consume loop structure, not a coder swap, shallower
+  models or more chunks. Hash-width and PGO-after-reprofile are cheap encode-speed
   follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a

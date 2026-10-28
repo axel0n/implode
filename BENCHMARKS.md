@@ -6,6 +6,30 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (4): adaptive literal model depth — no decode win
+
+`IMPLODE_LIT_ADAPT=class|mix|mix3` forces the 1-, 2- or 3-model adaptive literal coder.
+The decoder's random-access work is proportional to the model count, so this prices the
+cheapest legal way to trade a little ratio for decode speed (no wire change: all three
+layouts already exist and decode).
+
+| file | model | bytes | vs mix3 | decode |
+|---|---|---:|---:|---:|
+| enwik8-8m | class | 2,456,043 | +3.0 % | 0.135 s |
+| | mix | 2,401,146 | +0.72 % | 0.133 s |
+| | mix3 | 2,384,007 | — | 0.139 s |
+| owid-energy | class | 1,925,081 | +2.3 % | 0.183 s (1.36×) |
+| | mix | 1,898,765 | +0.88 % | 0.208 s (1.20×) |
+| | mix3 | 1,882,310 | — | 0.249 s |
+| apache | class | 170,999 | +0.8 % | 0.057 s |
+| | mix | 169,864 | +0.15 % | 0.056 s |
+| | mix3 | 169,612 | — | 0.057 s |
+
+**Verdict: keep mix3.** On text, dropping models buys no decode at all; on CSV it buys
+1.2-1.36× for 0.9-2.3 % bytes, still 4-5× behind zstd. The literal decoder's cost is not
+the model count alone; it is the per-bit range-coder loop and its dependent state. Closing
+this needs a different decoder structure, not a shallower model.
+
 ## 2026-10-28 (3): content-aware chunking for decode — measured, not default
 
 Decode scales with chunk count (each chunk is independent, and each gets its own metadata
