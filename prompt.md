@@ -67,11 +67,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   0.219 s (1.23×), apache 0.070 → 0.064 s. No wire/ratio change. Remaining gap vs
   zstd -22: enwik8 1.4×, CSV 5.5×, logs 1.3×; consume is ~74 % of decode, so the
   literal coder is the next decode step.
+- **Static literal coders rejected (2026-10-28)**: forcing Huffman/rANS on dense streams
+  costs +10.7 %/+4.2 % bytes on enwik8 and +2.7 % on CSV for only 1.0-1.5× decode; the
+  CSV stays ~4× behind zstd. `IMPLODE_LIT_STATIC=huff|rans` is the measurement knob.
+  A v18 has to keep the adaptive model or change the decode structure, not swap coders.
 - **Next**: (a) text is still +0.97 % vs -22 on enwik8 — offset/literal modelling is
   the remaining ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
-  entropy-table/overhead work, not parse (Neutron does not close them); (c) literal
-  coder v18 for the CSV decode gap and the text ratio at once. Hash-width and
-  PGO-after-reprofile are cheap encode-speed follow-ups.
+  entropy-table/overhead work, not parse (Neutron does not close them); (c) the CSV
+  decode gap needs parallel/filter-undo work or a faster adaptive literal decoder, not
+  static tables. Hash-width and PGO-after-reprofile are cheap encode-speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

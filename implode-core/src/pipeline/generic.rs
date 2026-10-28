@@ -3291,7 +3291,11 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         // Huffman trials cost two full encodes (Huffman also builds per-context trees).
         // Skip them on dense streams; sparse streams trial everything (cheap there, and
         // rANS/Huffman genuinely win on repetitive data).
-        let rich_lits = lits.len() >= 8192;
+        // Measurement override: `IMPLODE_LIT_STATIC=huff|rans` runs and forces the
+        // static literal coder on dense streams, which the production gate skips. Used
+        // to price a decode-first literal policy before committing a wire change.
+        let force_static = std::env::var("IMPLODE_LIT_STATIC").ok();
+        let rich_lits = lits.len() >= 8192 && force_static.is_none();
         let (rans_lit, rans_tables) = trial!(2, {
             if rich_lits {
                 (Vec::new(), Vec::new())
@@ -3455,7 +3459,13 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             huff.0.len() + huff.1.len() + nctx_bytes.len()
         };
         let adapt_total = adaptive_lit.len() + nctx_bytes.len();
-        if adapt_total < rans_total && adapt_total < huff_total {
+        if force_static.as_deref() == Some("huff") && !huff.0.is_empty() {
+            lit_huffman = true;
+            huff_tables = huff.1;
+            stats.stream_lit += put_stream(&mut out, &huff.0) as u64;
+        } else if force_static.as_deref() == Some("rans") && !rans_lit.is_empty() {
+            stats.stream_lit += put_stream(&mut out, &rans_lit) as u64;
+        } else if adapt_total < rans_total && adapt_total < huff_total {
             lit_adaptive = true;
             stats.stream_lit += put_stream(&mut out, &adaptive_lit) as u64;
         } else if huff_total < rans_total {

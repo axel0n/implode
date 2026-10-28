@@ -6,6 +6,32 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (2): static literal coders priced — not viable for v18
+
+Forcing the literal coder on the full stream (`IMPLODE_LIT_STATIC=huff|rans`) prices the
+decode-first alternative to the adaptive mix3 coder. Production skips these trials on
+dense streams (`rich_lits`), so this is the only way to see them.
+
+| file | coder | bytes | vs mix3 | decode |
+|---|---|---:|---:|---:|
+| enwik8-8m | mix3 | 2,384,007 | — | 0.152 s |
+| | Huffman | 2,638,200 | **+10.7 %** | 0.125 s (1.22×) |
+| | rANS | 2,482,954 | **+4.15 %** | 0.112 s (1.36×) |
+| owid-energy | mix3 | 1,882,310 | — | 0.224 s |
+| | Huffman | 1,933,795 | +2.7 % | 0.157 s (1.43×) |
+| | rANS | 1,933,903 | +2.7 % | 0.153 s (1.46×) |
+| apache | mix3 | 169,612 | — | 0.056 s |
+| | Huffman | 174,411 | +2.8 % | 0.054 s (1.04×) |
+| | rANS | 174,939 | +3.1 % | 0.055 s (1.02×) |
+
+**Verdict: no v18 built on static coders.** The byte cost is 2.7-10.7 %, and even on the
+CSV where +2.7 % is affordable the decode gain is only 1.4× (42 → 59 MB/s, still 4× behind
+zstd's 230). On text the cost is double-digit. The remaining decode route must keep the
+adaptive model (or improve it) - a plain Huffman/rANS swap cannot win both axes.
+
+`IMPLODE_LIT_STATIC` is kept as a measurement-only knob (`src/pipeline/generic.rs`).
+`cargo test --workspace --release`: 226 green.
+
 ## 2026-10-28: single-chunk decode gets the metadata pipe — 1.6× text, 1.2× CSV
 
 The one-chunk planner made decode serial, and the metadata/consume split was disabled for
