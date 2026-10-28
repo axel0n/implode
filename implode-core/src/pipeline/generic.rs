@@ -1945,12 +1945,13 @@ fn repair_window_reps(seqs: &mut [Seq], spans: &[(usize, usize)], start: usize) 
 
 /// How many windows to split a greedy parse into.
 ///
-/// Serial below 512 KiB (threading overhead exceeds the gain), at most 8 windows
-/// (each carries full finder tables), at least 256 KiB per window.
+/// Serial below 512 KiB (threading overhead exceeds the gain), at most 12 windows
+/// (each carries full finder tables), at least 256 KiB per window. 8 → 12 measured
+/// both faster and slightly smaller on T1 L4 (`-j0`, 12 logical CPUs).
 fn greedy_windows(len: usize, threads: usize) -> usize {
     const PARALLEL_WINDOW_MIN: usize = 512 << 10;
     const PARALLEL_WINDOW_SIZE: usize = 256 << 10;
-    const PARALLEL_WINDOW_MAX: usize = 8;
+    const PARALLEL_WINDOW_MAX: usize = 12;
     if threads <= 1 || len < PARALLEL_WINDOW_MIN {
         return 1;
     }

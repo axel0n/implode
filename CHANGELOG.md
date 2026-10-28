@@ -38,6 +38,8 @@ Notable changes, newest first. The container format is defined by
   are compared on the combined length+offset footprint (v17/v18/v19). Chunks ≤512 KiB
   trial literal context bits 4/6/8 and class/mix/mix3. T1 → **10,433,144 B** (−3,820
   from v18); notepad −2,114 B.
+- **12 parse windows instead of 8.** T1 L4 → **10,432,767 B** and 46.3 s (from 51.9 s
+  at 8 windows), on a 12-thread machine. Smaller machines keep `threads.min(12)`.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s

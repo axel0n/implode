@@ -6,6 +6,20 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (10): 12 parse windows instead of 8 — faster and slightly smaller
+
+The windowed DP/greedy split capped at 8 windows even on a 12-thread machine. Raising
+`PARALLEL_WINDOW_MAX` to 12 on T1 L4 (`-j0`, 12 logical CPUs):
+
+| T1 L4 | bytes | gate wall |
+|---|---:|---:|
+| 8 windows | 10,433,144 | 51.9 s |
+| **12 windows** | **10,432,767** | **46.3 s** |
+
+**−377 B and −10.8 % wall.** The extra windows slightly improve size because each one
+gets a longer local history than an 8-way split; per-file changes are within ±200 B.
+`threads.min(12)` keeps the old count on smaller machines. 228 tests green.
+
 ## 2026-10-28 (9): v19 three-class context + small-chunk literal trials — KEPT
 
 Follow-up to v18 (10,436,964 B):

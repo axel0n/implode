@@ -48,11 +48,11 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 <!-- HANDOFF:START -->
 - **HEAD**: windowed parallel DP + one-chunk planner (this commit).
 - **Measured truth (T1, 8 MiB slices, L4, no dict)**:
-  **auto `-j0` 10,433,144 B** (literal ctx trials + v19 length/offset context) in
-  44-52 s depending on load; serial `-j1` is the same bytes at ~123 s. zstd -19
-  11,230,315 / 38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s. **Equal-time win vs
-  zstd on T1**: at implode's time -22 is ineligible and -19 is ~7.6 % bigger; -22 is
-  ~7.5 % bigger and slower outright.
+  **auto `-j0` 10,432,767 B / 46.3 s** (literal ctx trials, v19 length/offset context,
+  12 parse windows); serial `-j1` is the same bytes at ~123 s. zstd -19 11,230,315 /
+  38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s. **Equal-time win vs zstd on T1**:
+  at implode's time -22 is ineligible and -19 is ~7.6 % bigger; -22 is ~7.5 % bigger
+  and slower outright.
 - **Whole-file T2** (enwik8, owid-energy, apache, sourcetree; `-j0`): 5,017,641 B /
   21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. With ctx 4 enwik8
   improved to +0.54 % vs -22; sourcetree is +5.5 %; owid-energy −13.9 %, apache −16.5 %.
@@ -90,9 +90,11 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   chosen on the combined length+offset footprint; v19 adds short/medium/long. Chunks
   ≤512 KiB trial literal bits 4/6/8 and class/mix/mix3. T1 10,433,144 B (−3,820 from
   v18); notepad −2,114. Goldens v18 (owid1m) + v19 (github); 228 tests green.
-- **Next**: step 6 is encode speed (the variant trials/Q2 and parse are the cost); then
-  decode chunk+history, and only then the FSE-class literal coder. Text remains +0.54 %
-  vs -22 on enwik8 (flat); sourcetree/dictsrc are entropy-coder gaps.
+- **Steps 1-6 done (2026-10-28)**: combined trial, v19 three-class context, small-chunk
+  literal trials, 12 parse windows. T1 10,432,767 B / 46.3 s; 228 green.
+- **Next**: decode chunk+history (logs already win decode at 8 chunks; recover the size
+  loss and handle android), then the FSE-class literal coder. Text remains +0.54 % vs
+  -22 on enwik8 (flat); sourcetree/dictsrc are entropy-coder gaps.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

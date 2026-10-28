@@ -458,6 +458,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-28 | Matched-context rANS v18 | WONT in this shape. 2*n_ctx static tables: literal stream +12-24 % vs mix3, forced round-trip failed. Adaptive bit modelling, not context split, is doing the work. Reverted. |
 | 2026-10-28 | v18 adaptive length/offset context | DONE. Offset 14 rows (prev offset × current len class), length 2 rows (prev len class). Per-chunk trial picks flat v17 or ctx v18. T1 −9,960 B; owid −5,472, apache −618; enwik8 flat unchanged. 227 green, v18 golden added. |
 | 2026-10-28 | v19 three-class + small-chunk trials | DONE. Combined length+offset trial; v19 3 classes (short/med/long); ≤512 KiB chunks trial lit_ctx 4/6/8 and class/mix/mix3. T1 10,433,144 (−3,820 from v18); notepad −2,114. 228 green, v19 golden. |
+| 2026-10-28 | 12 parse windows | DONE. `PARALLEL_WINDOW_MAX` 8→12: T1 10,432,767 B (−377) and 51.9→46.3 s (−10.8 %). Small machines keep `threads.min(12)`. 228 green. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |
