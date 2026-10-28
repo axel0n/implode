@@ -1488,13 +1488,18 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     }
 
     let n = header.chunks.len();
-    let nthreads = worker_count(opts.threads, n);
+    // One chunk has no inter-chunk parallelism, but it can still afford the metadata
+    // producer: counting all CPUs as "chunk workers" made `2 * nthreads <= CPUs` false
+    // and silently forced the inline loop, which is the slowest option on a single-chunk
+    // file. Reserve one worker for the chunk and one for the producer instead.
+    let nthreads = if n == 1 { 1 } else { worker_count(opts.threads, n) };
     // A metadata producer per decoding thread, but only when the machine can hold both: the
     // split measured -15 % decode both at -j1 and with two chunks at -j8 (BENCHMARKS.md
     // 2026-10-18 (2)). Past that, doubling the thread count is oversubscription rather than
-    // overlap, so the workers keep the inline loop and only their own core.
-    let pipe_meta =
-        nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    // overlap, so the workers keep the inline loop and only their own core. Tiny outputs
+    // are dominated by thread setup rather than by the loop.
+    let pipe_meta = nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+        && header.original_size >= (1 << 20);
     // Chunks are laid out in the body in table order, so the offset of chunk `i` is the
     // prefix sum of the sizes before it. `cumulative` is that prefix sum, computed once,
     // which is what lets the closure below stay a plain index lookup.

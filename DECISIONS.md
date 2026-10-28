@@ -100,6 +100,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Windowed parallel DP (2026-10-27) | `parse_optimal_range` per 64 KiB-aligned window, `repair_window_reps` stitching; serial path byte-identical. T1 L4 122.9 → 44.1 s for +278 B (+0.003 %), so the DP finally uses the workers the planner already had |
 | One chunk up to 32 MiB (2026-10-27) | Windowed parsing makes one chunk strictly better than the 4-8 MiB chunk plan on both bytes and wall (8 MiB linux L4: −7.0 % / 2.2× vs two chunks). `ONE_CHUNK_MAX` cap bounds memory; `--max-speed` and floor 0 keep the old plan |
 | Final encode kept `threads: 0` (2026-10-27 fix) | The filter-trial helper builds an explicit engine; commit `150ae29` used it for the final chunk encode too, silently serializing it. Trips pass 0, final passes the engine's worker count |
+| Single-chunk decode uses the metadata pipe (2026-10-28) | One chunk was counted as "all CPUs" so `2*nthreads <= CPUs` failed, and the streaming decoder hardcoded `false`. One chunk = one worker + producer, ≥1 MiB: enwik8 0.243→0.151 s, owid 0.271→0.219 s, no wire/ratio change |
 
 ---
 

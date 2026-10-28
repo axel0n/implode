@@ -849,9 +849,14 @@ pub fn decompress_stream<R: Read, W: Write>(
     let dict = crate::dict::Dictionary::load(header.dict_id, &ctl.extra_dicts)?;
     crate::parallel::check_dict_fingerprint(&header, &dict)?;
 
-    let nthreads = worker_count(ctl.threads, n);
+    // One chunk cannot use inter-chunk parallelism, but it can still afford the
+    // metadata producer. Asking for all CPUs as "chunk workers" made the pipe gate
+    // false and forced the inline loop, which was the slowest decode path.
+    let nthreads = if n == 1 { 1 } else { worker_count(ctl.threads, n) };
     // One even round per window; see the note in `compress_body`.
     let window = nthreads.max(1);
+    let pipe_meta = nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+        && header.original_size >= (1 << 20);
     let mut hasher = Xxh64::new();
     let mut stats = Stats::default();
     let mut bytes_in = head_len as u64;
@@ -886,12 +891,12 @@ pub fn decompress_stream<R: Read, W: Write>(
             use rayon::prelude::*;
             payloads
                 .par_iter()
-                .map(|p| decode_chunk_with(p, &dict, false).map(|(d, _)| d))
+                .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
                 .collect()
         } else {
             payloads
                 .iter()
-                .map(|p| decode_chunk_with(p, &dict, false).map(|(d, _)| d))
+                .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
                 .collect()
         };
         // --- write in order ---

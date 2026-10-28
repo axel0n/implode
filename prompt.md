@@ -62,10 +62,16 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Measured and not shipped**: block-selective DP (uniform gain), reduced probe sets,
   256 KiB DP blocks, multi-hash top-K (neutral), hash width 21/22 (real serial win on
   text, deferred for per-window table memory — revisit with shared/trimmed heads).
+- **Decode (2026-10-28)**: single-chunk decode now uses the metadata pipe in both the
+  buffer and streaming APIs. enwik8 0.243 → 0.151 s (1.61×, 66 MB/s), owid 0.271 →
+  0.219 s (1.23×), apache 0.070 → 0.064 s. No wire/ratio change. Remaining gap vs
+  zstd -22: enwik8 1.4×, CSV 5.5×, logs 1.3×; consume is ~74 % of decode, so the
+  literal coder is the next decode step.
 - **Next**: (a) text is still +0.97 % vs -22 on enwik8 — offset/literal modelling is
-  the remaining ratio lever; (b) sourcetree +5.5 % is the small-file/tar case;
-  (c) decode (C8) is untouched this session. Hash-width and PGO-after-reprofile are
-  cheap speed follow-ups.
+  the remaining ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
+  entropy-table/overhead work, not parse (Neutron does not close them); (c) literal
+  coder v18 for the CSV decode gap and the text ratio at once. Hash-width and
+  PGO-after-reprofile are cheap encode-speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

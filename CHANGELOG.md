@@ -7,6 +7,12 @@ Notable changes, newest first. The container format is defined by
 
 ### Performance
 
+- **Single-chunk decode now uses the metadata/consume split.** A one-chunk file counted
+  as "all CPUs" for the pipe gate, and the streaming decoder hardcoded the split off, so
+  the CLI always took the inline loop. One chunk is now one decoder worker plus a
+  metadata producer (when the output is ≥1 MiB): enwik8 decode 0.243 → 0.151 s (1.61×),
+  owid-energy 0.271 → 0.219 s, apache 0.070 → 0.064 s. No wire or ratio change.
+
 - **Windowed parallel DP.** The optimal parser now splits a chunk into the same
   64 KiB-aligned windows the greedy parser uses, runs one DP per window on the idle
   workers, and repairs window-local repeat offsets exactly as before. `-j1` output is

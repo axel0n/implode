@@ -6,6 +6,30 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28: single-chunk decode gets the metadata pipe — 1.6× text, 1.2× CSV
+
+The one-chunk planner made decode serial, and the metadata/consume split was disabled for
+exactly that case: with one chunk, `worker_count` returned every CPU, so the gate
+`2 * nthreads <= CPUs` was false and the decoder kept the inline loop. The **streaming**
+decoder (what the CLI uses) also hardcoded `pipe_meta = false`; only the buffer API could
+ever use the split.
+
+Fix in both paths: one chunk counts as one chunk worker (plus one metadata producer), and
+the pipe is enabled when the machine can hold both and the output is ≥1 MiB. No wire
+change, no ratio change.
+
+Decode wall, 5-run median, `-j0`, same `.vdx` inputs:
+
+| file | inline | **auto (shipped)** | speedup | vs zstd -22 decode |
+|---|---:|---:|---:|---:|
+| enwik8-10m | 0.243 s | **0.151 s** | **1.61×** | 66 vs 91 MB/s |
+| owid-energy.csv | 0.271 s | **0.219 s** | **1.23×** | 42 vs 230 MB/s |
+| apache.log | 0.070 s | **0.064 s** | **1.09×** | 162 vs 208 MB/s |
+
+enwik8 is now within 1.4× of zstd -22's decoder; CSV is still 5.5× behind, so the literal
+coder (consume is ~74 % of decode) is the next decode step. `cargo test --workspace
+--release`: 226 green.
+
 ## 2026-10-27 (3): windowed parallel DP + one-chunk planner — T1 equal-time win
 
 Profile: `-m balanced -l 4 --dict none`, T1 14 files, `scripts/size_gate.py --level 4
