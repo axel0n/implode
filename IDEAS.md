@@ -454,6 +454,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-28 | Content-aware chunking for decode | NOT DEFAULT. 8 chunks: logs 335 MB/s (beats zstd) for +2.8 %, CSV 111 MB/s for +2.9 %. `android.log` loses +53 % (long-range matches) and fails the size gate; C2 also forbids the CSV default cost. `--max-speed -jN` is the opt-in. |
 | 2026-10-28 | Adaptive literal model depth | WONT. class/mix cost +3.0 %/+0.72 % (text, no decode gain) and +2.3 %/+0.88 % (CSV, 1.36×/1.20×, still 4-5× behind zstd). mix3 stays. `IMPLODE_LIT_ADAPT` is a probe. |
 | 2026-10-28 | Balanced literal context 4 bits | DONE. 3 → 4 bits: −25,151 B on T1 (−0.24 %), every file improved; enwik8 −5,691 B. +1-4 % encode, decode neutral. Field is per-chunk, no wire bump. 226 green. |
+| 2026-10-28 | Tar-split filter | WONT. Header/data split on sourcetree: L0 trial −16 B (99.99 %). Headers already stride-match, data already contiguous; +5.5 % is the entropy coder. Code/v18 reverted. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |

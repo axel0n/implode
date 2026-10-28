@@ -6,6 +6,25 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (6): tar-split filter — measured, not shipped
+
+`sourcetree.tar` is the worst T1 text loss (+5.5 % vs zstd -22), so a tar-aware transform
+was built: parse the 512-byte header chain, collect all header blocks into one run and all
+member data into another, interleave on decode from a per-block mask (tag 12, chunk v18).
+Length-preserving, no archive parsing on decode.
+
+The gate accepted the file (`ustar`, 1247 blocks, 2+ members, more data than headers), but
+the full-chunk trial at L0 measured:
+
+```
+tar trial  none=154,538  cand=154,522  ratio=99.99%
+```
+
+**−16 bytes.** The trial correctly rejected it; L4 output stayed 145,211 B. The archive's
+headers are a small fraction and already match at a fixed 512-byte stride, while member data
+is already contiguous. The transform cannot pay for its mask or a format bump, so the code
+(and the v18 bump) was reverted. The +5.5 % is the literal/entropy coder, not tar layout.
+
 ## 2026-10-28 (5): Balanced literal context 3 → 4 bits — every T1 file smaller
 
 `IMPLODE_LIT_CTX=4` on Balanced L4 (4 context bits = 3 previous-byte bits + the flag)

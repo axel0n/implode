@@ -79,12 +79,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   +3.0 %/+0.72 % on text for no decode gain, and +2.3 %/+0.88 % on CSV for 1.36×/1.20×
   (still 4-5× behind zstd). mix3 stays; the per-bit range loop, not the model count,
   is the decoder cost.
+- **Tar split measured, dead (2026-10-28)**: full-chunk L0 trial on sourcetree was
+  154,538 → 154,522 B (−16 B); headers already match at 512-byte stride and member data
+  is contiguous. Reverted, including the v18 bump. sourcetree's +5.5 % is entropy coding.
 - **Next**: (a) text is now +0.54 % vs -22 on enwik8 — offset modelling is the remaining
-  ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are
-  entropy-table/overhead work, not parse (Neutron does not close them); (c) the decode
-  gap needs a different literal/consume loop structure, not a coder swap, shallower
-  models or more chunks. Hash-width and PGO-after-reprofile are cheap encode-speed
-  follow-ups.
+  ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are entropy-coder
+  work, not parse or layout (Neutron, dictionaries and tar-split all failed); (c) the
+  decode gap needs a different literal/consume loop structure, not a coder swap,
+  shallower models or more chunks. Hash-width and PGO-after-reprofile are cheap
+  encode-speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.
