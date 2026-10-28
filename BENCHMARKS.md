@@ -6,6 +6,36 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (8): v18 match-length context on adaptive length/offset — KEPT
+
+Every file already codes length and offset with the adaptive range coder (`modes=0x9E`
+on enwik8/CSV/logs), so a richer context costs **zero table bytes**. v18 adds one extra
+dimension:
+
+- **offset**: `off_ctx(prev_off) + 7 * (current_len ≥ 16)` — 14 rows
+- **length**: `prev_len ≥ 16` — 2 rows for both new and repeat lengths
+- both model shapes are encoded per chunk and the smaller wins; the chunk version is
+  `18` when the context wins, `17` (flat) otherwise, so there is no default regression
+
+| T1 L4, `-j0` | v17 flat | v18 ctx | delta |
+|---|---:|---:|---:|
+| ghcn | 505,053 | 504,836 | −217 |
+| github-json | 236,807 | 236,395 | −412 |
+| iem | 303,179 | 303,423 | +244 |
+| android | 378,827 | 378,449 | −378 |
+| apache | 141,298 | 140,877 | −421 |
+| mac | 161,372 | 160,840 | −532 |
+| owid-co2 | 1,699,835 | 1,696,558 | −3,277 |
+| owid-energy | 1,698,756 | 1,693,789 | −4,967 |
+| others | — | — | 0 |
+| **TOTAL** | **10,446,924** | **10,436,964** | **−9,960 (−0.095 %)** |
+
+enwik8, dictsrc and sourcetree choose the flat v17 shape, so they are byte-identical.
+Whole-file: owid-energy 1,875,352 → **1,869,880** (−5,472), apache 168,826 → **168,208**
+(−618). Round-trip verified; v17 still decodes. New v18 golden:
+`tests/data/v18balanced_owid1m.vdx` + `fixture_owid1m.bin`, and the test re-encodes the
+fixture to cover the encoder path. `cargo test --workspace --release`: **227 green**.
+
 ## 2026-10-28 (7): v18 matched-context rANS literals — prototype rejected
 
 The proposed byte-oriented literal coder: backend tag 4, `2 * n_ctx` static rANS models

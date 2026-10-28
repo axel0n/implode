@@ -21,7 +21,8 @@
 //! - v13: v12 + richer exact-previous-byte adaptive literal context (mode bit 5).
 //! - v14: v13 + mixed-order adaptive literal model (class+exact blended, mode bit 6).
 
-use implode_core::parallel::{decompress, DecompressOptions};
+use implode_core::parallel::{compress, decompress, CompressOptions, DecompressOptions};
+use implode_core::Mode;
 
 /// v1balanced.vdx was encoded with single-length-stream chunks (version byte 1).
 /// Current decoders must read it exactly.
@@ -165,6 +166,28 @@ fn version_14_mixed_literals_still_decode() {
     let want = include_bytes!("data/fixture_text512k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v14 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v14 round trip diverged");
+}
+
+/// v18balanced_owid1m.vdx exercises the v18 match-length context on the adaptive
+/// length/offset models. `fixture_owid1m.bin` is a 1 MiB prefix of the pinned
+/// `owid-energy.csv`; this chunk chooses v18 because the context wins its trial.
+/// The same encode is repeated in the test so the *encoder* path (not just decoding
+/// the stored artifact) is covered.
+#[test]
+fn version_18_len_ctx_round_trips() {
+    let want = include_bytes!("data/fixture_owid1m.bin");
+    let file = include_bytes!("data/v18balanced_owid1m.vdx");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v18 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v18 golden diverged");
+
+    let mut o = CompressOptions::new(Mode::Balanced, 4);
+    o.threads = 1;
+    o.verify = false;
+    let (fresh, _) = compress(want, &o).expect("v18 encode");
+    let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
+    assert_eq!(fresh[hlen + 1], 18, "expected the v18 context to win this chunk");
+    let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v18 re-decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v18 fresh encode diverged");
 }
 
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte

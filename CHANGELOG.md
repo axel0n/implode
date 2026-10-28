@@ -29,6 +29,11 @@ Notable changes, newest first. The container format is defined by
   running full DP trials), and the Q3 reparse is gated by a cheap Q2 model refit.
 - **Balanced literal context 3 → 4 bits.** Every T1 file got smaller (−25,151 B total,
   −0.24 %) for 1-4 % encode; the field is per chunk, so no format bump.
+- **Chunk v18: match-length context on the adaptive length/offset models.** Offset uses
+  14 rows (previous offset × current match length class), length 2 rows (previous match
+  length class). The encoder trials flat v17 and context v18 per chunk and writes
+  whichever is smaller, so there is no default regression. T1 −9,960 B; whole-file
+  owid-energy −5,472 B and apache −618 B; enwik8 stays flat and byte-identical.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s

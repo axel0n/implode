@@ -456,6 +456,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-28 | Balanced literal context 4 bits | DONE. 3 → 4 bits: −25,151 B on T1 (−0.24 %), every file improved; enwik8 −5,691 B. +1-4 % encode, decode neutral. Field is per-chunk, no wire bump. 226 green. |
 | 2026-10-28 | Tar-split filter | WONT. Header/data split on sourcetree: L0 trial −16 B (99.99 %). Headers already stride-match, data already contiguous; +5.5 % is the entropy coder. Code/v18 reverted. |
 | 2026-10-28 | Matched-context rANS v18 | WONT in this shape. 2*n_ctx static tables: literal stream +12-24 % vs mix3, forced round-trip failed. Adaptive bit modelling, not context split, is doing the work. Reverted. |
+| 2026-10-28 | v18 adaptive length/offset context | DONE. Offset 14 rows (prev offset × current len class), length 2 rows (prev len class). Per-chunk trial picks flat v17 or ctx v18. T1 −9,960 B; owid −5,472, apache −618; enwik8 flat unchanged. 227 green, v18 golden added. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
 | 2026-10-01 | memcpy match expansion (C8) | DONE. Strided extend_from_within; +26% decode, identical bytes. C8 at 0.56x. |
 | 2026-10-01 | Idea 60 extended rep slots (WONT measured) | Slots 1-3 nearly dead on greedy (154 hits); version cost unjustified. |

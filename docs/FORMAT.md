@@ -10,7 +10,7 @@ Two independent version numbers, and they move separately:
 | version | where | current | rules |
 | --- | --- | --- | --- |
 | container format | header bytes 4..6 | `2` | a new value means the *header* layout changed; readers reject versions they do not know |
-| chunk payload | payload byte 1 | `15` | a new value means the *payload* layout changed; readers accept `1..=current` (see the version gates below) |
+| chunk payload | payload byte 1 | `18` | a new value means the *payload* layout changed; readers accept `1..=current` (see the version gates below) |
 
 The byte order is little-endian everywhere **except** TLV record headers, which are
 big-endian (they are diagnostic and were written that way from the start).
@@ -143,7 +143,7 @@ the decoder must keep reading the old shapes forever.
 | field | encoding | present |
 | --- | --- | --- |
 | backend | `u8`: `0` store, `1` rANS, `2` reserved (arithmetic, not implemented), `3` Huffman literals | always |
-| chunk version | `u8`, `1..=15` | always |
+| chunk version | `u8`, `1..=18` | always |
 | modes | `u8`, §2.2 | version ≥ 9 |
 | original length | varint | always |
 | LDM used | varint (`0`/`1`) | always |
@@ -303,14 +303,18 @@ Match semantics:
 | 13 | the exact-previous-byte literal context (`LIT_ACTX`) |
 | 14 | the mixed literal model (`LIT_MIX`) |
 | 15 | the three-model literal mix (`LIT_MIX3`) |
+| 16 | the adaptive offset low-nibble stream |
+| 17 | the `Deint` (UTF-16 plane split) wrapper and plain prefix-split filter |
+| 18 | adaptive length/offset models with a match-length context (offset 14 rows, length 2 rows); the encoder writes 18 only when that context wins, otherwise 17 |
 
 Container format `1` is the original header; format `2` adds the compact `vx` header shape
 (§1.4). Nothing else changed between them, which is why one parser reads both.
 
 Frozen anchors: `implode-core/tests/data/container_v1_full.vdx` (a real format-1 file) and
-`v1balanced.vdx` … `v15balanced_text512k.vdx`, one container per chunk version. `golden.rs`
-decodes every one of them and compares against the recorded payload, so any change to the
-decoder that breaks a historical file fails the test suite.
+`v1balanced.vdx` … `v15balanced_text512k.vdx`, plus
+`v18balanced_owid1m.vdx` for the v18 length/offset context. `golden.rs` decodes every one
+of them and compares against the recorded payload, so any change to the decoder that
+breaks a historical file fails the test suite.
 
 ---
 

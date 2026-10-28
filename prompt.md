@@ -48,10 +48,11 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 <!-- HANDOFF:START -->
 - **HEAD**: windowed parallel DP + one-chunk planner (this commit).
 - **Measured truth (T1, 8 MiB slices, L4, no dict)**:
-  **auto `-j0` 10,446,924 B** (literal ctx 4) in 44-54 s depending on load; serial `-j1`
-  is the same bytes at ~123 s. zstd -19 11,230,315 / 38.7 s; zstd -22 --long=27
-  11,223,108 / 57.6 s. **Equal-time win vs zstd on T1**: at implode's time -22 is
-  ineligible and -19 is ~7.5 % bigger; -22 is ~7.4 % bigger and slower outright.
+  **auto `-j0` 10,436,964 B** (literal ctx 4 + v18 length/offset context) in 44-54 s
+  depending on load; serial `-j1` is the same bytes at ~123 s. zstd -19 11,230,315 /
+  38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s. **Equal-time win vs zstd on T1**:
+  at implode's time -22 is ineligible and -19 is ~7.6 % bigger; -22 is ~7.5 % bigger and
+  slower outright.
 - **Whole-file T2** (enwik8, owid-energy, apache, sourcetree; `-j0`): 5,017,641 B /
   21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. With ctx 4 enwik8
   improved to +0.54 % vs -22; sourcetree is +5.5 %; owid-energy −13.9 %, apache −16.5 %.
@@ -85,12 +86,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Matched-context rANS v18 rejected (2026-10-28)**: 2*n_ctx static tables were
   +12-24 % on the literal stream and the forced path did not round-trip; reverted with
   backend tag 4 and v18. mix3's edge is adaptive bit modelling, not a context split.
-- **Next**: (a) text is now +0.54 % vs -22 on enwik8 — offset modelling is the remaining
-  ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are entropy-coder
-  work, not parse or layout (Neutron, dictionaries, tar-split and matched-rANS all
-  failed); (c) the decode gap needs a different literal/consume loop structure, not a
-  coder swap, shallower models or more chunks. Hash-width and PGO-after-reprofile are
-  cheap encode-speed follow-ups.
+- **v18 length/offset context landed (2026-10-28)**: adaptive offset 14 rows (prev
+  offset × current length class), length 2 rows (prev length class); per-chunk flat-vs-
+  context trial, version 17/18. T1 −9,960 B; owid −5,472, apache −618; enwik8 flat.
+  Golden `v18balanced_owid1m.vdx`; 227 tests green.
+- **Next**: (a) text is still +0.54 % vs -22 on enwik8 (flat v17) — the context split
+  lost there; a finer/3-way length class or offset context is the remaining cheap ratio
+  lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are entropy-coder work,
+  not parse or layout; (c) the decode gap needs a different literal/consume loop
+  structure. Hash-width and PGO-after-reprofile are cheap encode-speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

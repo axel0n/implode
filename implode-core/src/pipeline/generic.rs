@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 17;
+const CHUNK_VERSION: u8 = 18;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -160,9 +160,14 @@ const CHUNK_VERSION_LOW: u8 = 16;
 const CHUNK_VERSION_ADAPT2: u8 = 12;
 /// Version written when adaptive literals use the richer exact-previous-byte context (v13).
 const CHUNK_VERSION_ACTX: u8 = 13;
+/// v18: adaptive length/offset models get a previous/current match-length context.
+const CHUNK_VERSION_LEN_CTX: u8 = 18;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
+
+/// v18 adaptive length/offset context split: a match at least this long is "long".
+const LEN_CTX_THRESHOLD: u32 = 16;
 
 /// How often the optimal parser restarts its dynamic program, in bytes.
 ///
@@ -3076,6 +3081,7 @@ struct EncodedStreams {
     lit_actx_exact: bool,
     lit_mix: bool,
     lit_mix3: bool,
+    len_ctx: bool,
     len_adapt: bool,
     off_adapt: bool,
     flag_order1: bool,
@@ -3104,11 +3110,17 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut rep_lens: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut offs: Vec<u16> = Vec::with_capacity(seqs.len() / 4 + 8);
+    // v18 adaptive-model contexts: length uses the previous match's class, offset uses
+    // the current match's class (its length is decoded before its offset).
+    let mut len_ctxs: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut rep_ctxs: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
+    let mut off_long: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut low_nibbles: Vec<u8> = Vec::with_capacity(seqs.len() / 4 + 8);
     let mut bit_enc = BitWriter::new();
 
     let mut prev_was_lit = false;
     let mut prev_off = 1u32;
+    let mut prev_len = 0u32;
     // Rep state replicated so a matched literal can use the true last-match distance
     // (including repeat matches), exactly as the decoder will.
     let mut reps = Reps::new();
@@ -3141,9 +3153,12 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::New(len, off) => {
                 flags.push(flags::MATCH_NEW as u8);
+                len_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
+                off_long.push((len >= LEN_CTX_THRESHOLD) as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
+                prev_len = len;
                 reps.update(off);
                 last_match_off = off;
                 has_match = true;
@@ -3152,7 +3167,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Rep0(len) => {
                 flags.push(flags::MATCH_REP0 as u8);
+                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
+                prev_len = len;
                 last_match_off = reps.v[0];
                 has_match = true;
                 prev_was_lit = false;
@@ -3160,7 +3177,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Rep0Short(len) => {
                 flags.push(flags::MATCH_REP0_SHORT as u8);
+                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
+                prev_len = len;
                 last_match_off = reps.v[0];
                 has_match = true;
                 prev_was_lit = false;
@@ -3171,7 +3190,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
                 // reachable â€” the two must not overlap.
                 flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
+                rep_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
+                prev_len = len;
                 // No distance, so `prev_off` is deliberately *not* advanced: the order-1
                 // offset context only tracks distances that actually went into the offset
                 // stream. The decoder must not advance it either.
@@ -3183,9 +3204,12 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             }
             Seq::Ldm(len, off) => {
                 flags.push(flags::MATCH_LDM as u8);
+                len_ctxs.push((prev_len >= LEN_CTX_THRESHOLD) as u8);
+                off_long.push((len >= LEN_CTX_THRESHOLD) as u8);
                 collect_len(&mut lens, &mut bit_enc, len);
                 collect_off(&mut offs, &mut low_nibbles, &mut bit_enc, prev_off, off);
                 prev_off = off;
+                prev_len = len;
                 last_match_off = off;
                 has_match = true;
                 prev_was_lit = false;
@@ -3498,6 +3522,10 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     // The repeat-length stream is written after the offset stream (wire order:
     // flag, lit, len, off, rep, bits); keep it here and emit it later.
     let rep_out: Vec<u8>;
+    // v18: choose the flat (v17) or match-length-context adaptive model per chunk. The
+    // context is free table-wise, but it can dilute small models, so both are encoded
+    // and the smaller wins; the chunk version records the choice for the decoder.
+    let mut use_len_ctx = false;
     // Length streams: rANS (with tables) vs adaptive range coding (no tables). Trial by
     // total footprint; never enlarges.
     {
@@ -3529,7 +3557,21 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             models.len_rep.write(&mut t);
             len_tables += t.len();
         }
-        let (adapt_len, adapt_rep) = trial!(8, {
+        let adapt_len_ctx = trial!(8, {
+            let mut rc = crate::entropy::rc::RangeEncoder::new();
+            let mut m = crate::entropy::rc::BitTreeModel::new(2, 7);
+            for (i, &s) in len_syms.iter().enumerate() {
+                m.encode(&mut rc, len_ctxs[i] as usize, s);
+            }
+            let a = rc.finish();
+            let mut rc2 = crate::entropy::rc::RangeEncoder::new();
+            let mut m2 = crate::entropy::rc::BitTreeModel::new(2, 7);
+            for (i, &s) in rep_syms.iter().enumerate() {
+                m2.encode(&mut rc2, rep_ctxs[i] as usize, s);
+            }
+            (a, rc2.finish())
+        });
+        let adapt_len_flat = trial!(8, {
             let mut rc = crate::entropy::rc::RangeEncoder::new();
             let mut m = crate::entropy::rc::BitTreeModel::new(1, 7);
             for &s in &len_syms {
@@ -3544,6 +3586,13 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             (a, rc2.finish())
         });
         let rans_total = rans_len.len() + rans_rep.len() + len_tables;
+        use_len_ctx = adapt_len_ctx.0.len() + adapt_len_ctx.1.len()
+            < adapt_len_flat.0.len() + adapt_len_flat.1.len();
+        let (adapt_len, adapt_rep) = if use_len_ctx {
+            adapt_len_ctx
+        } else {
+            adapt_len_flat
+        };
         let adapt_total = adapt_len.len() + adapt_rep.len();
         if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
             len_adapt = true;
@@ -3576,9 +3625,17 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         }
         let adapt_off = trial!(10, {
             let mut rc = crate::entropy::rc::RangeEncoder::new();
-            let mut m = crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8);
-            for &v in &offs {
-                m.encode(&mut rc, ctx_of(v), (v & 0xFF) as usize);
+            let mut m = crate::entropy::rc::BitTreeModel::new(
+                if use_len_ctx { OFF_CTX_ROWS * 2 } else { OFF_CTX_ROWS },
+                8,
+            );
+            for (i, &v) in offs.iter().enumerate() {
+                let ctx = if use_len_ctx {
+                    ctx_of(v) + OFF_CTX_ROWS * off_long[i] as usize
+                } else {
+                    ctx_of(v)
+                };
+                m.encode(&mut rc, ctx, (v & 0xFF) as usize);
             }
             rc.finish()
         });
@@ -3630,6 +3687,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         lit_actx_exact,
         lit_mix,
         lit_mix3,
+        len_ctx: use_len_ctx,
         len_adapt,
         off_adapt,
         flag_order1,
@@ -3702,8 +3760,13 @@ fn assemble(
     out.push(Backend::Rans as u8);
     // v16 always: every chunk this encoder writes carries the adaptive
     // low-nibble stream, and the version is what tells the decoder to expect
-    // it. Older versions stay readable.
-    let version = CHUNK_VERSION;
+    // it. Older versions stay readable. v18 is written only when the
+    // match-length context actually won its per-chunk trial.
+    let version = if streams.len_ctx {
+        CHUNK_VERSION
+    } else {
+        CHUNK_VERSION_LEN_CTX - 1
+    };
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
         let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
@@ -3798,6 +3861,7 @@ struct MetaState<'a> {
     is_v2: bool,
     is_v3: bool,
     is_v7: bool,
+    is_v18: bool,
     len_adapt: bool,
     off_adapt: bool,
     len_new_model: Model,
@@ -3821,6 +3885,8 @@ struct MetaState<'a> {
     reps: Reps,
     /// Order-1 offset context: advanced only by distances coded in the offset stream.
     prev_off: u32,
+    /// v18: previous match length, for the adaptive length context.
+    prev_len: u32,
     /// Stream positions decoded so far, checked against pass 1's tally at the end.
     seen_len: usize,
     seen_off: usize,
@@ -3837,6 +3903,7 @@ impl<'a> MetaState<'a> {
         is_v2: bool,
         is_v3: bool,
         is_v7: bool,
+        is_v18: bool,
         len_adapt: bool,
         off_adapt: bool,
         n_len: usize,
@@ -3884,6 +3951,7 @@ impl<'a> MetaState<'a> {
             is_v2,
             is_v3,
             is_v7,
+            is_v18,
             len_adapt,
             off_adapt,
             len_new_model,
@@ -3904,20 +3972,31 @@ impl<'a> MetaState<'a> {
             rep_dec,
             bit: BitReader::new(bit_bytes),
             // v12: adaptive length/offset decoders (models rebuilt from scratch).
-            len_am: if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None },
+            len_am: if len_adapt {
+                Some(crate::entropy::rc::BitTreeModel::new(if is_v18 { 2 } else { 1 }, 7))
+            } else {
+                None
+            },
             len_rc: if len_adapt {
                 Some(crate::entropy::rc::RangeDecoder::new(len_bytes))
             } else {
                 None
             },
-            rep_am: if len_adapt { Some(crate::entropy::rc::BitTreeModel::new(1, 7)) } else { None },
+            rep_am: if len_adapt {
+                Some(crate::entropy::rc::BitTreeModel::new(if is_v18 { 2 } else { 1 }, 7))
+            } else {
+                None
+            },
             rep_rc: if len_adapt {
                 Some(crate::entropy::rc::RangeDecoder::new(rep_bytes))
             } else {
                 None
             },
             off_am: if off_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(OFF_CTX_ROWS, 8))
+                Some(crate::entropy::rc::BitTreeModel::new(
+                    if is_v18 { OFF_CTX_ROWS * 2 } else { OFF_CTX_ROWS },
+                    8,
+                ))
             } else {
                 None
             },
@@ -3928,6 +4007,7 @@ impl<'a> MetaState<'a> {
             },
             reps: Reps::new(),
             prev_off: 1,
+            prev_len: 0,
             seen_len: 0,
             seen_off: 0,
             seen_rep: 0,
@@ -3936,10 +4016,26 @@ impl<'a> MetaState<'a> {
 
     /// Decode one sequence's metadata. `f` is the flag pass 1 already decoded; a literal
     /// is a no-op here, because literals are the consumer's work.
+    #[inline]
+    fn len_ctx(&self) -> usize {
+        usize::from(self.is_v18 && self.prev_len >= LEN_CTX_THRESHOLD)
+    }
+
+    #[inline]
+    fn off_ctx_for(&self, len: u32) -> usize {
+        off_ctx(self.prev_off)
+            + if self.is_v18 && len >= LEN_CTX_THRESHOLD {
+                OFF_CTX_ROWS
+            } else {
+                0
+            }
+    }
+
     fn next(&mut self, f: u8) -> Result<SeqMeta> {
         match f {
             flags::LIT => Ok(SeqMeta { flag: f, len: 0, off: 0 }),
             flags::MATCH_NEW | flags::MATCH_LDM => {
+                let lctx = self.len_ctx();
                 let len = get_len(
                     self.len_adapt,
                     &mut self.len_am,
@@ -3949,14 +4045,17 @@ impl<'a> MetaState<'a> {
                     &self.len_new_model,
                     self.is_v3,
                     self.is_v7,
+                    lctx,
                 )?;
+                self.prev_len = len;
+                let octx = self.off_ctx_for(len);
                 let ocode = get_off_code(
                     self.off_adapt,
                     &mut self.off_am,
                     &mut self.off_rc,
                     &mut self.off_dec,
                     &self.off_models,
-                    off_ctx(self.prev_off),
+                    octx,
                 )?;
                 let low = if self.is_low {
                     self.low_dec
@@ -3982,6 +4081,7 @@ impl<'a> MetaState<'a> {
             flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
                 // v2 codes repeat lengths in their own stream (second adaptive table);
                 // v1 funnels everything through the merged length stream.
+                let lctx = self.len_ctx();
                 let len = if self.is_v2 {
                     self.seen_rep += 1;
                     get_len(
@@ -3993,6 +4093,7 @@ impl<'a> MetaState<'a> {
                         &self.len_rep_model,
                         self.is_v3,
                         self.is_v7,
+                        lctx,
                     )?
                 } else {
                     self.seen_len += 1;
@@ -4005,13 +4106,16 @@ impl<'a> MetaState<'a> {
                         &self.len_new_model,
                         self.is_v3,
                         self.is_v7,
+                        lctx,
                     )?
                 };
+                self.prev_len = len;
                 Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
             }
             flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
                 let k = (f - flags::MATCH_REP1 + 1) as usize;
                 debug_assert!((1..REP_COUNT).contains(&k));
+                let lctx = self.len_ctx();
                 let len = if self.is_v2 {
                     self.seen_rep += 1;
                     get_len(
@@ -4023,6 +4127,7 @@ impl<'a> MetaState<'a> {
                         &self.len_rep_model,
                         self.is_v3,
                         self.is_v7,
+                        lctx,
                     )?
                 } else {
                     self.seen_len += 1;
@@ -4035,8 +4140,10 @@ impl<'a> MetaState<'a> {
                         &self.len_new_model,
                         self.is_v3,
                         self.is_v7,
+                        lctx,
                     )?
                 };
+                self.prev_len = len;
                 self.reps.move_to_front(k);
                 Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
             }
@@ -4672,6 +4779,7 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         is_v2,
         is_v3,
         is_v7,
+        version >= CHUNK_VERSION_LEN_CTX,
         len_adapt,
         off_adapt,
         n_len,
@@ -4861,6 +4969,7 @@ fn get_len(
     model: &Model,
     v3: bool,
     v7: bool,
+    ctx: usize,
 ) -> Result<u32> {
     let c = if adapt {
         am.as_mut()
@@ -4868,7 +4977,7 @@ fn get_len(
             .decode(
                 arc.as_mut()
                     .ok_or_else(|| Error::CorruptStream("length stream exhausted".into()))?,
-                0,
+                ctx,
             )
     } else {
         dec.as_mut()
@@ -4907,10 +5016,12 @@ fn get_off_code(
                 ctx,
             ))
     } else {
+        // The static rANS tables are built for the base 7 contexts; the v18 extra
+        // dimension is adaptive-only.
         Ok(dec
             .as_mut()
             .ok_or_else(|| Error::CorruptStream("offset stream exhausted".into()))?
-            .decode(&models[ctx])? as usize)
+            .decode(&models[ctx % OFF_CTX_ROWS])? as usize)
     }
 }
 

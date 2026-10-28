@@ -107,6 +107,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Balanced literal context 4 bits (2026-10-28) | 4 bits beats 3 on every T1 file: −25,151 B (−0.24 %) total, enwik8 −5,691 B, at +1-4 % encode and neutral decode. Field already rides per chunk, so no wire bump. |
 | Tar-split filter reverted (2026-10-28) | Header/data split on `sourcetree.tar`: L0 trial 154,538 → 154,522 B (−16 B, 99.99 %). Headers already match at 512-byte stride and member data is contiguous; not worth tag 12/v18. The +5.5 % is the entropy coder. |
 | Matched-rANS v18 rejected (2026-10-28) | 2*n_ctx static tables (class × matched) were +12-24 % on the literal stream and the forced path did not round-trip. mix3's gain is adaptive bit modelling, not the context split; reverted with the backend tag and v18. |
+| v18 adaptive length/offset context (2026-10-28) | Length/offset already use the adaptive coder, so context rows are free: offset 14 rows (prev offset × current length ≥16), length 2 rows (prev length ≥16). Per-chunk flat-vs-context trial, v17/v18 recorded in the version byte. T1 −9,960 B, enwik8 unchanged; CSVs/logs gain. |
 
 ---
 
