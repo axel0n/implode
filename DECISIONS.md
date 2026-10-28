@@ -106,6 +106,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Adaptive literal depth stays mix3 (2026-10-28) | class/mix cut model work but cost +3.0 %/+0.72 % on text for no decode, and +2.3 %/+0.88 % on CSV for 1.36×/1.20×, still 4-5× behind zstd. The per-bit range loop, not model count, is the cost. `IMPLODE_LIT_ADAPT` kept as a probe. |
 | Balanced literal context 4 bits (2026-10-28) | 4 bits beats 3 on every T1 file: −25,151 B (−0.24 %) total, enwik8 −5,691 B, at +1-4 % encode and neutral decode. Field already rides per chunk, so no wire bump. |
 | Tar-split filter reverted (2026-10-28) | Header/data split on `sourcetree.tar`: L0 trial 154,538 → 154,522 B (−16 B, 99.99 %). Headers already match at 512-byte stride and member data is contiguous; not worth tag 12/v18. The +5.5 % is the entropy coder. |
+| Matched-rANS v18 rejected (2026-10-28) | 2*n_ctx static tables (class × matched) were +12-24 % on the literal stream and the forced path did not round-trip. mix3's gain is adaptive bit modelling, not the context split; reverted with the backend tag and v18. |
 
 ---
 

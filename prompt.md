@@ -82,12 +82,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Tar split measured, dead (2026-10-28)**: full-chunk L0 trial on sourcetree was
   154,538 → 154,522 B (−16 B); headers already match at 512-byte stride and member data
   is contiguous. Reverted, including the v18 bump. sourcetree's +5.5 % is entropy coding.
+- **Matched-context rANS v18 rejected (2026-10-28)**: 2*n_ctx static tables were
+  +12-24 % on the literal stream and the forced path did not round-trip; reverted with
+  backend tag 4 and v18. mix3's edge is adaptive bit modelling, not a context split.
 - **Next**: (a) text is now +0.54 % vs -22 on enwik8 — offset modelling is the remaining
   ratio lever; (b) sourcetree +5.5 % and the 2-5 % small-file losses are entropy-coder
-  work, not parse or layout (Neutron, dictionaries and tar-split all failed); (c) the
-  decode gap needs a different literal/consume loop structure, not a coder swap,
-  shallower models or more chunks. Hash-width and PGO-after-reprofile are cheap
-  encode-speed follow-ups.
+  work, not parse or layout (Neutron, dictionaries, tar-split and matched-rANS all
+  failed); (c) the decode gap needs a different literal/consume loop structure, not a
+  coder swap, shallower models or more chunks. Hash-width and PGO-after-reprofile are
+  cheap encode-speed follow-ups.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

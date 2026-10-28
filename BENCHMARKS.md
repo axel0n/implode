@@ -6,6 +6,35 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-28 (7): v18 matched-context rANS literals — prototype rejected
+
+The proposed byte-oriented literal coder: backend tag 4, `2 * n_ctx` static rANS models
+(class context × matched-literal flag), one lookup per literal instead of the adaptive
+coder's eight bit decodes, chunk v18. The trial was forced with `IMPLODE_LIT_MATCHED=1`.
+
+On enwik8's 1 MiB chunks the literal-stream comparison was:
+
+| chunk trial | matched rANS | mix3 | delta |
+|---|---:|---:|---:|
+| 1 | 253,780 | 204,713 | **+24 %** |
+| 2 | 254,855 | 204,797 | **+24 %** |
+| 3 | 93,788 | 84,034 | +11.6 % |
+| 5 | 671,758 | 589,866 | +13.9 % |
+
+The forced path also failed verification (`literal stream exhausted`), i.e. the encoder
+and decoder disagreed on model selection before the stream even ended. Both are fatal:
+
+- **Size:** splitting the class context by the matched flag makes each table sparser, and
+  the table cost plus lost adaptation is far larger than the matched signal is worth.
+  mix3's strength is per-bit adaptation and the exact/order-2 blends, not the context
+  partition alone.
+- **Correctness:** the matched-literal state used for table selection is not identical on
+  both sides in this shape.
+
+Reverted in full, including the v18 bump and backend tag 4. This closes the "one lookup
+per literal" idea in its simple form: a byte-oriented coder needs either many more
+contexts (table cost) or an adaptive table update, which is a different design.
+
 ## 2026-10-28 (6): tar-split filter — measured, not shipped
 
 `sourcetree.tar` is the worst T1 text loss (+5.5 % vs zstd -22), so a tar-aware transform
