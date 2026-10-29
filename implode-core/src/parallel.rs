@@ -686,6 +686,9 @@ fn encode_chunk(
 fn trial_level(mode: Mode, level: u8) -> u8 {
     match mode {
         Mode::Balanced if level >= 4 => 0,
+        // Neutron's full parser is far too expensive to run per filter candidate.
+        // Wide-prefix candidates still get a target-level confirmation below.
+        Mode::Neutron => 0,
         _ => level,
     }
 }
@@ -903,7 +906,7 @@ pub fn trial_filter(
     if trace {
         eprintln!("filter chosen={chosen:?} wide={}", wide_prefix(&chosen));
     }
-    if chosen.is_none() || level < 4 || !wide_prefix(&chosen) {
+    if chosen.is_none() || !wide_prefix(&chosen) || (level < 4 && mode != Mode::Neutron) {
         return Ok(chosen);
     }
     // Wide prefix transforms are the one shape that flips sign between the cheap trial
@@ -1397,7 +1400,17 @@ fn extra_tlvs(route: &Route, opts: &CompressOptions, dict: &Dictionary) -> Vec<(
         (tlv::SOURCE_FORMAT, routing::extension(&opts.name).into_bytes()),
         (
             tlv::ENCODER,
-            format!("implode-core/0.1 {} {}", opts.mode.as_str(), opts.mode.strategy()).into_bytes(),
+            match opts.mode {
+                // Neutron's strategy is implied by the mode; the shorter encoder TLV
+                // also removes a pure-metadata 2-byte loss on small files.
+                Mode::Neutron => format!("implode-core/0.1 {}", opts.mode.as_str()),
+                _ => format!(
+                    "implode-core/0.1 {} {}",
+                    opts.mode.as_str(),
+                    opts.mode.strategy()
+                ),
+            }
+            .into_bytes(),
         ),
     ];
     if !dict.is_empty() {

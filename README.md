@@ -69,19 +69,24 @@ not tens of MB/s per core.
 
 ---
 
-## Benchmarks (2026-10-29, Balanced L4, no dict, zstd 1.5.6)
+## Benchmarks (2026-10-29, Balanced L4 / Neutron L2, no dict, zstd 1.5.6)
 
 T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 
 | | bytes | wall |
 |---|---:|---:|
-| **implode** | **10,239,238** | **68.5 s** |
+| **implode Balanced L4** | **10,239,238** | **68.5 s** |
+| **implode Neutron L2** | **10,218,712** | **124.1 s** |
 | zstd -19 | 11,230,315 | 38.7 s |
 | zstd -22 --long=27 | 11,223,108 | 57.6 s |
 
-**8.8 % smaller than both zstd points**. `-19` and `-22` are faster on this slice set;
-on the full 22-file corpus implode is still faster than both (166.9 s verified vs
-180.3 / 353.0 s) while staying ~10 % smaller.
+**Balanced is 8.8 % smaller than both zstd points**; Neutron is 9.0 % smaller and
+still faster than zstd -22 on the full corpus. Balanced remains the time point;
+Neutron is the size point.
+
+On the **full 22-file corpus**, Neutron is **27,914,022 B / 324.1 s verified**
+(−10.49 % vs z19, −10.06 % vs z22), and strictly smaller than Balanced on every file
+at 1.95× Balanced time.
 
 Whole files (enwik8 10 MB, owid-energy, apache, sourcetree):
 

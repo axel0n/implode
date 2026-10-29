@@ -570,7 +570,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text â€”
         // far more than the contexts save. Re-enable behind E10 (model-table
         // compression) or for very large chunks where tables amortize.
-        Mode::Neutron => (4, true),
+        Mode::Neutron => (8, true),
     };
     ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
 }
@@ -1146,8 +1146,8 @@ impl GenericTextBinaryPipeline {
         // dictsrc prefer different depths, so try the plausible set and keep the
         // smallest payload. Gated by size and level so big files keep one encode.
         const CTX_TRIAL_MAX: usize = 512 << 10;
-        if mode == Mode::Balanced
-            && self.level >= 4
+        if ((mode == Mode::Balanced && self.level >= 4)
+            || (mode == Mode::Neutron && self.level >= 2))
             && data.len() <= CTX_TRIAL_MAX
             && std::env::var_os("IMPLODE_LIT_CTX").is_none()
         {
@@ -1259,8 +1259,8 @@ impl GenericTextBinaryPipeline {
         // 0.004 % on the owid CSVs, but 0.078-0.132 % on the logs and ghcn, and Q3's
         // 2-4 % wins on those files only appear where the refit finds that mismatch.
         let mut q2_gain = 0.0f64;
-        if mode == Mode::Balanced
-            && params.level >= 4
+        if ((mode == Mode::Balanced && params.level >= 4)
+            || (mode == Mode::Neutron && buf.len() - start <= (2 << 20)))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q2").is_none()
         {
@@ -1319,6 +1319,8 @@ impl GenericTextBinaryPipeline {
         // a full second parse, and on the T1 corpus it pays 1.3-3.9 % exactly where Q2
         // finds a real estimate/coded-model gap, but only 0-0.14 % on text and the owid
         // CSVs. `IMPLODE_Q3_FORCE=1` restores the unconditional refit for measurement.
+        // Neutron always takes the paid reparse; Balanced uses the cheap Q2 refit
+        // as a predictor and skips Q3 where it does not pay.
         let q3_worth_it = mode == Mode::Neutron
             || q2_gain >= Q3_Q2_GATE
             || std::env::var_os("IMPLODE_Q3_FORCE").is_some();
@@ -3576,7 +3578,7 @@ fn encode(
                     // Small chunks are cheap enough to trial all three adaptive models;
                     // notepad, for example, prefers the 2-model mix by ~0.5 %. Large
                     // chunks keep the measured mix3 champion to bound encode time.
-                    Mode::Balanced if buf.len() - start <= (1 << 20) => {
+                    Mode::Balanced | Mode::Neutron if buf.len() - start <= (1 << 20) => {
                         let a1 = trial!(4, { enc_adapt(1, &full_idx) });
                         let a3 = trial!(5, { enc_adapt(3, &full_idx) });
                         let a4 = trial!(6, { enc_adapt(4, &full_idx) });
@@ -3592,7 +3594,7 @@ fn encode(
                         }
                         adaptive_lit = best;
                     }
-                    Mode::Fast | Mode::Balanced => {
+                    Mode::Fast | Mode::Balanced | Mode::Neutron => {
                         adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
                     }

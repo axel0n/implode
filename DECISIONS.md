@@ -240,6 +240,10 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | GHCN needs exact record detection (2026-10-29) | The broad record-transpose gate also fires on logs. Detect 270-byte records by newline phase instead and pin GHCN to depth 44/nice 64; default-128 files keep their depth |
 | Last text losses are model-limited (2026-10-29) | After depth128 only sourcetree (+2.9 %), dictsrc (+2.0 %) and json (+0.4 %) lose. Rate3, depth>128 and opt_candidates>4 were measured dead ends; next is context mixing, not more search |
 
+| Neutron is Balanced's DP with paid extra effort (2026-10-29) | The old MultiHash finder under an optimal DP lost to Balanced on every T1 file. Neutron now uses the chain finder and Balanced's L4 search shape (depth128/hash20x2/4 cand/nice56/LDM64) plus ctx8, always-Q3, and Q2 only <=2 MiB. Full 27,914,022 B / 324.1 s vs Balanced 27,997,173 / 166.9 |
+| Never trial filters at Neutron's real level (2026-10-29) | Filter candidates at level 2 cost ~1.4 s per 512 KiB and were the main 648 s blowup. Trial at L0, then target-confirm wide prefixes and sweep narrow fallbacks. Neutron falls to 326 s |
+| Neutron mode contract (2026-10-29) | Size point: strictly smaller than Balanced on every file, <=2x Balanced wall, <= zstd -22 wall. Current: -83,151 B vs Balanced, 1.94x time, 324 s vs 353 s. Next modes: Hadron (no time budget), Photon (streaming/browsing) |
+
 ---
 
 ## Non-Goals (Explicit)

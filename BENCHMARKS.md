@@ -6,6 +6,34 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (7): Neutron redesigned - 10 % both points, every file beats Balanced
+
+Neutron was losing to Balanced on every T1 file (10,365,211 vs 10,239,238) and taking
+187 s on T1. Root causes:
+
+- Neutron dispatched to the optimal DP but still instantiated `MultiHashMatchFinder`;
+  now it uses the same chain matcher as Balanced (`Parse::Optimal`).
+- Its search config was depth 56 / hash 18×3 / min 3 / nice 128. It now starts from
+  Balanced's L4 shape: min 4, depth 128, hash 20×2, 4 candidates, nice 56, LDM
+  64-byte/step-2. The extra effort is Q3 and the content work, not a different finder.
+- It used ctx4 literals; now ctx8, and small chunks trial 4/6/8, large chunks mix3.
+- Filter trials ran at full level 2 (~1.4 s per 512 KiB candidate). They now run at
+  L0, with the same target-level confirmation/narrow fallback as Balanced.
+- Q2 is kept only for small Neutron chunks; Q3 always runs. Large chunks skip the
+  redundant class/mix trials.
+
+Results:
+
+| | bytes | wall | vs z19 | vs z22 |
+|---|---:|---:|---:|---:|
+| Balanced L4 | 27,997,173 | 166.9 s | -10.22 % | -9.79 % |
+| **Neutron L2** | **27,914,022** | **324.1 s verified** | **-10.49 %** | **-10.06 %** |
+
+Neutron is strictly smaller than Balanced on all 22 files (-83,151 B total), and at
+1.95× Balanced wall it is inside the 2×/z22-time budget. T1: 10,218,712 B / 124.1 s
+(Balanced 10,239,238 / 68.5 s). The old Neutron full pass was 28,069,073 B / 648 s;
+the speed fix alone removed ~330 s. 207 tests green, full corpus verified.
+
 ## 2026-10-29 (6): L4 depth 128 - the 10 % corpus point
 
 The remaining text losses wanted a deeper chain. Depth 96/128/192/256 were swept

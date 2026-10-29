@@ -177,17 +177,20 @@ impl Config {
                 nice_len: 48 + 2 * level,
             },
             crate::Mode::Neutron => Config {
-                parse: Parse::MultiHash,
-                min_match: 3,
-                depth: 32 + level * 12, // 32..140
-                window: 64 << 20,      // 64 MiB
-                hash_bits: 18,
-                hash_count: 3,
+                parse: Parse::Optimal,
+                min_match: 4,
+                // Start from the Balanced L4 shape that actually wins, then add
+                // candidates/refits as the paid extra-effort dimension.
+                // L0 is the cheap filter/trial level; the real Neutron levels use 128.
+                depth: if level == 0 { 8 } else { 128 },
+                window: 64 << 20, // clamped to MAX_CHAIN_ENTRIES today
+                hash_bits: 20,
+                hash_count: 2,
                 lazy_ahead: 0,
                 lazy_min_gain: 0,
-                opt_candidates: 8 + level * 2, // 8..26
+                opt_candidates: 4,
                 chain3: true,
-                nice_len: 128,
+                nice_len: 56,
             },
         };
         // Measurement-only overrides for the depth/nice-length sweep. They are read

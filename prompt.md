@@ -46,31 +46,27 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: loss pass 3 - L4 depth 128, final 22-file baseline.
-- **Current full corpus (2026-10-29, 22 whole files, `-j0`, Balanced L4, no dict)**:
-  **27,997,173 B / 172.4 s** vs zstd -19 31,184,456 / 180.3 s and -22
-  31,035,355 / 353.0 s. **-10.22 % vs -19, -9.79 % vs -22**, still faster than
-  both in this run. Class: logs -22.8 %, CSV -17.7 %, exe -7.3 %, text -0.1 %,
-  json +0.2 %, fixed -0.4 %, sql -10.2 %.
-- **T1**: 10,239,238 B / 68.5 s (from 10,432,767 at the start of this pass).
-  207 tests green; full corpus round-trip verified.
-- **v22-24**: adaptive range-coder updates use `MOVE_BITS=4` (1/16) instead of 5;
-  low digit is flat/2/3-class length context. v1-v21 decode at legacy rate.
-- **L4 depth 128**: all T1 files improve; full corpus -195 KB vs the 110 s run.
-  Higher levels keep the old 8..35 ladder. GHCN's 270-byte record phase is detected
-  by newline alignment and pinned to depth 44/nice 64.
-- **Other loss fixes**: hdfs narrow-prefix fallback -> 778,845 (-6.7 % vs z22);
-  ghcn 494,039 (win); quoted CSV; ctx8 adaptive literals; notepad 189,692 and
-  enwik8 2,776,216 now win.
-- **Remaining losses vs z22**: sourcetree +2.9 %, dictsrc +2.0 %, github-json +0.4 %.
-  Everything else wins.
-- **Dead ends**: rate 3 adaptive updates desync MixedLitModel3 (unit-tested); global
-  depth >128 barely pays and costs a lot; `opt_candidates` above 4 gives <0.1 % for
-  a big time cost.
-- **Next**: close the last three text losses; a content-gated deep parse or a model
-  improvement (order-2/context mixing), not a selector.
-- **In-flight**: docs/commit for the depth-128 pass. Build/test with
-  `CARGO_TARGET_DIR=target-dev` (untracked); keep it out of git.
+- **HEAD**: Neutron redesign complete; Balanced L4 remains the time point.
+- **Balanced L4 (22 files, `-j0`, no dict)**: **27,997,173 B / 166.9 s verified**
+  vs zstd -19 31,184,456 / 180.3 s and -22 31,035,355 / 353.0 s:
+  **-10.22 % / -9.79 %**.
+- **Neutron L2 (22 files, `-j0`, no dict)**: **27,914,022 B / 324.1 s verified**
+  (319.5 s without verify): **-10.49 % vs z19, -10.06 % vs z22**. Strictly smaller
+  than Balanced on all 22 files (-83,151 B), at **1.94x Balanced time** and inside
+  the z22-time budget.
+- **T1**: Balanced 10,239,238 / 68.5 s; Neutron 10,218,712 / 124.1 s. 207 tests green.
+- **Neutron fixes**: use the optimal DP with the chain finder (not MultiHash); search
+  shape = Balanced L4 (depth128/hash20x2/4 candidates/nice56/LDM64), plus ctx8;
+  filter trials at L0 + wide-prefix confirmation/narrow fallback; mix3 only on large
+  chunks; Q2 only <=2 MiB; Q3 always. This cut 648 s -> 326 s and fixed hdfs (+133 KB)
+  and every per-file regression.
+- **Mode contract now**: Balanced = time point; Neutron = size point (<=2x Balanced,
+  <=zstd -22 wall, beats Balanced on every file); Hadron = no time budget; Photon =
+  streaming/browsing.
+- **Next**: design Hadron and Photon. Hadron should be a separate max-ratio mode
+  (larger search/history, iterative refits, no wall-clock target). Photon needs its
+  own chunked/seek/streaming API and memory/latency metrics.
+- **In-flight**: docs/commit for Neutron. Build/test with `CARGO_TARGET_DIR=target-dev`.
 - **Blockers**: none.
 <!-- HANDOFF:END -->
 

@@ -104,11 +104,14 @@ impl LdmConfig {
             },
             crate::Mode::Neutron => LdmConfig {
                 enabled: true,
-                min_match: 48 + l * 16,
-                window: 256 << 20,
-                step: 1,
-                hash_bits: 21,
-                key_len: 12,
+                // Match Balanced L4 at Neutron's default level 2 (32+8*(2+2)=64),
+                // then scale with level. The old step-1/key-12 table was more
+                // expensive and measurably worse on the current corpus.
+                min_match: 32 + (l + 2) * 8,
+                window: 64 << 20,
+                step: 2,
+                hash_bits: DEFAULT_BITS,
+                key_len: 8,
             },
         }
     }

@@ -24,7 +24,16 @@ equal-time analysis follows it.
 > than both in this run. Depth 128 at L4 is the new size/time point; the earlier 110 s
 > run was the same corpus before the depth bump. Remaining losses are **sourcetree
 > +2.9 %**, **dictsrc +2.0 %**, and **github-json +0.4 %**. Notepad and enwik8 are now
-> wins. The older single-thread, equal-time analysis below is historical; this table and
+> wins.
+>
+> **Neutron L2 (current).** 27,914,022 B / 324.1 s verified (319.5 s without verify):
+> **-10.49 % vs z19** and **-10.06 % vs z22**. It is strictly smaller than Balanced on
+> **all 22 files** (-83,151 B total) at **1.95× Balanced time**, inside the 2×/z22
+> budget. Per-file margins vs Balanced: hdfs -22,746 B, appliances -10,110 B,
+> windows -9,172 B, owid-co2 -9,483 B, ghcn -9,044 B; the smallest wins are the
+> metadata-level -6 B on apache/json/linux/proxifier/zookeeper/enwik8.
+>
+> The older single-thread, equal-time analysis below is historical; this table and
 > `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
