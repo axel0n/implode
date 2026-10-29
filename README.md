@@ -76,7 +76,7 @@ T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 | | bytes | wall |
 |---|---:|---:|
 | **implode Balanced L4** | **10,239,238** | **68.5 s** |
-| **implode Neutron L2** | **10,218,712** | **124.1 s** |
+| **implode Neutron L2** | **10,224,017** | **96.5 s** |
 | zstd -19 | 11,230,315 | 38.7 s |
 | zstd -22 --long=27 | 11,223,108 | 57.6 s |
 
@@ -84,9 +84,10 @@ T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 still faster than zstd -22 on the full corpus. Balanced remains the time point;
 Neutron is the size point.
 
-On the **full 22-file corpus**, Neutron is **27,914,022 B / 324.1 s verified**
-(−10.49 % vs z19, −10.06 % vs z22), and strictly smaller than Balanced on every file
-at 1.95× Balanced time.
+On the **full 22-file corpus**, Neutron is **27,929,184 B / 270.0 s verified**
+(−10.44 % vs z19, −10.01 % vs z22), and strictly smaller than Balanced on every file
+at 1.62× Balanced time. Neutron runs Q3 only where the cheap Q2 refit predicts it
+pays; the always-Q3 point was 27,914,022 B but 324 s.
 
 Whole files (enwik8 10 MB, owid-energy, apache, sourcetree):
 

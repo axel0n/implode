@@ -26,12 +26,13 @@ equal-time analysis follows it.
 > +2.9 %**, **dictsrc +2.0 %**, and **github-json +0.4 %**. Notepad and enwik8 are now
 > wins.
 >
-> **Neutron L2 (current).** 27,914,022 B / 324.1 s verified (319.5 s without verify):
-> **-10.49 % vs z19** and **-10.06 % vs z22**. It is strictly smaller than Balanced on
-> **all 22 files** (-83,151 B total) at **1.95× Balanced time**, inside the 2×/z22
+> **Neutron L2 (current).** 27,929,184 B / 270.0 s verified (259.3 s without verify):
+> **-10.44 % vs z19** and **-10.01 % vs z22**. It is strictly smaller than Balanced on
+> **all 22 files** (-67,989 B total) at **1.62× Balanced time**, inside the 2×/z22
 > budget. Per-file margins vs Balanced: hdfs -22,746 B, appliances -10,110 B,
-> windows -9,172 B, owid-co2 -9,483 B, ghcn -9,044 B; the smallest wins are the
-> metadata-level -6 B on apache/json/linux/proxifier/zookeeper/enwik8.
+> windows -9,172 B, ghcn -9,044 B, edge -5,413 B; the smallest wins are the
+> metadata-level -6 B on many files. Q3 is gated by the Q2 predictor (plus always for
+> GHCN/hdfs); the always-Q3 point was 27,914,022 B at 324 s.
 >
 > The older single-thread, equal-time analysis below is historical; this table and
 > `BENCHMARKS.md` are current.

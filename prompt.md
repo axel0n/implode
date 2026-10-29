@@ -50,16 +50,18 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Balanced L4 (22 files, `-j0`, no dict)**: **27,997,173 B / 166.9 s verified**
   vs zstd -19 31,184,456 / 180.3 s and -22 31,035,355 / 353.0 s:
   **-10.22 % / -9.79 %**.
-- **Neutron L2 (22 files, `-j0`, no dict)**: **27,914,022 B / 324.1 s verified**
-  (319.5 s without verify): **-10.49 % vs z19, -10.06 % vs z22**. Strictly smaller
-  than Balanced on all 22 files (-83,151 B), at **1.94x Balanced time** and inside
+- **Neutron L2 gated (22 files, `-j0`, no dict)**: **27,929,184 B / 270.0 s verified**
+  (259.3 s without verify): **-10.44 % vs z19, -10.01 % vs z22**. Strictly smaller
+  than Balanced on all 22 files (-67,989 B), at **1.62x Balanced time** and inside
   the z22-time budget.
-- **T1**: Balanced 10,239,238 / 68.5 s; Neutron 10,218,712 / 124.1 s. 207 tests green.
-- **Neutron fixes**: use the optimal DP with the chain finder (not MultiHash); search
-  shape = Balanced L4 (depth128/hash20x2/4 candidates/nice56/LDM64), plus ctx8;
-  filter trials at L0 + wide-prefix confirmation/narrow fallback; mix3 only on large
-  chunks; Q2 only <=2 MiB; Q3 always. This cut 648 s -> 326 s and fixed hdfs (+133 KB)
-  and every per-file regression.
+- **Q3 curve**: no-Q3 T1 10,261,900/75.7 s; gated 10,224,017/96.5 s; always-Q3
+  10,218,712/117.4 s. Full always-Q3 was 27,914,022/324 s; the gate saves 54 s for
+  15 KB, so gated is the default.
+- **Neutron fixes**: optimal DP with the chain finder (not MultiHash); Balanced L4
+  search shape (depth128/hash20x2/4 candidates/nice56/LDM64), ctx8; filter trials at
+  L0 + wide-prefix confirmation/narrow fallback; mix3 only on large chunks; Q2 at all
+  real levels; Q3 gated by Q2 (always for GHCN and hdfs's width-17 prefix). This cut
+  648 s -> 270 s and fixed hdfs (+133 KB) and every per-file regression.
 - **Mode contract now**: Balanced = time point; Neutron = size point (<=2x Balanced,
   <=zstd -22 wall, beats Balanced on every file); Hadron = no time budget; Photon =
   streaming/browsing.

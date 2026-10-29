@@ -19,20 +19,31 @@ Neutron was losing to Balanced on every T1 file (10,365,211 vs 10,239,238) and t
 - It used ctx4 literals; now ctx8, and small chunks trial 4/6/8, large chunks mix3.
 - Filter trials ran at full level 2 (~1.4 s per 512 KiB candidate). They now run at
   L0, with the same target-level confirmation/narrow fallback as Balanced.
-- Q2 is kept only for small Neutron chunks; Q3 always runs. Large chunks skip the
-  redundant class/mix trials.
+- Q2 runs for every real Neutron level. Q3 is gated by the Q2 gain: always for GHCN
+  and hdfs's width-17 prefix, otherwise only when the cheap refit predicts >=0.02 %.
+  Large chunks skip the redundant class/mix trials.
 
-Results:
+Q3 curve (T1):
+
+| Q3 policy | bytes | wall |
+|---|---:|---:|
+| no Q3, Q2 only | 10,261,900 | 75.7 s |
+| **gated (default)** | **10,224,017** | **96.5 s** |
+| always Q3 | 10,218,712 | 117.4 s |
+| Balanced L4 | 10,239,238 | 58.7 s |
+
+Full-corpus result:
 
 | | bytes | wall | vs z19 | vs z22 |
 |---|---:|---:|---:|---:|
 | Balanced L4 | 27,997,173 | 166.9 s | -10.22 % | -9.79 % |
-| **Neutron L2** | **27,914,022** | **324.1 s verified** | **-10.49 %** | **-10.06 %** |
+| **Neutron L2 gated** | **27,929,184** | **270.0 s verified** | **-10.44 %** | **-10.01 %** |
+| Neutron always-Q3 | 27,914,022 | 324.1 s verified | -10.49 % | -10.06 % |
 
-Neutron is strictly smaller than Balanced on all 22 files (-83,151 B total), and at
-1.95× Balanced wall it is inside the 2×/z22-time budget. T1: 10,218,712 B / 124.1 s
-(Balanced 10,239,238 / 68.5 s). The old Neutron full pass was 28,069,073 B / 648 s;
-the speed fix alone removed ~330 s. 207 tests green, full corpus verified.
+Gated Neutron is strictly smaller than Balanced on all 22 files (-67,989 B total),
+at 1.62x Balanced wall and inside the 2x/z22 budget. The always-Q3 point buys only
+15 KB for another 54 s, so the gate is the default. The old Neutron full pass was
+28,069,073 B / 648 s. 207 tests green, full corpus verified.
 
 ## 2026-10-29 (6): L4 depth 128 - the 10 % corpus point
 

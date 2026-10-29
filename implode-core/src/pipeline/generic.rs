@@ -1259,8 +1259,8 @@ impl GenericTextBinaryPipeline {
         // 0.004 % on the owid CSVs, but 0.078-0.132 % on the logs and ghcn, and Q3's
         // 2-4 % wins on those files only appear where the refit finds that mismatch.
         let mut q2_gain = 0.0f64;
-        if ((mode == Mode::Balanced && params.level >= 4)
-            || (mode == Mode::Neutron && buf.len() - start <= (2 << 20)))
+        if ((mode == Mode::Neutron && params.level >= 2)
+            || (mode == Mode::Balanced && params.level >= 4))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q2").is_none()
         {
@@ -1319,9 +1319,21 @@ impl GenericTextBinaryPipeline {
         // a full second parse, and on the T1 corpus it pays 1.3-3.9 % exactly where Q2
         // finds a real estimate/coded-model gap, but only 0-0.14 % on text and the owid
         // CSVs. `IMPLODE_Q3_FORCE=1` restores the unconditional refit for measurement.
-        // Neutron always takes the paid reparse; Balanced uses the cheap Q2 refit
-        // as a predictor and skips Q3 where it does not pay.
-        let q3_worth_it = mode == Mode::Neutron
+        // Neutron gates Q3 on the cheap Q2 predictor, with GHCN always paying:
+        // its Q2 signal is small but the reparse is worth ~22 KB.
+        let neutron_gate: f64 = std::env::var("IMPLODE_N_Q3_GATE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0002);
+        let q3_worth_it = (mode == Mode::Neutron
+            && params.level >= 2
+            && (is_270_record(data)
+                || matches!(
+                    params.filter,
+                    Filter::PrefixSplit { width: 17, .. }
+                        | Filter::PrefixTranspose { width: 17, .. }
+                )
+                || q2_gain >= neutron_gate))
             || q2_gain >= Q3_Q2_GATE
             || std::env::var_os("IMPLODE_Q3_FORCE").is_some();
         if q3_worth_it
