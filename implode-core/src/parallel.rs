@@ -117,6 +117,11 @@ pub fn chunk_size(mode: Mode) -> usize {
         Mode::Fast => 2 << 20,
         Mode::Balanced => 4 << 20,
         Mode::Neutron => 8 << 20,
+        Mode::Hadron => 8 << 20,
+        // Photon streaming wants short independent blocks; browsing can afford
+        // larger blocks for better ratio because it has a seekable chunk table.
+        Mode::PhotonStreaming => 1 << 20,
+        Mode::PhotonBrowsing => 4 << 20,
     }
 }
 
@@ -268,7 +273,7 @@ pub struct CompressOptions {
 impl Default for CompressOptions {
     fn default() -> Self {
         CompressOptions {
-            mode: Mode::Balanced,
+            mode: Mode::Neutron,
             level: 0,
             dict: Dictionary::default(),
             lossy: None,
@@ -686,9 +691,9 @@ fn encode_chunk(
 fn trial_level(mode: Mode, level: u8) -> u8 {
     match mode {
         Mode::Balanced if level >= 4 => 0,
-        // Neutron's full parser is far too expensive to run per filter candidate.
+        // High-effort modes are far too expensive to run per filter candidate.
         // Wide-prefix candidates still get a target-level confirmation below.
-        Mode::Neutron => 0,
+        Mode::Neutron | Mode::Hadron | Mode::PhotonStreaming | Mode::PhotonBrowsing => 0,
         _ => level,
     }
 }
@@ -906,7 +911,10 @@ pub fn trial_filter(
     if trace {
         eprintln!("filter chosen={chosen:?} wide={}", wide_prefix(&chosen));
     }
-    if chosen.is_none() || !wide_prefix(&chosen) || (level < 4 && mode != Mode::Neutron) {
+    if chosen.is_none()
+        || !wide_prefix(&chosen)
+        || (level < 4 && !matches!(mode, Mode::Neutron | Mode::Hadron))
+    {
         return Ok(chosen);
     }
     // Wide prefix transforms are the one shape that flips sign between the cheap trial

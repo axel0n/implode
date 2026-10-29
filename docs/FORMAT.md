@@ -35,7 +35,7 @@ Exactly one of two header shapes. The full header is used for everything except 
 | 0 | 4 | magic | ASCII `VDX1` |
 | 4 | 2 | format version | `1` or `2`; `> 2` is rejected |
 | 6 | 1 | content type | `0` generic, `1` text, `2` image, `3` audio, `4` video, `5` model, `6` archive; anything else is an error |
-| 7 | 1 | mode | `0` fast, `1` balanced, `2` neutron; anything else is an error |
+| 7 | 1 | mode | `0` fast, `1` balanced, `2` neutron, `3` hadron, `4` photon-stream, `5` photon-browse; anything else is an error |
 | 8 | 1 | flags | see §1.5 |
 | 9 | 1 | lossy quality | redundant copy of the `LOSSY_PARAMS` TLV's quality; `0` when lossless |
 | 10 | 2 | header length | **must** equal `56 + tlv_len + 16 * chunk_count`, and must fit a `u16` |
@@ -101,7 +101,7 @@ lossy transform, and no `LOSSY_PARAMS`/`DICT_FINGERPRINT` record, use a two-byte
 | --- | --- | --- |
 | 0 | 2 | magic `vx` |
 | 2 | 1 | flags |
-| 3 | 1 | `content_type | (mode << 3)` |
+| 3 | 1 | `content_type | (mode << 3)` (mode 0..=5) |
 | 4 | varint | original size |
 | .. | varint | compressed size |
 | .. | varint | dictionary id |
@@ -197,9 +197,9 @@ one, so the first delta is the index itself) and a `varint` raw count. Only non-
 appear; vocabulary is from `entropy/rans.rs`. Probabilities are normalised to a 12-bit total
 (`SCALE_BITS = 12`, `L = 4096`), and the normalisation is recomputed identically on both
 sides, so it is not on the wire. The adaptive binary range coder (`entropy/rc.rs`) has an
-11-bit probability total (`PROB_TOTAL = 2048`) and an adaptation shift of 5; its models are
-rebuilt from scratch by the decoder, which is why `LIT_ADAPT`/`LEN_ADAPT`/`OFF_ADAPT` carry no
-tables.
+11-bit probability total (`PROB_TOTAL = 2048`) and an adaptation shift of 5 on v1-21
+(4 on v22+); its models are rebuilt from scratch by the decoder, which is why
+`LIT_ADAPT`/`LEN_ADAPT`/`OFF_ADAPT` carry no tables.
 
 ### 2.4 Filter header
 

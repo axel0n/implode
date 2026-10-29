@@ -1,8 +1,8 @@
 # Implode Engine
 
-A compression engine with the `.vdx` container format, written in Rust. Two product modes:
-**Balanced** (default) and **Max** (formerly Neutron; slowest, best ratio). `--mode fast` is
-an alias for Balanced level 0; the Fast encoder remains available to the benchmark harness.
+A compression engine with the `.vdx` container format, written in Rust. Four batch modes:
+**Fast**, **Balanced**, **Neutron** (default), and **Hadron**; plus **Photon** with
+`stream` and `browse` profiles for bounded-memory streaming and seekable browsing.
 
 ```bash
 # Compress
@@ -42,21 +42,25 @@ cargo build --release --workspace
 
 | Mode | Encode | Ratio | Best For |
 |------|--------|-------|----------|
-| **balanced** | default | best size/time | General purpose (default) |
-| **max** | slowest | best ratio | Archival, write-once data |
-| `fast` | fastest | largest | Alias for `balanced -l 0`; bench-only encoder |
+| **fast** | fastest | lowest | Interactive / latency-sensitive work |
+| **balanced** | fast | middle | Everyday use when Fast is not enough |
+| **neutron** | production | high | Default; replaces the old Balanced point |
+| **hadron** | no time budget | highest | Archival / offline; target 20 % under zstd -22 |
+| **photon-stream** | bounded memory | balanced | Sequential streaming / low startup |
+| **photon-browse** | chunked | balanced | Seekable browsing / range access |
 
-Levels `0..9` tune effort within each mode (higher = more search, slower). Balanced L4+
-uses the optimal-DP parser; L0–3 use lazy parsing. Measured encode throughput depends on
-threads and data: the T1 corpus below takes a few seconds per 8 MiB file on 12 threads,
-not tens of MB/s per core.
+Levels `0..9` tune effort within each mode (higher = more search, slower). Neutron defaults
+to L4, Balanced to L2, Hadron to L2. Neutron uses the optimal-DP parser; Balanced/Fast use
+lazy parsing at their default levels. Measured encode throughput depends on threads and
+data: the T1 corpus below takes a few seconds per 8 MiB file on 12 threads, not tens of
+MB/s per core.
 
 ---
 
 ## Features
 
 - **`.vdx` container**: Chunked, dictionary-aware, parallel decode, xxHash64 integrity
-- **Three LZ parsers**: Greedy (fast), Lazy (balanced), Optimal DP (neutron)
+- **Three LZ parsers**: Greedy/Lazy (Fast/Balanced), Optimal DP (Neutron/Hadron)
 - **LDM (Long Distance Matching)**: Finds matches beyond window on large inputs
 - **Per-chunk entropy trials**: rANS/Huffman and adaptive range coding (class, mix, mix3)
   for literals; rANS vs adaptive for length/offset; smallest payload wins
@@ -69,31 +73,31 @@ not tens of MB/s per core.
 
 ---
 
-## Benchmarks (2026-10-29, Balanced L4 / Neutron L2, no dict, zstd 1.5.6)
+## Benchmarks (2026-10-29, Neutron L4 / Hadron L2, no dict, zstd 1.5.6)
 
 T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 
 | | bytes | wall |
 |---|---:|---:|
-| **implode Balanced L4** | **10,239,238** | **68.5 s** |
-| **implode Neutron L2** | **10,224,017** | **96.5 s** |
+| **implode Neutron L4** | **10,235,817** | **66.3 s** |
+| **implode Hadron L2** | **10,229,400** | **90.0 s** |
 | zstd -19 | 11,230,315 | 38.7 s |
 | zstd -22 --long=27 | 11,223,108 | 57.6 s |
 
-**Balanced is 8.8 % smaller than both zstd points**; Neutron is 9.0 % smaller and
-still faster than zstd -22 on the full corpus. Balanced remains the time point;
-Neutron is the size point.
+**Neutron is 8.9 % smaller than both zstd points**; Hadron is 8.9 % smaller and
+still faster than zstd -22 on the full corpus. Neutron is the production point;
+Hadron is the no-time-budget mode. Fast and Balanced are not tuned yet.
 
-On the **full 22-file corpus**, Neutron is **27,929,184 B / 270.0 s verified**
-(−10.44 % vs z19, −10.01 % vs z22), and strictly smaller than Balanced on every file
-at 1.62× Balanced time. Neutron runs Q3 only where the cheap Q2 refit predicts it
-pays; the always-Q3 point was 27,914,022 B but 324 s.
+On the **full 22-file corpus**, Neutron is **27,992,411 B / 176.8 s verified**
+(−10.24 % vs z19, −9.80 % vs z22). Hadron is **27,934,141 B / 259.7 s verified**
+(−10.42 % / −9.99 %). Hadron’s target is **20 % under zstd -22** (≤24,828,284 B)
+and a direct xz -9e comparison; the target is not met yet.
 
 Whole files (enwik8 10 MB, owid-energy, apache, sourcetree):
 
 | | bytes | wall |
 |---|---:|---:|
-| **implode** | **4,935,883** | **30.3 s** |
+| **implode** | **4,935,859** | **30.3 s** |
 | zstd -19 | 5,324,033 | 23.4 s |
 | zstd -22 --long=27 | 5,319,799 | 39.2 s |
 

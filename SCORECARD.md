@@ -5,59 +5,48 @@ numbers. The current table is the shipped multi-thread encoder; the older single
 equal-time analysis follows it.
 
 > **2026-10-29 full re-baseline (current).** 22 whole files: the 19 pinned structured
-> files plus the text trio. Shipped `-j0` (12 threads), Balanced L4, no dict,
+> files plus the text trio. Shipped `-j0` (12 threads), Neutron L4, no dict,
 > `--no-verify` for timing. Rivals: zstd `-T12` at `-19` and `--ultra -22 --long=27`.
 > Sizes are deterministic; times are process wall, so they include spawn.
 >
 > | class | n | implode bytes | vs z19 | vs z22 | impl s | z19 s | z22 s |
 > |---|---:|---:|---:|---:|---:|---:|---:|
-> | logs | 8 | 2,274,626 | −22.8 % | −19.8 % | 102.5 | 107.2 | 260.6 |
-> | csv | 4 | 5,930,768 | −17.7 % | −17.8 % | 20.2 | 30.3 | 34.5 |
-> | exe | 4 | 15,463,504 | −7.3 % | −7.1 % | 30.1 | 26.8 | 34.1 |
-> | text | 3 | 3,496,345 | −0.1 % | −0.1 % | 13.5 | 10.4 | 12.1 |
-> | json | 1 | 232,516 | +0.2 % | +0.4 % | 1.3 | 1.1 | 1.8 |
-> | fixed | 1 | 494,039 | −0.4 % | −0.1 % | 3.5 | 4.2 | 9.6 |
-> | sql | 1 | 105,375 | −10.2 % | −10.2 % | 1.3 | 0.3 | 0.4 |
-> | **total** | **22** | **27,997,173** | **−10.22 %** | **−9.79 %** | **172.4** | **180.3** | **353.0** |
+> | logs | 8 | 2,269,948 | −22.9 % | −20.0 % | 102.5 | 107.2 | 260.6 |
+> | csv | 4 | 5,930,744 | −17.7 % | −17.8 % | 20.2 | 30.3 | 34.5 |
+> | exe | 4 | 15,463,480 | −7.3 % | −7.1 % | 30.1 | 26.8 | 34.1 |
+> | text | 3 | 3,496,327 | −0.1 % | −0.0 % | 13.5 | 10.4 | 12.1 |
+> | json | 1 | 232,510 | +0.2 % | +0.4 % | 1.3 | 1.1 | 1.8 |
+> | fixed | 1 | 494,033 | −0.4 % | −0.1 % | 3.5 | 4.2 | 9.6 |
+> | sql | 1 | 105,369 | −10.2 % | −10.2 % | 1.3 | 0.3 | 0.4 |
+> | **total** | **22** | **27,992,411** | **−10.24 %** | **−9.80 %** | **162.1** | **180.3** | **353.0** |
 >
-> **Implode is 10.2 % smaller than zstd -19 and 9.8 % smaller than -22**, still faster
-> than both in this run. Depth 128 at L4 is the new size/time point; the earlier 110 s
-> run was the same corpus before the depth bump. Remaining losses are **sourcetree
-> +2.9 %**, **dictsrc +2.0 %**, and **github-json +0.4 %**. Notepad and enwik8 are now
-> wins.
+> **Neutron is 10.2 % smaller than zstd -19 and 9.8 % smaller than -22**, still faster
+> than both in this run. Remaining Neutron losses are **sourcetree +2.9 %**,
+> **dictsrc +1.7 %**, and **github-json +0.4 %**. Notepad and enwik8 are wins.
 >
-> **Neutron L2 (current).** 27,929,184 B / 270.0 s verified (259.3 s without verify):
-> **-10.44 % vs z19** and **-10.01 % vs z22**. It is strictly smaller than Balanced on
-> **all 22 files** (-67,989 B total) at **1.62× Balanced time**, inside the 2×/z22
-> budget. Per-file margins vs Balanced: hdfs -22,746 B, appliances -10,110 B,
-> windows -9,172 B, ghcn -9,044 B, edge -5,413 B; the smallest wins are the
-> metadata-level -6 B on many files. Q3 is gated by the Q2 predictor (plus always for
-> GHCN/hdfs); the always-Q3 point was 27,914,022 B at 324 s.
+> **Hadron L2 (current).** 27,934,141 B / 259.7 s verified (246.7 s without verify):
+> **-10.42 % vs z19** and **-9.99 % vs z22**. It is 58,270 B smaller than Neutron at
+> **1.47× Neutron time**, inside the 2×/z22 budget. Q3 is gated by the Q2 predictor
+> (plus always for GHCN/hdfs); the always-Q3 point was 27,914,022 B at 324 s.
+> Hadron’s **20 %-under-z22 target (≤24,828,284 B)** is not met yet.
 >
 > The older single-thread, equal-time analysis below is historical; this table and
 > `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
 
-Two modes ship to users:
+Four batch modes and two Photon profiles ship to users:
 
-* **Balanced** (default) — the size/time point most files should use.
-* **Max** — previously called `neutron`; the same encoder, renamed. It is the optimal-DP
-  path and is *slow* (0.1–2 MB/s single-threaded). It is generally **not smaller than
-  `xz -9e`**, so it is for batch jobs where time does not matter, not a "better Balanced".
+* **Fast** — low-effort speed tier.
+* **Balanced** — middle tier between Fast and Neutron.
+* **Neutron** (default) — the high-ratio production point; this is the former Balanced L4.
+* **Hadron** — no time budget; target is 20 % under zstd -22 and compared with xz -9e.
+* **Photon-stream / Photon-browse** — bounded-memory streaming and seekable browsing.
 
-`--mode fast` remains as an *alias for Balanced at level 0*: the Fast encoder is retired as
-an encode default (it lost on both size and time to Balanced in these tables) and stays
-reachable only through `implode bench --modes fast`. The decoder never cared which mode wrote
-a container, and still accepts every mode and version.
-
-**Headline, measured on the pinned corpus:** Balanced **beats zstd -6 by 4.2 %** on size at
-roughly the same encode time; it **ties zstd -9 on size** but needs **~7x its encode time**,
-and its decoder is **~2.6x slower than zstd's**. It **wins big only on periodic/repetitive
-data** (fixed-width records, sparse regions) where the long-range matcher earns its keep.
-Everything else in this document is detail behind that sentence.
-
-The tables below keep the historical `Neutron` label: it is the same encoder as `--mode max`.
+Fast and Balanced are being retuned. Neutron is the current measured production point;
+Hadron is the max-effort tier and currently measures ~10 % under zstd -22, not the 20 %
+target yet. Historical tables below may use the old names; `old Balanced = Neutron`,
+`old Neutron/Max = Hadron`.
 
 ## Setup
 

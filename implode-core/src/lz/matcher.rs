@@ -135,53 +135,38 @@ impl Config {
     pub fn for_mode(mode: crate::Mode, level: u8) -> Config {
         let level = level.min(9) as u32;
         let mut cfg = match mode {
+            // The low-effort point: greedy/lazy search over the same chain table.
             crate::Mode::Fast => Config {
-                parse: Parse::Greedy,
+                parse: Parse::Lazy,
                 min_match: 4,
-                // EXPERIMENT (uncommitted): depth 1 -> 2 for fast. Depth-1 takes
-                // the nearest match, often short; shorter matches mean MORE loop
-                // iterations (literals advance 1B). Longer matches skip bytes.
-                depth: 2 + level, // 2..11
-                window: 1 << 20,   // 1 MiB
-                hash_bits: 15,
-                hash_count: 1,
-                lazy_ahead: 0,
-                lazy_min_gain: 0,
-                opt_candidates: 0,
+                depth: 8,
+                window: 8 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 1,
+                lazy_min_gain: 1,
+                opt_candidates: 4,
                 chain3: false,
-                nice_len: 32,
+                nice_len: 48,
             },
+            // Middle tier: the historical lazy/level ladder.
             crate::Mode::Balanced => Config {
                 parse: Parse::Lazy,
                 min_match: 4,
-                // L4 is the shipped default: spend the extra search on ratio. Depth 128
-                // improved every file on the 22-file corpus (T1 -73 KB); higher levels
-                // keep the historical 8..35 ladder.
-                depth: if level == 4 { 128 } else { 8 + level * 3 },
-                window: 8 << 20,      // 8 MiB
-                // 20 bits: an 8 MiB chunk has 8 positions per bucket on average, so
-                // the chain depth reaches real 8-byte matches instead of hash
-                // collisions. Measured at -j1 L0 over text/csv/logs: -0.64 % bytes
-                // and -14.1 % instructions vs 17 bits; L5: -0.3 % bytes, -16.5 %
-                // instructions (text). The head table grows 0.5 -> 4 MiB.
+                depth: 8 + level * 3,
+                window: 8 << 20,
                 hash_bits: 20,
                 hash_count: 2,
                 lazy_ahead: 1 + (level >= 3) as u32,
                 lazy_min_gain: 1 + (level >= 3) as u32,
                 opt_candidates: 4,
                 chain3: level >= 3,
-                // Per-level nice length (idea 30); level 9 ≈ historical 64.
-                // Neutron keeps a flat 128: its optimal parser bypasses the
-                // best_match-path cutoff entirely, so scaling it would be dead
-                // config pretending to be a knob.
                 nice_len: 48 + 2 * level,
             },
+            // Default production point: the former Balanced L4 shape.
             crate::Mode::Neutron => Config {
                 parse: Parse::Optimal,
                 min_match: 4,
-                // Start from the Balanced L4 shape that actually wins, then add
-                // candidates/refits as the paid extra-effort dimension.
-                // L0 is the cheap filter/trial level; the real Neutron levels use 128.
                 depth: if level == 0 { 8 } else { 128 },
                 window: 64 << 20, // clamped to MAX_CHAIN_ENTRIES today
                 hash_bits: 20,
@@ -191,6 +176,35 @@ impl Config {
                 opt_candidates: 4,
                 chain3: true,
                 nice_len: 56,
+            },
+            // No time budget. This is the measured gated-Neutron shape for now; the
+            // Hadron tuning pass will raise depth/candidates/model work later.
+            crate::Mode::Hadron => Config {
+                parse: Parse::Optimal,
+                min_match: 4,
+                depth: if level == 0 { 8 } else { 128 },
+                window: 64 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
+                opt_candidates: 4,
+                chain3: true,
+                nice_len: 56,
+            },
+            // Photon uses the same codec as Balanced; the profiles differ in chunking.
+            crate::Mode::PhotonStreaming | crate::Mode::PhotonBrowsing => Config {
+                parse: Parse::Lazy,
+                min_match: 4,
+                depth: 8 + level * 3,
+                window: 8 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 1 + (level >= 3) as u32,
+                lazy_min_gain: 1 + (level >= 3) as u32,
+                opt_candidates: 4,
+                chain3: level >= 3,
+                nice_len: 48 + 2 * level,
             },
         };
         // Measurement-only overrides for the depth/nice-length sweep. They are read

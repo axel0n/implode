@@ -390,6 +390,11 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
 const STREAM_ONE_CHUNK_MAX: usize = 32 << 20;
 
 fn stream_plan(total: usize, mode: Mode, threads: usize, max_speed: bool) -> Vec<Chunk> {
+    // Photon is intentionally chunked: streaming wants short independently decodable
+    // blocks, browsing wants a seekable chunk table. The codec stays the same.
+    if mode.is_photon() {
+        return plan_chunks_with(total, mode, threads, Some(chunk_size(mode)));
+    }
     let one_chunk_forced = std::env::var_os("IMPLODE_ONE_CHUNK").is_some();
     // Up to the memory cap, one chunk beats the chunk plan on BOTH axes now that the
     // DP can use the idle workers: windowed parsing keeps near-full-chunk ratio

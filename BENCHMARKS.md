@@ -6,6 +6,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (8): product mode rename - Fast/Balanced/Neutron/Hadron/Photon
+
+No legacy `.vdx` corpus, so the mode names and mode tags are now product-facing:
+
+- **Fast**: low-effort speed tier; starts from the old Balanced L0 search.
+- **Balanced**: new middle tier; starts from the old lazy ladder (default L2).
+- **Neutron**: default, former Balanced L4 (27,992,411 B / 176.8 s verified,
+  -10.24 % vs z19 / -9.80 % vs z22).
+- **Hadron**: former gated Neutron, now the no-time-budget max tier
+  (27,934,141 B / 259.7 s verified, -10.42 % / -9.99 %). Target: **20 % under z22**
+  (<=24,828,284 B) and direct xz -9e comparison; not met yet.
+- **Photon-stream**: 1 MiB independently decodable chunks.
+- **Photon-browse**: 4 MiB seekable chunks (the container chunk table is the index).
+  Both compare separately against Brotli 11, streaming/seekable zstd, xz block mode,
+  gzip -9 and LZ4 frame.
+
+CLI: `--mode fast|balanced|neutron|hadron|photon-stream|photon-browse`, default
+`neutron`; `--mode max` aliases Hadron. Fast/Balanced/Hadron tuning is next; Neutron
+numbers above are unchanged from the previous Balanced-L4 run.
+
 ## 2026-10-29 (7): Neutron redesigned - 10 % both points, every file beats Balanced
 
 Neutron was losing to Balanced on every T1 file (10,365,211 vs 10,239,238) and taking

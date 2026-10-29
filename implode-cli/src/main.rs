@@ -3,8 +3,9 @@
 //! Four subcommands, one flag vocabulary:
 //!
 //! ```text
-//! implode compress   <in> [-o out.vdx] [--mode balanced|max] [--level N] [--progress]
-//!                    [--lossy] [--quality Q] [--dict text|prose|path.dict] [--threads N] [-v]
+//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|photon-stream|photon-browse]
+//!                    [--level N] [--progress] [--lossy] [--quality Q]
+//!                    [--dict text|prose|path.dict] [--threads N] [-v]
 //! implode decompress <in.vdx> [-o out] [--threads N] [--progress] [--max-output N] [--max-ratio R] [-v]
 //! implode bench     [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
 //! implode dict-train <corpus...> -o out.dict [--size N] [--max-ngram N] [--min-docs N]
@@ -12,11 +13,10 @@
 //!
 //! Design notes that are not obvious from `--help`:
 //!
-//! * Two product modes: `balanced` (default) and `max` (formerly `neutron`; slow, and
-//!   generally not smaller than `xz -9e`). `--mode fast` is accepted as an alias for
-//!   `balanced --level 0`; the Fast encoder itself is retired as an encode default and is
-//!   reachable through `implode bench --modes fast` for measurement. The decoder never
-//!   cared which mode wrote a container.
+//! * Product tiers: `fast`, `balanced`, `neutron` (default), `hadron` (no time budget),
+//!   plus `photon-stream` and `photon-browse` for streaming/seekable output. Hadron is
+//!   the max-ratio tier and targets zstd -22 and xz -9e. The decoder accepts every
+//!   mode tag.
 //! * `--level` (0..=9) sits *on top of* `--mode`, not instead of it. A mode is a complete
 //!   encoder configuration; the level dials effort within it. That is how `implode bench`
 //!   sweeps without needing a combinatorial mode list.
@@ -79,8 +79,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     version,
     about = "Implode Engine: a general purpose data compressor (.vdx)",
     long_about = "Implode Engine — compress, decompress and benchmark data using the .vdx container.\n\n\
-                  Two product modes: balanced (default) and max (slowest, formerly `neutron`). \
-                  `--mode fast` is an alias for balanced at level 0."
+                  Modes: fast, balanced, neutron (default), hadron (max ratio, no time budget), \
+                  photon-stream, photon-browse."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -102,15 +102,21 @@ enum Cmd {
 /// `--mode` as a flag value, spelled either way.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, ValueEnum)]
 enum ModeArg {
-    /// Balanced (default): the size/time point most files should use.
-    Balanced,
-    /// Max: slowest and smallest (formerly `neutron`). Not smaller than `xz -9e` on most
-    /// data — pick it only when compress time does not matter.
-    #[value(alias = "neutron")]
-    Max,
-    /// Fast: alias for `balanced` at level 0. The Fast encoder is retired as an encode
-    /// default; `implode bench --modes fast` still measures it directly.
+    /// Fast: low-effort speed tier.
     Fast,
+    /// Balanced: middle tier between Fast and Neutron.
+    Balanced,
+    /// Neutron (default): high-ratio production tier.
+    Neutron,
+    /// Hadron: no time budget, maximum ratio.
+    #[value(alias = "max")]
+    Hadron,
+    /// Photon streaming profile: short independent blocks.
+    #[value(name = "photon-stream")]
+    PhotonStream,
+    /// Photon browsing profile: seekable chunk table.
+    #[value(name = "photon-browse")]
+    PhotonBrowse,
 }
 
 impl From<ModeArg> for Mode {
@@ -118,7 +124,10 @@ impl From<ModeArg> for Mode {
         match m {
             ModeArg::Fast => Mode::Fast,
             ModeArg::Balanced => Mode::Balanced,
-            ModeArg::Max => Mode::Neutron,
+            ModeArg::Neutron => Mode::Neutron,
+            ModeArg::Hadron => Mode::Hadron,
+            ModeArg::PhotonStream => Mode::PhotonStreaming,
+            ModeArg::PhotonBrowse => Mode::PhotonBrowsing,
         }
     }
 }
@@ -131,10 +140,10 @@ struct CompressArgs {
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Encoder mode.
-    #[arg(short, long, value_enum, default_value_t = ModeArg::Balanced)]
+    #[arg(short, long, value_enum, default_value_t = ModeArg::Neutron)]
     mode: ModeArg,
-    /// Effort within the mode, 0..=9. 0 means the mode default (Fast/Balanced 0,
-    /// Neutron 2 — the ratio/time knee; pass an explicit 1 to force Neutron L1).
+    /// Effort within the mode, 0..=9. 0 means the mode default:
+    /// Fast 0, Balanced 2, Neutron 4, Hadron 2, Photon 2.
     #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
     level: u8,
     /// Allow lossy compression. v0.1 stores the parameters but is lossless end to end.
@@ -266,26 +275,17 @@ struct DictTrainArgs {
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let input_name = if a.input == "-" { "<stdin>".to_string() } else { a.input.clone() };
 
-    // Product modes: Balanced (default), Max (formerly `neutron`), plus Fast, which is an
-    // alias for Balanced at level 0 — the Fast encoder stays available to `implode bench
-    // --modes fast` (it is a measurement point, not a product default). Nothing about the
-    // container changes: a decoder accepts a file from any encoder mode, including ones
-    // this build no longer writes by default.
-    let mode = match a.mode {
-        ModeArg::Fast => {
-            eprintln!(
-                "note: --mode fast is an alias for --mode balanced --level 0; \
-                 use `implode bench --modes fast` to measure the Fast encoder"
-            );
-            Mode::Balanced
-        }
-        other => Mode::from(other),
-    };
-    // Level 0 is the mode default: Balanced stays at 0, Max uses 2 (the ratio/time knee —
-    // L0→L2 takes ~half the L0→L9 prize for ~1/3 of the max time; post-L2 gains are
-    // <250 B/level on text). Documented on the --level flag.
+    // Product modes: Fast, Balanced, Neutron (default), Hadron, and the two Photon
+    // profiles. Each mode is a complete encoder configuration; the level dials effort.
+    let mode = Mode::from(a.mode);
+    // Level 0 means "the mode's default effort":
+    // Fast 0, Balanced 2, Neutron 4, Hadron 2, Photon 2.
     let level = match (mode, a.level) {
-        (Mode::Neutron, 0) => 2,
+        (Mode::Fast, 0) => 0,
+        (Mode::Balanced, 0) => 2,
+        (Mode::Neutron, 0) => 4,
+        (Mode::Hadron, 0) => 2,
+        (Mode::PhotonStreaming | Mode::PhotonBrowsing, 0) => 2,
         _ => a.level,
     };
     let mut opts = CompressOptions::new(mode, level);

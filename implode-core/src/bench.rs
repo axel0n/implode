@@ -654,7 +654,7 @@ mod tests {
         let c = Corpus { name: "selftest".into(), path: p.path.join("in.bin"), description: String::new() };
         let cfg = BenchConfig { zstd_levels: vec![], xz_presets: vec![], ..Default::default() };
         let r = run_case(&c, &Tools::default(), &cfg, &Mode::ALL).unwrap();
-        assert_eq!(r.rows.len(), 3, "no external tools, so three engine rows");
+        assert_eq!(r.rows.len(), Mode::ALL.len(), "one row per engine mode");
         for m in Mode::ALL {
             let row = r.engine(m).expect("mode present");
             assert!(row.verified);

@@ -12,9 +12,9 @@ whole-file ratios (the slice has a cold start and no cross-slice history).
 
 | tier | files | input | configs | rivals | runs | goal | measured wall |
 |---|---|---|---|---|---|---|---|
-| **T0** smoke | 8 | first 1 MiB | `fast@0`, `balanced@0`, `balanced@5` (+Neutron opt-in) | none | 1 | < 1 min | **8.2 s** size-only, **14.9 s** with `-Time`, **0.7 s** warm |
-| **T1** dev | 14 | first 8 MiB | `fast@0`, `balanced@0` (+Neutron opt-in) | zstd `-1..-9` | 3 | < 5 min | **61.8 s** cold (one-time rival warm), **5.7 s** warm |
-| **T2** full | all | whole files | `neutron@2` | zstd + xz full curves | 3 | manual / nightly | minutes to hours |
+| **T0** smoke | 8 | first 1 MiB | `fast@0`, `balanced@2`, `neutron@4` (+Hadron opt-in) | none | 1 | < 1 min | **8.2 s** size-only, **14.9 s** with `-Time`, **0.7 s** warm |
+| **T1** dev | 14 | first 8 MiB | `fast@0`, `balanced@2` (+Neutron opt-in) | zstd `-1..-9` | 3 | < 5 min | **61.8 s** cold (one-time rival warm), **5.7 s** warm |
+| **T2** full | all | whole files | `hadron@2` | zstd + xz full curves | 3 | manual / nightly | minutes to hours |
 
 T0 is the loop you run after every edit. T1 is what a commit message should quote. T2 is
 for release notes (`scripts/curve.ps1` is the older, slower path to the same place).
@@ -28,7 +28,7 @@ powershell -File scripts\bench.ps1 -Tier T1
 powershell -File scripts\bench.ps1 -Tier T1 -Time
 ```
 
-Useful knobs: `-Configs "balanced@0,neutron@2"`, `-Only linux` (substring filter on file
+Useful knobs: `-Configs "balanced@2,neutron@4"`, `-Only linux` (substring filter on file
 name), `-Threads "1,8"`, `-ChunkMinMb "0,2,4,8"` (drives `IMPLODE_CHUNK_MIN_MB`),
 `-SliceMb N`, `-Exe path`, `-Tag name`, `-List` (print the corpus + versions and stop),
 `-NoCache`, `-GatePct N`, `-TimeAll`, `-IncludeNeutron`.

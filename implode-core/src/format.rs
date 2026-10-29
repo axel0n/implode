@@ -164,18 +164,31 @@ impl ContentType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum Mode {
-    /// Speed priority, low-medium ratio. `zstd -1..-3` territory.
+    /// Speed priority, low-medium ratio. `zstd -1..-6` territory.
     Fast = 0,
-    /// Default. Medium ratio and speed. `zstd -9..-12` territory.
-    #[default]
+    /// Middle tier: fast enough for interactive work, better ratio than Fast.
     Balanced = 1,
-    /// Max compression, slowest, smallest. `xz -9e` territory.
+    /// Default. The high-ratio production point; `zstd -19/-22` territory.
+    #[default]
     Neutron = 2,
+    /// No time budget. Maximum ratio; `xz -9e` and zstd -22 target.
+    Hadron = 3,
+    /// Photon streaming profile: bounded-memory sequential encoding.
+    PhotonStreaming = 4,
+    /// Photon browsing profile: independently decodable chunks for seeking.
+    PhotonBrowsing = 5,
 }
 
 impl Mode {
-    /// All modes, in increasing order of effort.
-    pub const ALL: [Mode; 3] = [Mode::Fast, Mode::Balanced, Mode::Neutron];
+    /// All modes, in increasing order of effort (Photon modes are separate profiles).
+    pub const ALL: [Mode; 6] = [
+        Mode::Fast,
+        Mode::Balanced,
+        Mode::Neutron,
+        Mode::Hadron,
+        Mode::PhotonStreaming,
+        Mode::PhotonBrowsing,
+    ];
 
     /// Decode from the on-disk byte.
     pub fn from_u8(v: u8) -> Result<Mode> {
@@ -183,26 +196,37 @@ impl Mode {
             0 => Mode::Fast,
             1 => Mode::Balanced,
             2 => Mode::Neutron,
+            3 => Mode::Hadron,
+            4 => Mode::PhotonStreaming,
+            5 => Mode::PhotonBrowsing,
             other => return Err(format_err(format!("unknown mode tag {other}"))),
         })
     }
 
-    /// Canonical name: `fast`, `balanced`, `neutron`.
+    /// Canonical name.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Fast => "fast",
             Mode::Balanced => "balanced",
             Mode::Neutron => "neutron",
+            Mode::Hadron => "hadron",
+            Mode::PhotonStreaming => "photon-stream",
+            Mode::PhotonBrowsing => "photon-browse",
         }
     }
 
     /// Parse a name as accepted by `--mode`.
     pub fn from_name(s: &str) -> Result<Mode> {
         match s.to_ascii_lowercase().as_str() {
-            "fast" | "0" | "1" => Ok(Mode::Fast),
-            "balanced" | "default" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => Ok(Mode::Balanced),
-            "neutron" | "max" | "extreme" | "10" | "11" | "12" => Ok(Mode::Neutron),
-            other => Err(format_err(format!("unknown mode {other:?} (want fast|balanced|neutron)"))),
+            "fast" | "0" => Ok(Mode::Fast),
+            "balanced" | "default" | "1" => Ok(Mode::Balanced),
+            "neutron" | "2" => Ok(Mode::Neutron),
+            "hadron" | "max" | "extreme" | "3" => Ok(Mode::Hadron),
+            "photon-stream" | "photon_streaming" | "stream" | "4" => Ok(Mode::PhotonStreaming),
+            "photon-browse" | "photon_browsing" | "browse" | "5" => Ok(Mode::PhotonBrowsing),
+            other => Err(format_err(format!(
+                "unknown mode {other:?} (want fast|balanced|neutron|hadron|photon-stream|photon-browse)"
+            ))),
         }
     }
 
@@ -212,7 +236,15 @@ impl Mode {
             Mode::Fast => "greedy",
             Mode::Balanced => "lazy",
             Mode::Neutron => "optimal",
+            Mode::Hadron => "max-ratio",
+            Mode::PhotonStreaming => "streaming",
+            Mode::PhotonBrowsing => "browsing",
         }
+    }
+
+    /// Whether this is a Photon streaming/browsing profile.
+    pub fn is_photon(self) -> bool {
+        matches!(self, Mode::PhotonStreaming | Mode::PhotonBrowsing)
     }
 }
 

@@ -94,7 +94,10 @@ impl LdmConfig {
                 hash_bits: 18,
                 key_len: 8,
             },
-            crate::Mode::Balanced => LdmConfig {
+            crate::Mode::Balanced
+            | crate::Mode::Neutron
+            | crate::Mode::PhotonStreaming
+            | crate::Mode::PhotonBrowsing => LdmConfig {
                 enabled: true,
                 min_match: 32 + l * 8,
                 window: 64 << 20,
@@ -102,11 +105,9 @@ impl LdmConfig {
                 hash_bits: DEFAULT_BITS,
                 key_len: 8,
             },
-            crate::Mode::Neutron => LdmConfig {
+            // Hadron's default L2 must reproduce the measured 64-byte floor.
+            crate::Mode::Hadron => LdmConfig {
                 enabled: true,
-                // Match Balanced L4 at Neutron's default level 2 (32+8*(2+2)=64),
-                // then scale with level. The old step-1/key-12 table was more
-                // expensive and measurably worse on the current corpus.
                 min_match: 32 + (l + 2) * 8,
                 window: 64 << 20,
                 step: 2,
