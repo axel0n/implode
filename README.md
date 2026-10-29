@@ -1,6 +1,8 @@
 # Implode Engine
 
-A compression engine with the `.vdx` container format, written in Rust. Three modes: **Fast** (speed), **Balanced** (default), **Neutron** (max ratio).
+A compression engine with the `.vdx` container format, written in Rust. Two product modes:
+**Balanced** (default) and **Max** (formerly Neutron; slowest, best ratio). `--mode fast` is
+an alias for Balanced level 0; the Fast encoder remains available to the benchmark harness.
 
 ```bash
 # Compress
@@ -38,13 +40,16 @@ cargo build --release --workspace
 
 ## Modes
 
-| Mode | Speed | Ratio | Best For |
-|------|-------|-------|----------|
-| **fast** | ~50 MB/s | Good | Real-time, pipelines |
-| **balanced** | ~15 MB/s | Better | General purpose (default) |
-| **neutron** | ~2 MB/s | Best | Archival, storage |
+| Mode | Encode | Ratio | Best For |
+|------|--------|-------|----------|
+| **balanced** | default | best size/time | General purpose (default) |
+| **max** | slowest | best ratio | Archival, write-once data |
+| `fast` | fastest | largest | Alias for `balanced -l 0`; bench-only encoder |
 
-Levels `0..9` tune effort within each mode (higher = more search, slower).
+Levels `0..9` tune effort within each mode (higher = more search, slower). Balanced L4+
+uses the optimal-DP parser; L0–3 use lazy parsing. Measured encode throughput depends on
+threads and data: the T1 corpus below takes a few seconds per 8 MiB file on 12 threads,
+not tens of MB/s per core.
 
 ---
 
@@ -53,7 +58,8 @@ Levels `0..9` tune effort within each mode (higher = more search, slower).
 - **`.vdx` container**: Chunked, dictionary-aware, parallel decode, xxHash64 integrity
 - **Three LZ parsers**: Greedy (fast), Lazy (balanced), Optimal DP (neutron)
 - **LDM (Long Distance Matching)**: Finds matches beyond window on large inputs
-- **rANS entropy coding**: Table-based, branch-light, SIMD-ready
+- **Per-chunk entropy trials**: rANS/Huffman and adaptive range coding (class, mix, mix3)
+  for literals; rANS vs adaptive for length/offset; smallest payload wins
 - **Built-in dictionaries**: `text` (code), `prose` (docs) — 64 KiB each
 - **Dictionary training**: `implode dict-train` from your corpus
 - **Byte-delta filter**: For smooth data (audio PCM, sensor logs)
@@ -63,18 +69,34 @@ Levels `0..9` tune effort within each mode (higher = more search, slower).
 
 ---
 
-## Benchmarks (2026-09-30, level 0, zstd 1.5.6, xz 5.8.4)
+## Benchmarks (2026-10-29, Balanced L4, no dict, zstd 1.5.6)
 
-| Corpus | Implode fast | Implode balanced | Implode neutron | Best competitor |
-|--------|-------------|------------------|-----------------|-----------------|
-| **Text** (1.8 MiB) | 0.1357 | **0.1229** | 0.1134 | xz/-9e 0.0949 |
-| **Repetitive** (2.8 MiB) | 0.0200 | 0.0220 | 0.0186 | xz/-6 0.0077 |
-| **Incompressible** (200 KiB) | 1.0006 | 1.0006 | 1.0006 | zstd/1 1.0001 |
+T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 
-> **Status**: Balanced text **beats zstd/3** (0.1229 vs 0.1243). Compress speed is ~2×
-> zstd/3 for fast, ~3× for balanced. The active goals and the hard "do not stop" criteria
-> live in [prompt.md](prompt.md); every measured run is logged in
-> [BENCHMARKS.md](BENCHMARKS.md).
+| | bytes | wall |
+|---|---:|---:|
+| **implode** | **10,432,767** | **46.3 s** |
+| zstd -19 | 11,230,315 | 38.7 s |
+| zstd -22 --long=27 | 11,223,108 | 57.6 s |
+
+**7.1 % smaller than both zstd points**, and faster than `-22`. Implode is undominated:
+`-19` is faster but larger, `-22` is slower and larger.
+
+Whole files (enwik8 10 MB, owid-energy, apache, sourcetree):
+
+| | bytes | wall |
+|---|---:|---:|
+| **implode** | **4,996,795** | **15.7 s** |
+| zstd -19 | 5,324,033 | ~15.2 s |
+| zstd -22 --long=27 | 5,319,799 | 23.4 s |
+
+`owid-energy` is −14.4 % and `apache.log` −17.2 %; `enwik8` is **+0.7 %** and
+`sourcetree.tar` **+5.3 %**. Decode is still the gap: enwik8 ~66 MB/s vs zstd ~91,
+CSV ~42 vs ~230, logs ~162 vs ~208.
+
+> Number history and the per-file tables live in [BENCHMARKS.md](BENCHMARKS.md); the
+> product scorecard and caveats are in [SCORECARD.md](SCORECARD.md). The hard mission
+> criteria are in [prompt.md](prompt.md).
 
 ---
 
@@ -97,14 +119,17 @@ implode compress file.txt --dict prose  # docs/markdown
 ## Format
 
 The `.vdx` wire format is defined by the code: `implode-core/src/format.rs` (container,
-`FORMAT_VERSION = 1`) and `implode-core/src/pipeline/generic.rs` (chunk payload versions
-v1–v4). Backward compatibility is a hard invariant — older files must always decode.
+`FORMAT_VERSION = 2`) and `implode-core/src/pipeline/generic.rs` (chunk payload versions
+v1–v19). Backward compatibility is a hard invariant — older files must always decode.
+The normative description is [`docs/FORMAT.md`](docs/FORMAT.md).
 
 Key points:
-- Magic: `VDX1`
-- Chunked (2/4/8 MiB per mode)
-- rANS symbol streams per chunk: Flag, Literal, Length-new, Length-rep, Offset, Offset-low
-  (chunk v1 had a single Length stream; all versions decode)
+- Magic: `VDX1`; compact `vx` header for tiny single-chunk files
+- One chunk up to 32 MiB by default, parsed in 64 KiB-aligned windows; larger inputs are
+  chunked (the old `--max-speed` plan is still available)
+- Six symbol streams per chunk: Flag, Literal, Length-new, Length-rep, Offset,
+  Offset-low, plus raw extra bits (chunk v1 had a single Length stream; all versions
+  decode)
 - xxHash64 checksum
 - Dictionary fingerprint in TLV
 
