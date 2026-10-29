@@ -112,9 +112,12 @@ const LEN_DIRECT_MAX: u32 = 66;
 const LEN_DIRECT: usize = 64;
 
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
-/// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
-/// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 21;
+/// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. 22-24:
+/// adaptive models use the faster move rate; the low digit is the length-context variant.
+/// Versions 1-21 still decode via the version gates in `decode_chunk`.
+const CHUNK_VERSION: u8 = 24;
+/// First version using the faster adaptive move rate. Add the length-context variant.
+const CHUNK_VERSION_MOVE4: u8 = 22;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -171,6 +174,26 @@ const CHUNK_VERSION_FSE_BLOCKS: u8 = 21;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
+
+/// Adaptive-model rate for chunks this encoder writes. The env-forced FSE backends
+/// keep the legacy rate so their pinned v20/v21 goldens stay decodable.
+fn chunk_move_bits() -> u32 {
+    if std::env::var_os("IMPLODE_LIT_FSE").is_some()
+        || std::env::var_os("IMPLODE_LIT_FSE_TRIAL").is_some()
+    {
+        crate::entropy::rc::MOVE_BITS
+    } else {
+        crate::entropy::rc::MOVE_BITS_FAST
+    }
+}
+
+fn decode_move_bits(version: u8) -> u32 {
+    if version >= CHUNK_VERSION_MOVE4 {
+        crate::entropy::rc::MOVE_BITS_FAST
+    } else {
+        crate::entropy::rc::MOVE_BITS
+    }
+}
 
 /// v18 adaptive length/offset context split: a match at least this long is "long".
 const LEN_CTX_THRESHOLD: u32 = 16;
@@ -509,16 +532,19 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // speed promise survives. 1 context bit ("previous token was a literal") is
         // nearly free and already captures most of the win.
         Mode::Fast => (1u32, false),
-        // Balanced: 4 context bits (3 from the previous byte + the flag). Measured on
-        // T1 at L4: 4 bits improve every file (-25,151 B total, -0.24 %) for ~1-4 %
-        // encode and neutral decode; 3 bits was the old default. `IMPLODE_LIT_CTX` is
-        // a measurement-only override for context sweeps.
+        // Balanced: adaptive literals use 8 context bits (7 from the previous byte +
+        // the flag) at L4+. Measured on T1 at L4 with v22's faster adaptation: 8 bits
+        // beat 4 on every text/log file and cut 34,301 B from the gate, at neutral
+        // encode time. Levels 0-3 use rANS/Huffman literal tables, where 8 bits would
+        // pay ~32 KiB of tables on small inputs, so they keep 4. Chunks <=512 KiB
+        // still trial 4/6/8 and keep the winner (notepad prefers 4/6).
+        // `IMPLODE_LIT_CTX` is a measurement-only override for context sweeps.
         Mode::Balanced => (
             std::env::var("IMPLODE_LIT_CTX")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .map(|v: u32| v.min(8))
-                .unwrap_or(4),
+                .unwrap_or(if level >= 4 { 8 } else { 4 }),
             true,
         ),
         // Neutron: order-1 with 4 context bits for now (3 from the previous byte
@@ -1131,6 +1157,16 @@ impl GenericTextBinaryPipeline {
         let mut params = parse_params(mode, self.level, total);
         params.filter = filter;
         params.threads = self.threads;
+        // Fixed-record data (GHCN) gets a cheaper optimum from a deeper chain than
+        // L4's default 20: depth 44/nice 64 is 493,547 B at 3.2 s, beating zstd -22
+        // (494,310) while L9's 35/64 costs 7.9 s. Keep this to L4 where it was measured.
+        if mode == Mode::Balanced
+            && self.level == 4
+            && crate::filters::record_transpose_gate(data).is_some()
+        {
+            params.mz.depth = 44;
+            params.mz.nice_len = 64;
+        }
         if let Some(bits) = bits_override {
             params.lit_ctx_bits = bits;
         }
@@ -1192,8 +1228,10 @@ impl GenericTextBinaryPipeline {
         let mut stats = Stats::default();
         collect_stats(&seqs, &mut stats);
 
+        let move_bits = chunk_move_bits();
         let t_enc = std::time::Instant::now();
-        let streams = encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode)?;
+        let streams =
+            encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode, move_bits)?;
         let mut payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
         // --- Q2: cheap model refit ---------------------------------------------
         // The DP scored its sequences against models built from a *greedy estimate*.
@@ -1215,7 +1253,16 @@ impl GenericTextBinaryPipeline {
                 &dict.payload,
             );
             let mut st2 = Stats::default();
-            let stm2 = encode(&seqs, &m2, params.lit_ctx_bits, &buf, start, &mut st2, mode)?;
+            let stm2 = encode(
+                &seqs,
+                &m2,
+                params.lit_ctx_bits,
+                &buf,
+                start,
+                &mut st2,
+                mode,
+                move_bits,
+            )?;
             let pl2 = assemble(&stm2, &m2, &params, seqs.len(), data.len(), dict.payload.len());
             if pl2.len() < payload.len() {
                 q2_gain = (payload.len() - pl2.len()) as f64 / payload.len() as f64;
@@ -1302,7 +1349,8 @@ impl GenericTextBinaryPipeline {
                 let s = parse(&buf, start, &params, mode, Some(&m));
                 let mut st = Stats::default();
                 collect_stats(&s, &mut st);
-                let stm = encode(&s, &m, params.lit_ctx_bits, &buf, start, &mut st, mode)?;
+                let stm =
+                    encode(&s, &m, params.lit_ctx_bits, &buf, start, &mut st, mode, move_bits)?;
                 let pl = assemble(&stm, &m, &params, s.len(), data.len(), dict.payload.len());
                 let len = pl.len();
                 let gain = if best > 0 {
@@ -3139,7 +3187,16 @@ struct EncodedStreams {
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
 /// will see them â€” see [`lit_ctx`].
-fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, stats: &mut Stats, mode: Mode) -> Result<EncodedStreams> {
+fn encode(
+    seqs: &[Seq],
+    models: &Models,
+    bits: u32,
+    buf: &[u8],
+    start: usize,
+    stats: &mut Stats,
+    mode: Mode,
+    move_bits: u32,
+) -> Result<EncodedStreams> {
     // --- pass 1: walk the parse forwards, recording each stream -------------------------
     let mut flags: Vec<u8> = Vec::with_capacity(seqs.len());
     let mut lits: Vec<u16> = Vec::with_capacity(seqs.len());
@@ -3429,7 +3486,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             match which {
                 1 => {
                     let mut rc = crate::entropy::rc::RangeEncoder::new();
-                    let mut model = crate::entropy::rc::LitModel::new(n_ctx);
+                    let mut model = crate::entropy::rc::LitModel::new_with_move(n_ctx, move_bits);
                     for &i in idx {
                         let v = lits[i];
                         let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
@@ -3439,7 +3496,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 }
                 3 => {
                     let mut rc = crate::entropy::rc::RangeEncoder::new();
-                    let mut model = crate::entropy::rc::MixedLitModel::new(n_ctx, 512);
+                    let mut model = crate::entropy::rc::MixedLitModel::new_with_move(n_ctx, 512, move_bits);
                     for &i in idx {
                         let v = lits[i];
                         let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
@@ -3455,7 +3512,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
                 }
                 _ => {
                     let mut rc = crate::entropy::rc::RangeEncoder::new();
-                    let mut model = crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096);
+                    let mut model = crate::entropy::rc::MixedLitModel3::new_with_move(n_ctx, 512, 4096, move_bits);
                     for &i in idx {
                         let v = lits[i];
                         let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
@@ -3669,9 +3726,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         len_tables += t.len();
     }
     let mut len_variants = [
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 0)? }),
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 1)? }),
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 2)? }),
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 0, move_bits)? }),
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 1, move_bits)? }),
+        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 2, move_bits)? }),
     ];
 
     let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
@@ -3693,9 +3750,9 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         }
     }
     let mut off_variants = [
-        trial!(10, { encode_adapt_offs(&offs, &off_len, 0)? }),
-        trial!(10, { encode_adapt_offs(&offs, &off_len, 1)? }),
-        trial!(10, { encode_adapt_offs(&offs, &off_len, 2)? }),
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 0, move_bits)? }),
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 1, move_bits)? }),
+        trial!(10, { encode_adapt_offs(&offs, &off_len, 2, move_bits)? }),
     ];
 
     let mut best = 0usize;
@@ -3857,27 +3914,34 @@ fn encode_adapt_lengths(
     rep_syms: &[usize],
     rep_prev: &[u32],
     classes: u8,
+    move_bits: u32,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let rows = classes as usize + 1;
     let mut rc = crate::entropy::rc::RangeEncoder::new();
-    let mut m = crate::entropy::rc::BitTreeModel::new(rows, 7);
+    let mut m = crate::entropy::rc::BitTreeModel::new_with_move(rows, 7, move_bits);
     for (i, &s) in len_syms.iter().enumerate() {
         m.encode(&mut rc, len_ctx_class(len_prev[i], classes), s);
     }
     let a = rc.finish();
     let mut rc2 = crate::entropy::rc::RangeEncoder::new();
-    let mut m2 = crate::entropy::rc::BitTreeModel::new(rows, 7);
+    let mut m2 = crate::entropy::rc::BitTreeModel::new_with_move(rows, 7, move_bits);
     for (i, &s) in rep_syms.iter().enumerate() {
         m2.encode(&mut rc2, len_ctx_class(rep_prev[i], classes), s);
     }
     Ok((a, rc2.finish()))
 }
 
-fn encode_adapt_offs(offs: &[u16], off_len: &[u32], classes: u8) -> Result<Vec<u8>> {
+fn encode_adapt_offs(
+    offs: &[u16],
+    off_len: &[u32],
+    classes: u8,
+    move_bits: u32,
+) -> Result<Vec<u8>> {
     let mut rc = crate::entropy::rc::RangeEncoder::new();
-    let mut m = crate::entropy::rc::BitTreeModel::new(
+    let mut m = crate::entropy::rc::BitTreeModel::new_with_move(
         OFF_CTX_ROWS * (classes as usize + 1),
         8,
+        move_bits,
     );
     for (i, &v) in offs.iter().enumerate() {
         let ctx = ctx_of(v) + OFF_CTX_ROWS * len_ctx_class(off_len[i], classes);
@@ -3912,7 +3976,7 @@ fn assemble(
     } else if streams.lit_fse {
         CHUNK_VERSION_FSE
     } else {
-        CHUNK_VERSION_LEN_CTX - 1 + streams.len_ctx
+        CHUNK_VERSION_MOVE4 + streams.len_ctx
     };
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
@@ -4068,6 +4132,7 @@ impl<'a> MetaState<'a> {
         rep_bytes: &'a [u8],
         low_bytes: &'a [u8],
         bit_bytes: &'a [u8],
+        move_bits: u32,
     ) -> Result<Self> {
         // The encoder drops empty streams (a rANS payload needs its 4-byte state word, so
         // "no symbols" has no encoding); a non-empty payload here means the container
@@ -4122,9 +4187,10 @@ impl<'a> MetaState<'a> {
             bit: BitReader::new(bit_bytes),
             // v12: adaptive length/offset decoders (models rebuilt from scratch).
             len_am: if len_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(
+                Some(crate::entropy::rc::BitTreeModel::new_with_move(
                     len_ctx_classes as usize + 1,
                     7,
+                    move_bits,
                 ))
             } else {
                 None
@@ -4135,9 +4201,10 @@ impl<'a> MetaState<'a> {
                 None
             },
             rep_am: if len_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(
+                Some(crate::entropy::rc::BitTreeModel::new_with_move(
                     len_ctx_classes as usize + 1,
                     7,
+                    move_bits,
                 ))
             } else {
                 None
@@ -4148,9 +4215,10 @@ impl<'a> MetaState<'a> {
                 None
             },
             off_am: if off_adapt {
-                Some(crate::entropy::rc::BitTreeModel::new(
+                Some(crate::entropy::rc::BitTreeModel::new_with_move(
                     OFF_CTX_ROWS * (len_ctx_classes as usize + 1),
                     8,
+                    move_bits,
                 ))
             } else {
                 None
@@ -4947,21 +5015,24 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
     // v10 literal stream: adaptive binary range coder, model rebuilt from scratch.
     let lit_adapt_model = if lit_adaptive && !lit_mix {
-        Some(crate::entropy::rc::LitModel::new(if lit_actx_exact {
-            512
-        } else {
-            n_ctx
-        }))
+        Some(crate::entropy::rc::LitModel::new_with_move(
+            if lit_actx_exact { 512 } else { n_ctx },
+            decode_move_bits(version),
+        ))
     } else {
         None
     };
     let lit_mix_model = if lit_adaptive && lit_mix {
-        Some(crate::entropy::rc::MixedLitModel::new(n_ctx, 512))
+        Some(crate::entropy::rc::MixedLitModel::new_with_move(
+            n_ctx,
+            512,
+            decode_move_bits(version),
+        ))
     } else {
         None
     };
     let lit_mix3_model = if lit_adaptive && lit_mix3 {
-        Some(crate::entropy::rc::MixedLitModel3::new(n_ctx, 512, 4096))
+        Some(crate::entropy::rc::MixedLitModel3::new_with_move(n_ctx, 512, 4096, decode_move_bits(version)))
     } else {
         None
     };
@@ -4970,19 +5041,22 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // Every metadata decoder (lengths, offsets, repeats, extra bits) lives in one place:
     // nothing downstream of them reads the output, so they are the half that a producer can
     // run ahead of the literal/copy half. See `MetaState`.
+    let len_ctx = if version >= CHUNK_VERSION_MOVE4 {
+        version - CHUNK_VERSION_MOVE4
+    } else if version >= CHUNK_VERSION_FSE {
+        0
+    } else if version >= CHUNK_VERSION_LEN_CTX3 {
+        2
+    } else if version >= CHUNK_VERSION_LEN_CTX {
+        1
+    } else {
+        0
+    };
     let mut meta = MetaState::new(
         is_v2,
         is_v3,
         is_v7,
-        if version >= CHUNK_VERSION_FSE {
-            0
-        } else if version >= CHUNK_VERSION_LEN_CTX3 {
-            2
-        } else if version >= CHUNK_VERSION_LEN_CTX {
-            1
-        } else {
-            0
-        },
+        len_ctx,
         len_adapt,
         off_adapt,
         n_len,
@@ -4998,6 +5072,7 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         rep_bytes,
         low_bytes,
         bit_bytes,
+        decode_move_bits(version),
     )?;
     // Pass 2: literals and copies.
     //

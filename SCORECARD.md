@@ -11,23 +11,21 @@ equal-time analysis follows it.
 >
 > | class | n | implode bytes | vs z19 | vs z22 | impl s | z19 s | z22 s |
 > |---|---:|---:|---:|---:|---:|---:|---:|
-> | logs | 8 | 2,499,888 | −15.1 % | −11.9 % | 84.7 | 107.2 | 260.6 |
-> | csv | 4 | 6,018,583 | −16.5 % | −16.6 % | 23.5 | 30.3 | 34.5 |
-> | exe | 4 | 15,889,738 | −4.8 % | −4.5 % | 40.3 | 26.8 | 34.1 |
-> | text | 3 | 3,549,981 | +1.4 % | +1.5 % | 10.0 | 10.4 | 12.1 |
-> | json | 1 | 236,264 | +1.8 % | +2.0 % | 1.4 | 1.1 | 1.8 |
-> | fixed | 1 | 504,052 | +1.6 % | +2.0 % | 4.3 | 4.2 | 9.6 |
-> | sql | 1 | 108,036 | −8.0 % | −8.0 % | 1.5 | 0.3 | 0.4 |
-> | **total** | **22** | **28,806,542** | **−7.63 %** | **−7.18 %** | **165.7** | **180.3** | **353.0** |
+> | logs | 8 | 2,316,052 | −21.4 % | −18.4 % | 59.7 | 107.2 | 260.6 |
+> | csv | 4 | 5,998,054 | −16.8 % | −16.9 % | 14.5 | 30.3 | 34.5 |
+> | exe | 4 | 15,528,668 | −6.9 % | −6.7 % | 21.9 | 26.8 | 34.1 |
+> | text | 3 | 3,522,886 | +0.6 % | +0.7 % | 8.7 | 10.4 | 12.1 |
+> | json | 1 | 233,937 | +0.8 % | +1.0 % | 0.9 | 1.1 | 1.8 |
+> | fixed | 1 | 494,039 | −0.4 % | −0.1 % | 3.2 | 4.2 | 9.6 |
+> | sql | 1 | 105,627 | −10.0 % | −10.0 % | 1.0 | 0.3 | 0.4 |
+> | **total** | **22** | **28,199,263** | **−9.57 %** | **−9.14 %** | **110.0** | **180.3** | **353.0** |
 >
-> **Implode is smaller and faster than zstd -19 in aggregate**, and 2.1× faster than
-> `-22`. It is not uniform: **hdfs.log +14.9 %** is now the only double-digit loss;
-> sourcetree +5.3 %, dictsrc +4.3 %, ghcn +2.0 %, github-json +2.0 %, notepad +1.9 %,
-> enwik8 +0.7 %. The quoted-CSV transpose fixed the former worst case:
-> **appliances-energy.csv is now −23.8 %** instead of +11.0 %. Other logs
-> (−15 to −54 %), the owid CSVs (−15 to −16 %), and the exe set (−2.4 to −8.9 %)
-> remain the winning side. The older single-thread, equal-time analysis below is
-> historical; this table and `BENCHMARKS.md` are current.
+> **Implode is 9.6 % smaller and ~1.6× faster than zstd -19 in aggregate**, and 3.2×
+> faster than `-22`. It is not uniform: remaining losses are **sourcetree +3.6 %**,
+> **dictsrc +3.1 %**, **github-json +1.0 %**, **enwik8 +0.1 %**, and **notepad +0.05 %**.
+> Everything else wins, including **hdfs.log −4.9 %** (was +14.9 %) and
+> **appliances-energy.csv −23.9 %** (was +11.0 %). The older single-thread, equal-time
+> analysis below is historical; this table and `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
 

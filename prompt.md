@@ -46,33 +46,35 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: loss-fix pass after the oracle study (quoted CSV + wide-prefix guard).
+- **HEAD**: loss-fix pass 2 - hdfs/ghcn/notepad, v22-24 adaptive rate, ctx8.
 - **Current full corpus (2026-10-29, 22 whole files, `-j0`, Balanced L4, no dict)**:
-  **28,806,542 B / 165.7 s** vs zstd -19 31,184,456 / 180.3 s and -22 31,035,355 /
-  353.0 s. **-7.63 % vs -19, -7.18 % vs -22, faster than both in this run.** Class:
-  logs -15.1 %, CSV -16.5 %, exe -4.8 %, text +1.4 %, json +1.8 %, fixed +1.6 %,
-  sql -8.0 %. This supersedes the earlier 29,262,062 B / 149.4 s baseline.
-- **T1 unchanged**: 10,432,767 B / 46.3 s (last gate 73 s under host load, bytes
-  identical). zstd -19 11,230,315, -22 11,223,108. 234 tests green.
-- **Oracle says no ML**: 22-file grid of default L4, L4+auto dict, L6, L9 (≤12 MiB),
-  Max L2 (≤8 MiB) gives size oracle **29,165,548 (-0.33 %)** and time-aware oracle
-  **29,199,803 (-0.21 %)**, below the 0.5 % bar. Best cells were mostly slower levels
-  (ghcn L9 -3.08 %, dictsrc auto -2.42 %); no portfolio selector.
-- **Wide-prefix fix**: `hdfs.log` picked PrefixTranspose width 48 on the L0/L3 sample
-  and lost 20,117 B at L4. Filters wider than 32 now target-confirm on 128 KiB at the
-  real level; hdfs **979,247 → 959,130 (-2.05 %)**, T1 byte-neutral.
-- **Quoted-CSV fix**: `appliances-energy.csv` is fully quoted, so the CSV gate rejected
-  it. Simple fully-quoted rows (no embedded comma/escaped quote) now transpose:
-  **1,388,299 → 952,896 B (-31.4 %)**, round-trip SHA-verified; now **-23.8 % vs
-  zstd -22** instead of +11.0 %.
-- **Remaining losses vs z22**: hdfs +14.9 % (the only double-digit one), sourcetree
-  +5.3 %, dictsrc +4.3 %, ghcn/json +2.0 %, notepad +1.9 %, enwik8 +0.7 %. Next work
-  is hdfs log shape/long-match coverage and text entropy/dicts, not selector tuning.
-- **Closed**: adaptive-table FSE (2M blocks 2,464,930 vs mix3 2,378,318); chunked
-  decode+history cannot pay for per-chunk prefixes; static literal coders lose bytes;
-  content-aware chunking fails android's size gate. `--max-speed -jN` remains opt-in.
-- **In-flight**: docs/commit for the loss fix. Build/test with
-  `CARGO_TARGET_DIR=target-dev` (untracked); keep it out of git.
+  **28,199,263 B / 110.0 s** (112.9 s with per-chunk verify) vs zstd -19
+  31,184,456 / 180.3 s and -22 31,035,355 / 353.0 s. **-9.57 % vs -19,
+  -9.14 % vs -22, faster than both in this run.** Class: logs -21.4 %, CSV -16.8 %,
+  exe -6.9 %, text +0.6 %, json +0.8 %, fixed -0.4 %, sql -10.0 %.
+- **T1**: 10,311,165 B / 47.6 s (was 10,432,767), every file still smaller than zstd.
+  207 tests green; full corpus round-trip verified.
+- **Chunk v22-24**: adaptive range-coder updates use `MOVE_BITS=4` (1/16) instead of
+  5 (1/32); low digit is flat/2-class/3-class length context. v1-v21 decode at the
+  legacy rate. Rate 3 (1/8) helped exes but exposed a MixedLitModel3 desync, so it is
+  not shipped.
+- **Loss fixes**:
+  - hdfs: wide prefix rejected, then a narrow fallback sweep picks PrefixSplit width 17:
+    **979,247 → 791,647 B (-19.2 %)**, now -5.2 % vs z22.
+  - ghcn: fixed-record gate now chooses depth 44/nice 64 at L4:
+    **504,052 → 494,039 B**, now -0.1 % vs z22.
+  - notepad: rate 4 + ctx trial gives **189,821 B**, only +0.05 % vs z22.
+  - text: Balanced L4 adaptive literal ctx 4 → 8 (L0-3 keep 4 because static tables).
+- **Remaining losses vs z22**: sourcetree +3.6 %, dictsrc +3.1 %, github-json +1.0 %,
+  enwik8 +0.1 %, notepad +0.05 %. Everything else wins, including hdfs -4.9 % and
+  appliances -23.9 %.
+- **Next**: close the remaining text gaps. Deep ctx8+depth256 already wins enwik8
+  (2,776,216) and cuts the others, but a global depth bump hurts linux.log badly, so
+  it needs a content gate (literal ratio / compressed ratio) or a model improvement.
+- **Closed**: adaptive-table FSE; chunked decode+history; static literal coders;
+  rate-3 adaptive updates; content-aware chunking as default.
+- **In-flight**: docs/commit for this pass. Build/test with `CARGO_TARGET_DIR=target-dev`
+  (untracked); keep it out of git.
 - **Blockers**: none.
 <!-- HANDOFF:END -->
 

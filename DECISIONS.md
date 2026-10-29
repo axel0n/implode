@@ -230,6 +230,12 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Simple quoted CSV is transpose-safe (2026-10-29) | Fully quoted fields with no embedded comma/escaped quote still split correctly on commas and are length-preserving to transpose. Mixed/embedded-comma rows stay rejected. Appliances 1,388,299 → 952,896 B (-31.4 %) |
 | Data shape beats config choice (2026-10-29) | Oracle configs found <0.5 %; the quoted-CSV gate and wide-prefix confirmation found 31 % and 2 % on the two named losses. Next work is filter/parse shape coverage, not selector tuning |
 
+| Filter trials can pick a bad wide prefix then give up (2026-10-29) | hdfs's wide PrefixTranspose loses at L4; after rejecting it, sweeping narrow widths at the target level finds PrefixSplit 17 and cuts 979,247 → 791,647 B. Keep the fallback scoped to failed wide prefixes so T1 stays byte-neutral |
+| Fixed-record data wants a deeper chain, not a transpose (2026-10-29) | GHCN's transpose loses, but the record gate is a useful content detector: depth 44/nice 64 at L4 gives 494,039 B (beats zstd -22) at 3.2 s. Keep it L4-only |
+| Adaptive updates at 1/16 are the new rate (2026-10-29) | `MOVE_BITS=4` beats 5 on every T1 file. v22/23/24 record the faster rate plus flat/2/3-class length context; v1-21 stay on 5. Rate 3 was smaller on exes but desynced MixedLitModel3, so it is rejected |
+| ctx8 for adaptive literals only (2026-10-29) | 8 context bits cut 34,301 B on T1 at L4, but would add ~32 KiB of static literal tables at L0-3. Default 8 only at L4+; L0-3 stay 4, small chunks still trial 4/6/8 |
+| Full-corpus 28.2 MB is the current baseline (2026-10-29) | 28,199,263 B / 110.0 s vs z19 31,184,456 / 180.3 and z22 31,035,355 / 353.0. Remaining losses: sourcetree, dictsrc, json, enwik8, notepad (0.05-3.6 %). Next is a content-gated deep text parse, not a selector |
+
 ---
 
 ## Non-Goals (Explicit)

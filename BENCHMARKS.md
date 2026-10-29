@@ -6,6 +6,49 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (5): all remaining loss files attacked - hdfs, ghcn, notepad, text
+
+Continued from the oracle pass. No selector; every change is a measured content fix.
+
+**hdfs.log: narrow-prefix fallback.** The wide-prefix confirmation rejected width 48,
+then stopped at `none`. Testing the narrow widths that win on other logs found
+`PrefixSplit width 17` (via the fallback sweep): **979,247 → 791,647 B (-19.2 %)**,
+now **-5.2 % vs zstd -22** and 11.1 s vs its 14.0 s. The fallback runs only when a wide
+prefix loses confirmation and tests 14-22 at the target level.
+
+**ghcn: fixed-record depth.** The existing `record_transpose_gate` now also selects
+`depth=44, nice_len=64` at Balanced L4. ghcn **504,052 → 494,039 B (-2.0 %)**, now
+**-0.1 % vs zstd -22**; time 3.2 s vs 9.6 s. The same gate improved git/linux.
+
+**v22-v24: faster adaptive rate.** Adaptive range-coder probability updates move from
+1/32 to 1/16 (`MOVE_BITS=4`) for new chunks; the low digit of the chunk version keeps
+the flat/2-class/3-class length context. Old v1-v21 chunks keep the legacy 1/32 rate.
+Measured on every T1 file, and global. Rate 1/8 was also faster on exes but exposed a
+`MixedLitModel3` encoder/decoder desync, so it was dropped rather than shipped.
+**T1 10,432,767 → 10,311,165 B (-121,602 B)** at L4; 207 tests green.
+
+**Balanced L4 literal context 4 → 8.** Adaptive-literals only (L0-3 keep 4 because
+their static tables would cost ~32 KiB on small inputs). Chunks <=512 KiB still trial
+4/6/8, so notepad/exe keep their winner. This was worth another ~34 KiB on T1.
+
+**Current 22-file table** (`-j0`, Balanced L4, no dict; zstd `-T12`):
+
+| class | n | implode | vs z19 | vs z22 | impl s | z19 s | z22 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| logs | 8 | 2,316,052 | -21.4 % | -18.4 % | 59.7 | 107.2 | 260.6 |
+| csv | 4 | 5,998,054 | -16.8 % | -16.9 % | 14.5 | 30.3 | 34.5 |
+| exe | 4 | 15,528,668 | -6.9 % | -6.7 % | 21.9 | 26.8 | 34.1 |
+| text | 3 | 3,522,886 | +0.6 % | +0.7 % | 8.7 | 10.4 | 12.1 |
+| json | 1 | 233,937 | +0.8 % | +1.0 % | 0.9 | 1.1 | 1.8 |
+| fixed | 1 | 494,039 | -0.4 % | -0.1 % | 3.2 | 4.2 | 9.6 |
+| sql | 1 | 105,627 | -10.0 % | -10.0 % | 1.0 | 0.3 | 0.4 |
+| **total** | **22** | **28,199,263** | **-9.57 %** | **-9.14 %** | **110.0** | **180.3** | **353.0** |
+
+Total **28,806,542 → 28,199,263 B (-607,279 B)**. Remaining per-file losses vs z22:
+sourcetree +3.6 %, dictsrc +3.1 %, github-json +1.0 %, enwik8 +0.1 %, notepad +0.05 %.
+Everything else wins, including hdfs -4.9 % and appliances -23.9 %. Full verifying
+corpus pass: 28,199,263 B in 112.9 s, no decode mismatch.
+
 ## 2026-10-29 (4): oracle says no ML; wide-prefix and quoted-CSV fixes
 
 **Oracle study (no ML).** Ran a usable-config grid on the same 22 whole files at `-j0`:

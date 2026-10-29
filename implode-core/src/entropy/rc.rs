@@ -12,8 +12,10 @@
 pub const PROB_BITS: u32 = 11;
 /// `1 << PROB_BITS`.
 pub const PROB_TOTAL: u32 = 1 << PROB_BITS;
-/// Adaptation rate.
+/// Legacy adaptation rate (chunk versions 1–21).
 pub const MOVE_BITS: u32 = 5;
+/// Faster adaptation rate for chunk versions 22+.
+pub const MOVE_BITS_FAST: u32 = 4;
 /// Range-coder top value.
 const TOP: u32 = 1 << 24;
 
@@ -57,17 +59,23 @@ impl RangeEncoder {
         self.low = ((self.low as u32) << 8) as u64;
     }
 
-    /// Encode one bit under `prob`, updating `prob` adaptively.
+    /// Encode one bit under `prob`, updating `prob` at the legacy rate.
     #[inline]
     pub fn encode_bit(&mut self, prob: &mut u16, bit: u32) {
+        self.encode_bit_mv(prob, bit, MOVE_BITS);
+    }
+
+    /// Encode one bit under `prob`, updating it at `move_bits`.
+    #[inline]
+    pub fn encode_bit_mv(&mut self, prob: &mut u16, bit: u32, move_bits: u32) {
         let bound = (self.range >> PROB_BITS) * (*prob as u32);
         if bit == 0 {
             self.range = bound;
-            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
         } else {
             self.low += bound as u64;
             self.range -= bound;
-            *prob -= *prob >> MOVE_BITS;
+            *prob -= *prob >> move_bits;
         }
         while self.range < TOP {
             self.range <<= 8;
@@ -150,19 +158,25 @@ pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
         bit
     }
 
-    /// Decode one bit under `prob`, updating `prob` identically to the encoder.
+    /// Decode one bit under `prob` at the legacy rate.
     #[inline]
     pub fn decode_bit(&mut self, prob: &mut u16) -> u32 {
+        self.decode_bit_mv(prob, MOVE_BITS)
+    }
+
+    /// Decode one bit under `prob`, updating it at `move_bits`.
+    #[inline]
+    pub fn decode_bit_mv(&mut self, prob: &mut u16, move_bits: u32) -> u32 {
         let bound = (self.range >> PROB_BITS) * (*prob as u32);
         let bit;
         if self.code < bound {
             self.range = bound;
-            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
             bit = 0;
         } else {
             self.code -= bound;
             self.range -= bound;
-            *prob -= *prob >> MOVE_BITS;
+            *prob -= *prob >> move_bits;
             bit = 1;
         }
         if self.range < TOP {
@@ -181,23 +195,30 @@ pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
 pub struct MixedLitModel {
     m1: Vec<u16>,
     m2: Vec<u16>,
+    move_bits: u32,
 }
 
 impl MixedLitModel {
     /// `c1`/`c2` are the two context counts.
     pub fn new(c1: usize, c2: usize) -> MixedLitModel {
+        Self::new_with_move(c1, c2, MOVE_BITS)
+    }
+
+    /// A fresh model adapting at `move_bits`.
+    pub fn new_with_move(c1: usize, c2: usize, move_bits: u32) -> MixedLitModel {
         MixedLitModel {
             m1: vec![PROB_TOTAL as u16 / 2; c1 * 0x300],
             m2: vec![PROB_TOTAL as u16 / 2; c2 * 0x300],
+            move_bits,
         }
     }
 
     #[inline]
-    fn update(prob: &mut u16, bit: u32) {
+    fn update(prob: &mut u16, bit: u32, move_bits: u32) {
         if bit == 0 {
-            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
         } else {
-            *prob -= *prob >> MOVE_BITS;
+            *prob -= *prob >> move_bits;
         }
     }
 
@@ -212,13 +233,14 @@ impl MixedLitModel {
     ) {
         let b1 = ctx1 * 0x300;
         let b2 = ctx2 * 0x300;
+        let move_bits = self.move_bits;
         let mut symbol = 1usize;
         let mut b = byte;
         let step = |idx: usize, bit: u32, m1: &mut Vec<u16>, m2: &mut Vec<u16>, rc: &mut RangeEncoder| {
             let p = ((m1[b1 + idx] as u32 + m2[b2 + idx] as u32) / 2) as u16;
             rc.encode_bit_raw(p, bit);
-            Self::update(&mut m1[b1 + idx], bit);
-            Self::update(&mut m2[b2 + idx], bit);
+            Self::update(&mut m1[b1 + idx], bit, move_bits);
+            Self::update(&mut m2[b2 + idx], bit, move_bits);
         };
         if let Some(mb) = matched {
             let mut match_byte = mb;
@@ -261,8 +283,8 @@ impl MixedLitModel {
                 let idx = ((1 + match_bit as usize) << 8) + symbol;
                 let p = ((self.m1[b1 + idx] as u32 + self.m2[b2 + idx] as u32) / 2) as u16;
                 let bit = rc.decode_bit_raw(p);
-                Self::update(&mut self.m1[b1 + idx], bit);
-                Self::update(&mut self.m2[b2 + idx], bit);
+                Self::update(&mut self.m1[b1 + idx], bit, self.move_bits);
+                Self::update(&mut self.m2[b2 + idx], bit, self.move_bits);
                 symbol = (symbol << 1) | bit as usize;
                 if match_bit as u32 != bit || symbol >= 0x100 {
                     break;
@@ -272,8 +294,8 @@ impl MixedLitModel {
         while symbol < 0x100 {
             let p = ((self.m1[b1 + symbol] as u32 + self.m2[b2 + symbol] as u32) / 2) as u16;
             let bit = rc.decode_bit_raw(p);
-            Self::update(&mut self.m1[b1 + symbol], bit);
-            Self::update(&mut self.m2[b2 + symbol], bit);
+            Self::update(&mut self.m1[b1 + symbol], bit, self.move_bits);
+            Self::update(&mut self.m2[b2 + symbol], bit, self.move_bits);
             symbol = (symbol << 1) | bit as usize;
         }
         (symbol & 0xFF) as u8
@@ -289,12 +311,18 @@ impl MixedLitModel {
 pub struct LitModel {
     probs: Vec<u16>,
     n_ctx: usize,
+    move_bits: u32,
 }
 
 impl LitModel {
     /// A fresh model, every node at p=0.5.
     pub fn new(n_ctx: usize) -> LitModel {
-        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 0x300], n_ctx }
+        Self::new_with_move(n_ctx, MOVE_BITS)
+    }
+
+    /// A fresh model adapting at `move_bits`.
+    pub fn new_with_move(n_ctx: usize, move_bits: u32) -> LitModel {
+        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 0x300], n_ctx, move_bits }
     }
 
     /// Context count.
@@ -317,7 +345,7 @@ impl LitModel {
                 let bit = (b >> 7) & 1;
                 b <<= 1;
                 let idx = base + ((1 + match_bit as usize) << 8) + symbol;
-                rc.encode_bit(&mut self.probs[idx], bit as u32);
+                rc.encode_bit_mv(&mut self.probs[idx], bit as u32, self.move_bits);
                 symbol = (symbol << 1) | bit as usize;
                 if match_bit != bit || symbol >= 0x100 {
                     break;
@@ -327,7 +355,7 @@ impl LitModel {
         while symbol < 0x100 {
             let bit = (b >> 7) & 1;
             b <<= 1;
-            rc.encode_bit(&mut self.probs[base + symbol], bit as u32);
+            rc.encode_bit_mv(&mut self.probs[base + symbol], bit as u32, self.move_bits);
             symbol = (symbol << 1) | bit as usize;
         }
     }
@@ -343,7 +371,7 @@ impl LitModel {
                 let match_bit = (match_byte >> 7) & 1;
                 match_byte <<= 1;
                 let idx = base + ((1 + match_bit as usize) << 8) + symbol;
-                let bit = rc.decode_bit(&mut self.probs[idx]);
+                let bit = rc.decode_bit_mv(&mut self.probs[idx], self.move_bits);
                 symbol = (symbol << 1) | bit as usize;
                 if match_bit as u32 != bit || symbol >= 0x100 {
                     break;
@@ -351,7 +379,7 @@ impl LitModel {
             }
         }
         while symbol < 0x100 {
-            let bit = rc.decode_bit(&mut self.probs[base + symbol]);
+            let bit = rc.decode_bit_mv(&mut self.probs[base + symbol], self.move_bits);
             symbol = (symbol << 1) | bit as usize;
         }
         (symbol & 0xFF) as u8
@@ -366,13 +394,24 @@ pub struct BitTreeModel {
     probs: Vec<u16>,
     n_ctx: usize,
     tree_bits: u32,
+    move_bits: u32,
 }
 
 impl BitTreeModel {
     /// A fresh model over `n_ctx` contexts, each a `tree_bits`-bit tree.
     pub fn new(n_ctx: usize, tree_bits: u32) -> BitTreeModel {
+        Self::new_with_move(n_ctx, tree_bits, MOVE_BITS)
+    }
+
+    /// A fresh model adapting at `move_bits`.
+    pub fn new_with_move(n_ctx: usize, tree_bits: u32, move_bits: u32) -> BitTreeModel {
         let size = 1usize << tree_bits;
-        BitTreeModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * size], n_ctx, tree_bits }
+        BitTreeModel {
+            probs: vec![PROB_TOTAL as u16 / 2; n_ctx * size],
+            n_ctx,
+            tree_bits,
+            move_bits,
+        }
     }
 
     /// Context count.
@@ -387,7 +426,7 @@ impl BitTreeModel {
         let mut node = 1usize;
         for i in (0..self.tree_bits).rev() {
             let bit = ((sym >> i) & 1) as u32;
-            rc.encode_bit(&mut self.probs[base + node], bit);
+            rc.encode_bit_mv(&mut self.probs[base + node], bit, self.move_bits);
             node = (node << 1) | bit as usize;
         }
     }
@@ -398,7 +437,7 @@ impl BitTreeModel {
         let base = ctx << self.tree_bits;
         let mut node = 1usize;
         for _ in 0..self.tree_bits {
-            let bit = rc.decode_bit(&mut self.probs[base + node]);
+            let bit = rc.decode_bit_mv(&mut self.probs[base + node], self.move_bits);
             node = (node << 1) | bit as usize;
         }
         node - (1usize << self.tree_bits)
@@ -412,24 +451,31 @@ pub struct MixedLitModel3 {
     m1: Vec<u16>,
     m2: Vec<u16>,
     m3: Vec<u16>,
+    move_bits: u32,
 }
 
 impl MixedLitModel3 {
     /// Context counts for the three models.
     pub fn new(c1: usize, c2: usize, c3: usize) -> MixedLitModel3 {
+        Self::new_with_move(c1, c2, c3, MOVE_BITS)
+    }
+
+    /// A fresh model adapting at `move_bits`.
+    pub fn new_with_move(c1: usize, c2: usize, c3: usize, move_bits: u32) -> MixedLitModel3 {
         MixedLitModel3 {
             m1: vec![PROB_TOTAL as u16 / 2; c1 * 0x300],
             m2: vec![PROB_TOTAL as u16 / 2; c2 * 0x300],
             m3: vec![PROB_TOTAL as u16 / 2; c3 * 0x300],
+            move_bits,
         }
     }
 
     #[inline]
-    fn bump(prob: &mut u16, bit: u32) {
+    fn bump(prob: &mut u16, bit: u32, move_bits: u32) {
         if bit == 0 {
-            *prob += ((PROB_TOTAL as u16) - *prob) >> MOVE_BITS;
+            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
         } else {
-            *prob -= *prob >> MOVE_BITS;
+            *prob -= *prob >> move_bits;
         }
     }
 
@@ -455,9 +501,9 @@ impl MixedLitModel3 {
                     + self.m3[o3 + idx] as u32)
                     / 3) as u16;
                 rc.encode_bit_raw(p, bit);
-                Self::bump(&mut self.m1[o1 + idx], bit);
-                Self::bump(&mut self.m2[o2 + idx], bit);
-                Self::bump(&mut self.m3[o3 + idx], bit);
+                Self::bump(&mut self.m1[o1 + idx], bit, self.move_bits);
+                Self::bump(&mut self.m2[o2 + idx], bit, self.move_bits);
+                Self::bump(&mut self.m3[o3 + idx], bit, self.move_bits);
             }};
         }
         if let Some(mb) = matched {
@@ -501,9 +547,9 @@ impl MixedLitModel3 {
                     + self.m3[o3 + idx] as u32)
                     / 3) as u16;
                 let bit = rc.decode_bit_raw(p);
-                Self::bump(&mut self.m1[o1 + idx], bit);
-                Self::bump(&mut self.m2[o2 + idx], bit);
-                Self::bump(&mut self.m3[o3 + idx], bit);
+                Self::bump(&mut self.m1[o1 + idx], bit, self.move_bits);
+                Self::bump(&mut self.m2[o2 + idx], bit, self.move_bits);
+                Self::bump(&mut self.m3[o3 + idx], bit, self.move_bits);
                 bit
             }};
         }
@@ -553,6 +599,27 @@ mod tests {
     }
 
     #[test]
+    fn range_coder_rate3_round_trips_random_bits() {
+        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut bits = Vec::new();
+        let mut x: u32 = 0x1234_5678;
+        for _ in 0..20_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            bits.push((x >> 31) & 1);
+        }
+        let mut enc = RangeEncoder::new();
+        for (i, &b) in bits.iter().enumerate() {
+            enc.encode_bit_mv(&mut probs[(i * 7) % 8], b, 3);
+        }
+        let payload = enc.finish();
+        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut dec = RangeDecoder::new(&payload);
+        for (i, &b) in bits.iter().enumerate() {
+            assert_eq!(dec.decode_bit_mv(&mut probs[(i * 7) % 8], 3), b);
+        }
+    }
+
+    #[test]
     fn adaptive_literal_model_round_trips_text_like_data() {
         let n_ctx = 16usize;
         // Skewed byte distribution with context structure.
@@ -594,6 +661,61 @@ mod tests {
 
         // Sanity: 30k symbols from a small alphabet should code to well under 3 bytes/sym.
         assert!(payload.len() < data.len(), "adaptive coder did not compress: {} vs {}", payload.len(), data.len());
+    }
+
+    #[test]
+    fn literal_model_rate3_round_trips() {
+        let n_ctx = 16usize;
+        let mut data = Vec::new();
+        let mut x: u32 = 99;
+        let mut prev = 0usize;
+        for _ in 0..30_000 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let ctx = (prev >> 4) & 0xF;
+            let b = if (x >> 28) < 10 {
+                b'a' + ((x >> 8) % 26) as u8
+            } else if (x >> 28) < 14 {
+                b' '
+            } else {
+                (ctx as u8) + b'0'
+            };
+            data.push(b);
+            prev = b as usize;
+        }
+        let mut enc = RangeEncoder::new();
+        let mut em = LitModel::new_with_move(n_ctx, 3);
+        let mut prev = 0usize;
+        for &b in &data {
+            let ctx = (prev >> 4) & 0xF;
+            em.encode(&mut enc, ctx, b, None);
+            prev = b as usize;
+        }
+        let payload = enc.finish();
+        let mut dm = LitModel::new_with_move(n_ctx, 3);
+        let mut dec = RangeDecoder::new(&payload);
+        let mut prev = 0usize;
+        for &b in &data {
+            let ctx = (prev >> 4) & 0xF;
+            assert_eq!(dm.decode(&mut dec, ctx, None), b);
+            prev = b as usize;
+        }
+    }
+
+    #[test]
+    fn bit_tree_model_rate3_round_trips() {
+        let n_ctx = 7usize;
+        let syms: Vec<usize> = (0..20_000).map(|i| (i * 37 + i / 11) & 0x7F).collect();
+        let mut enc = RangeEncoder::new();
+        let mut em = BitTreeModel::new_with_move(n_ctx, 7, 3);
+        for (i, &s) in syms.iter().enumerate() {
+            em.encode(&mut enc, (i * 3) % n_ctx, s);
+        }
+        let payload = enc.finish();
+        let mut dm = BitTreeModel::new_with_move(n_ctx, 7, 3);
+        let mut dec = RangeDecoder::new(&payload);
+        for (i, &s) in syms.iter().enumerate() {
+            assert_eq!(dm.decode(&mut dec, (i * 3) % n_ctx), s);
+        }
     }
 
     #[test]
@@ -645,7 +767,7 @@ mod tests {
         }
 
         let mut enc = RangeEncoder::new();
-        let mut em = MixedLitModel::new(c1, c2);
+        let mut em = MixedLitModel::new_with_move(c1, c2, 4);
         let mut prev = 0u8;
         for &b in &data {
             let ctx1 = (prev as usize) % c1;
@@ -655,7 +777,7 @@ mod tests {
         }
         let payload = enc.finish();
 
-        let mut dm = MixedLitModel::new(c1, c2);
+        let mut dm = MixedLitModel::new_with_move(c1, c2, 4);
         let mut dec = RangeDecoder::new(&payload);
         let mut prev = 0u8;
         for &b in &data {
@@ -681,7 +803,7 @@ mod tests {
             p1 = b;
         }
         let mut enc = RangeEncoder::new();
-        let mut em = MixedLitModel3::new(c1, c2, c3);
+        let mut em = MixedLitModel3::new_with_move(c1, c2, c3, 4);
         let (mut p1, mut p2) = (0u8, 0u8);
         for &b in &data {
             em.encode(&mut enc, (p1 as usize) % c1, p1 as usize, ((p1 as usize) << 4) | (p2 >> 4) as usize, b, None);
@@ -689,7 +811,7 @@ mod tests {
             p1 = b;
         }
         let payload = enc.finish();
-        let mut dm = MixedLitModel3::new(c1, c2, c3);
+        let mut dm = MixedLitModel3::new_with_move(c1, c2, c3, 4);
         let mut dec = RangeDecoder::new(&payload);
         let (mut p1, mut p2) = (0u8, 0u8);
         for &b in &data {

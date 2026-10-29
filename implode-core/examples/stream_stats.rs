@@ -14,8 +14,8 @@ fn main() {
         _ => Mode::Balanced,
     };
     let data = std::fs::read(&path).expect("read file");
-    let dict = Dictionary::load(4, &[]).unwrap(); // rust dict (auto pick for text)
-    let pipe = GenericTextBinaryPipeline::new(0);
+    let dict = Dictionary::load(0, &[]).unwrap(); // no dict (benchmark shape)
+    let pipe = GenericTextBinaryPipeline::new(4);
     let r = pipe.compress_chunk(&data, &dict, mode, data.len()).expect("compress");
     let s = &r.stats;
     let total = r.payload.len() as f64;
@@ -26,6 +26,7 @@ fn main() {
     println!("  len   {:>9} ({:4.1}%)", s.stream_len, pct(s.stream_len));
     println!("  rep   {:>9} ({:4.1}%)", s.stream_rep, pct(s.stream_rep));
     println!("  off   {:>9} ({:4.1}%)", s.stream_off, pct(s.stream_off));
+    println!("  low   {:>9} ({:4.1}%)", s.stream_low, pct(s.stream_low));
     println!("  bits  {:>9} ({:4.1}%)", s.stream_bits, pct(s.stream_bits));
     // Entropy of the offset low nibbles (OFF_LOW_BITS = 4 raw bits per match), to see how
     // far from the 4-bit floor the raw bits stream is.

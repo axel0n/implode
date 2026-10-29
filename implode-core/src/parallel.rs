@@ -922,10 +922,38 @@ pub fn trial_filter(
         );
     }
     if cand.payload.len() <= none.payload.len() {
-        Ok(chosen)
-    } else {
-        Ok(Filter::None)
+        return Ok(chosen);
     }
+    // The wide winner lost. Other logs win at narrow widths; try those at the same
+    // target level before giving up on the prefix transform entirely.
+    let mut best: Option<(usize, u32, bool)> = None;
+    for split in [false, true] {
+        for width in [14u32, 15, 16, 17, 18, 19, 20, 21, 22] {
+            let sf = if split {
+                crate::filters::prefix_split_filter_for(sample, width)
+            } else {
+                crate::filters::prefix_filter_for(sample, width)
+            };
+            let Some(sf) = sf else { continue };
+            let c = encode_chunk(engine, sample, dict, mode, level, 0, total, sf)?;
+            let n = c.payload.len();
+            if n < none.payload.len() && best.map_or(true, |(b, _, _)| n < b) {
+                best = Some((n, width, split));
+            }
+        }
+    }
+    let Some((_, width, split)) = best else {
+        return Ok(Filter::None);
+    };
+    if trace {
+        eprintln!("narrow prefix width={width} split={split}");
+    }
+    Ok(if split {
+        crate::filters::prefix_split_filter_for(slice, width)
+    } else {
+        crate::filters::prefix_filter_for(slice, width)
+    }
+    .unwrap_or(Filter::None))
 }
 
 fn wide_prefix(f: &Filter) -> bool {

@@ -185,7 +185,7 @@ fn version_18_len_ctx_round_trips() {
     o.verify = false;
     let (fresh, _) = compress(want, &o).expect("v18 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(fresh[hlen + 1], 18, "expected the v18 context to win this chunk");
+    assert_eq!(fresh[hlen + 1], 23, "expected the v18-equivalent v23 context to win");
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v18 re-decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v18 fresh encode diverged");
 }
@@ -204,7 +204,7 @@ fn version_19_three_class_ctx_round_trips() {
     o.verify = false;
     let (fresh, _) = compress(want, &o).expect("v19 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(fresh[hlen + 1], 19, "expected the v19 context to win this chunk");
+    assert_eq!(fresh[hlen + 1], 24, "expected the v19-equivalent v24 context to win");
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v19 re-decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v19 fresh encode diverged");
 }
