@@ -135,19 +135,19 @@ impl Config {
     pub fn for_mode(mode: crate::Mode, level: u8) -> Config {
         let level = level.min(9) as u32;
         let mut cfg = match mode {
-            // The low-effort point: greedy/lazy search over the same chain table.
+            // The low-effort point: shallower finder, small window, no filter trials.
             crate::Mode::Fast => Config {
-                parse: Parse::Lazy,
+                parse: Parse::Greedy,
                 min_match: 4,
-                depth: 8,
-                window: 8 << 20,
-                hash_bits: 20,
-                hash_count: 2,
-                lazy_ahead: 1,
-                lazy_min_gain: 1,
-                opt_candidates: 4,
+                depth: 11,
+                window: 2 << 20,
+                hash_bits: 16,
+                hash_count: 1,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
+                opt_candidates: 0,
                 chain3: false,
-                nice_len: 48,
+                nice_len: 32,
             },
             // Middle tier: the historical lazy/level ladder.
             crate::Mode::Balanced => Config {

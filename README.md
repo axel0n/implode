@@ -55,6 +55,12 @@ lazy parsing at their default levels. Measured encode throughput depends on thre
 data: the T1 corpus below takes a few seconds per 8 MiB file on 12 threads, not tens of
 MB/s per core.
 
+Current tier points (22-file corpus):
+**Fast 35,412,292 B / 11.2 s**, **Balanced 30,035,295 B / 26.3 s**,
+**Neutron 27,992,411 B / 176.8 s**, **Hadron 27,934,141 B / 259.7 s**.
+Balanced beats zstd -15 at equal time. Fast beats zstd -9 on size but is still slower;
+zstd -12 dominates it at equal time.
+
 ---
 
 ## Features
@@ -86,7 +92,8 @@ T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 
 **Neutron is 8.9 % smaller than both zstd points**; Hadron is 8.9 % smaller and
 still faster than zstd -22 on the full corpus. Neutron is the production point;
-Hadron is the no-time-budget mode. Fast and Balanced are not tuned yet.
+Hadron is the no-time-budget mode. Fast/Balanced have measured points; Fast still
+needs encoder-speed work to beat zstd -9 on time.
 
 On the **full 22-file corpus**, Neutron is **27,992,411 B / 176.8 s verified**
 (−10.24 % vs z19, −9.80 % vs z22). Hadron is **27,934,141 B / 259.7 s verified**

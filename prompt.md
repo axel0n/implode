@@ -46,24 +46,27 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: product modes renamed: Fast / Balanced / Neutron / Hadron / Photon.
-- **Mode map**: Fast = new speed tier (old Balanced L0 base); Balanced = new middle
-  tier (old lazy ladder, default L2); Neutron = former Balanced L4 (default, high
-  ratio); Hadron = former gated Neutron (no time budget); Photon-stream (1 MiB
-  chunks) and Photon-browse (4 MiB seekable chunks).
-- **Measured baseline**: Neutron **27,992,411 B / 176.8 s verified** (-10.24 % vs
-  z19, -9.80 % vs z22). Hadron **27,934,141 B / 259.7 s verified** (-10.42 % /
-  -9.99 %), 58,270 B smaller than Neutron at 1.47x time. T1: Neutron
-  10,235,817/66.3 s; Hadron 10,229,400/90.0 s.
-- **Hadron target**: **20 % under zstd -22** (<=24,828,284 B) plus xz -9e comparison.
-  Current margin is ~10 %, so this is not met yet.
-- **Photon**: two profiles exist and round-trip. They need their own benchmark suite:
-  Brotli 11, streaming/seekable zstd, xz block mode, gzip -9, LZ4 frame; metrics are
-  ratio, startup, sequential decode, seek latency and memory.
-- **Next**: tune Fast and Balanced, then Hadron. Fast/Balanced currently have no
-  production benchmark claims. 207 tests green.
-- **In-flight**: mode-rename docs/commit. Build/test with `CARGO_TARGET_DIR=target-dev`.
-- **Blockers**: none.
+- **HEAD**: modes renamed and Fast/Balanced tuned.
+- **Mode map**: Fast / Balanced / Neutron (default) / Hadron / Photon-stream /
+  Photon-browse. Neutron = former Balanced L4; Hadron = former gated Neutron.
+- **Measured tiers (22 files, `-j0`, no dict)**:
+  - Fast **35,412,292 B / 11.2 s**
+  - Balanced **30,035,295 B / 26.3 s**
+  - Neutron **27,992,411 B / 176.8 s verified** (-10.24 % vs z19, -9.80 % vs z22)
+  - Hadron **27,934,141 B / 259.7 s verified** (-10.42 % / -9.99 %)
+- **Fast/Balanced vs rivals**: Balanced beats zstd -15 on size at equal time
+  (30,035,295/26.3 vs 34,581,457/26.2). Fast beats zstd -9 on size
+  (35,412,292 vs 35,704,991) but is 3.3x slower; zstd -12 (35,097,845/7.5 s)
+  dominates Fast. Fast needs encoder-speed work, not more level tuning.
+- **Hadron target**: 20 % under zstd -22 (<=24,828,284 B) plus xz -9e comparison;
+  current margin is 9.99 %. Not met.
+- **Photon**: stream (1 MiB) and browse (4 MiB seekable) profiles work. Benchmark
+  suite: Brotli 11, streaming/seekable zstd, xz block, gzip -9, LZ4 frame.
+- **Next**: decide whether to invest in Fast speed (needed before it can win zstd -9)
+  or move to Hadron's 20 % target. 207 tests green.
+- **In-flight**: docs/commit for Fast/Balanced tuning. Build/test with
+  `CARGO_TARGET_DIR=target-dev`.
+- **Blockers**: Fast cannot beat zstd -9 in time at the current encoder speed.
 <!-- HANDOFF:END -->
 
 ---

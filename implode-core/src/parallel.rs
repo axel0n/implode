@@ -114,7 +114,7 @@ pub fn chunk_floor_bytes(mode: Mode, max_speed: bool) -> Option<usize> {
 /// error against the saving in wall clock.
 pub fn chunk_size(mode: Mode) -> usize {
     match mode {
-        Mode::Fast => 2 << 20,
+        Mode::Fast => 4 << 20,
         Mode::Balanced => 4 << 20,
         Mode::Neutron => 8 << 20,
         Mode::Hadron => 8 << 20,
@@ -751,9 +751,16 @@ impl ChunkEncoder {
     pub(crate) fn encode(&self, slice: &[u8]) -> Result<(Vec<u8>, Stats, u8)> {
         // The prefilter is a per-chunk decision: its parameters ride in the chunk payload,
         // so every chunk stays independently decodable.
-        let candidates = match self.content {
-            ContentType::Audio => vec![crate::pipeline::AudioPipeline::new(self.level).prefilter(slice)],
-            _ => self.pipeline.prefilter_candidates(slice),
+        let candidates = if self.mode == Mode::Fast {
+            // Fast is a speed tier: no prefilter trial overhead.
+            vec![Filter::None]
+        } else {
+            match self.content {
+                ContentType::Audio => {
+                    vec![crate::pipeline::AudioPipeline::new(self.level).prefilter(slice)]
+                }
+                _ => self.pipeline.prefilter_candidates(slice),
+            }
         };
         let filter = trial_filter(
             &self.engine,
@@ -1839,8 +1846,8 @@ mod tests {
     #[test]
     fn shipped_default_floor_is_four_mib_clamped_to_the_mode_target() {
         assert_eq!(DEFAULT_CHUNK_MIN_MB, 4, "update the docs if this moves");
-        // Fast keeps its 2 MiB target: clamping is what keeps auto threading unchanged there.
-        assert_eq!(chunk_floor_bytes(Mode::Fast, false), Some(2 << 20));
+        // Fast's 4 MiB target now matches the floor.
+        assert_eq!(chunk_floor_bytes(Mode::Fast, false), Some(4 << 20));
         assert_eq!(chunk_floor_bytes(Mode::Balanced, false), Some(4 << 20));
         // Neutron's 8 MiB target is above the floor, so the floor is what caps `-jN`.
         assert_eq!(chunk_floor_bytes(Mode::Neutron, false), Some(4 << 20));
@@ -1933,7 +1940,7 @@ mod tests {
             data.extend_from_slice(&dict.payload[off..end]);
             off = (off + 1009) % (dict.payload.len() - 200);
         }
-        let mut base = CompressOptions::new(Mode::Fast, 0);
+        let mut base = CompressOptions::new(Mode::Balanced, 2);
         base.threads = 1;
         let d = select_dict(&data, &base);
         assert_eq!(d.id, DICT_CODE, "dict-only redundancy must pick the code dict");

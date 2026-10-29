@@ -248,6 +248,10 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Hadron target is 20 % under z22 + xz -9e (2026-10-29) | Current Hadron is 27,934,141 B (9.99 % under z22). Target <=24,828,284 B with direct xz -9e comparison; time is unbounded. The remaining gap needs model/preprocessing work, not more Neutron-style Q3 |
 | Photon is a separate benchmark axis (2026-10-29) | Do not compare Photon only to batch zstd. Compare against Brotli 11, streaming/seekable zstd, xz block mode, gzip -9 and LZ4 frame; metrics: ratio, startup, sequential decode, seek latency, memory |
 
+| Fast is a speed tier, not a zstd -9 winner yet (2026-10-29) | Fast is greedy/depth11/2 MiB/no filters: 35,412,292 B / 11.2 s. It beats zstd -9 on size (35,704,991) but is 3.3x slower; zstd -12 (35,097,845 / 7.5 s) dominates it. More level tuning will not close this; the encoder speed is the blocker |
+| Balanced beats zstd -15 at equal time (2026-10-29) | Balanced L2: 30,035,295 B / 26.3 s vs zstd -15 34,581,457 / 26.2 s, -13.1 % size. This is the tier's current win condition |
+| Photon profiles are streaming/browsing, not batch tiers (2026-10-29) | photon-stream uses 1 MiB chunks for low startup; photon-browse uses 4 MiB chunks plus the container chunk table for seeking. Benchmark separately against Brotli 11, zstd streaming/seekable, xz block, gzip -9, LZ4 frame |
+
 ---
 
 ## Non-Goals (Explicit)

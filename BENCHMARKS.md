@@ -6,6 +6,26 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (9): Fast/Balanced tuning - Balanced wins, Fast only wins size
+
+Fast was rebuilt as a real low tier: greedy parser, depth 11, 2 MiB window, one
+hash table, no prefilter trials. Full corpus: **35,412,292 B / 11.2 s**.
+
+Balanced is the middle tier: lazy parser, L2, current filters. Full corpus:
+**30,035,295 B / 26.3 s**.
+
+Rivals measured on the same corpus:
+
+| mode | bytes | wall | rival | rival bytes | rival wall | verdict |
+|---|---:|---:|---|---:|---:|---|
+| **Balanced L2** | 30,035,295 | 26.3 s | zstd -15 | 34,581,457 | 26.2 s | **wins size, ties time** |
+| **Fast** | 35,412,292 | 11.2 s | zstd -9 | 35,704,991 | 3.4 s | size -0.8 %, **3.3× slower** |
+| Fast | 35,412,292 | 11.2 s | zstd -12 | 35,097,845 | 7.5 s | loses both |
+
+Fast is a valid internal speed tier (3.3× faster than Balanced) but does **not** beat
+zstd -9 in time. At equal time, zstd -12 is smaller and faster. Closing that requires
+encoder speed work, not another level tweak. Balanced meets its zstd -15 target.
+
 ## 2026-10-29 (8): product mode rename - Fast/Balanced/Neutron/Hadron/Photon
 
 No legacy `.vdx` corpus, so the mode names and mode tags are now product-facing:

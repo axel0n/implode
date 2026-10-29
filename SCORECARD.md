@@ -30,6 +30,11 @@ equal-time analysis follows it.
 > (plus always for GHCN/hdfs); the always-Q3 point was 27,914,022 B at 324 s.
 > Hadron’s **20 %-under-z22 target (≤24,828,284 B)** is not met yet.
 >
+> **Fast and Balanced (current).** Fast: 35,412,292 B / 11.2 s; Balanced: 30,035,295 B /
+> 26.3 s. Balanced beats zstd -15 on size at equal time (34,581,457 / 26.2 s). Fast
+> beats zstd -9 on size (35,704,991) but is 3.3× slower; zstd -12 (35,097,845 / 7.5 s)
+> dominates Fast. Fast needs encoder-speed work, not another effort knob.
+>
 > The older single-thread, equal-time analysis below is historical; this table and
 > `BENCHMARKS.md` are current.
 
@@ -43,9 +48,9 @@ Four batch modes and two Photon profiles ship to users:
 * **Hadron** — no time budget; target is 20 % under zstd -22 and compared with xz -9e.
 * **Photon-stream / Photon-browse** — bounded-memory streaming and seekable browsing.
 
-Fast and Balanced are being retuned. Neutron is the current measured production point;
-Hadron is the max-effort tier and currently measures ~10 % under zstd -22, not the 20 %
-target yet. Historical tables below may use the old names; `old Balanced = Neutron`,
+Fast and Balanced now have measured points (see below). Neutron is the measured
+production point; Hadron is the max-effort tier and currently measures ~10 % under
+zstd -22, not the 20 % target yet. Historical tables below may use the old names; `old Balanced = Neutron`,
 `old Neutron/Max = Hadron`.
 
 ## Setup
