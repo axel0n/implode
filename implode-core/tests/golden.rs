@@ -209,6 +209,17 @@ fn version_19_three_class_ctx_round_trips() {
     assert_eq!(back.as_slice(), want.as_slice(), "v19 fresh encode diverged");
 }
 
+/// v20fse_text256k.vdx pins the experimental tANS/FSE literal backend (backend tag 5,
+/// chunk v20). It is forced by `IMPLODE_LIT_FSE=1` and is not the default; the test only
+/// checks that the decoder path stays valid.
+#[test]
+fn version_20_fse_literals_still_decode() {
+    let file = include_bytes!("data/v20fse_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v20 FSE decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v20 FSE round trip diverged");
+}
+
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
 /// fixed header + TLV + chunk table, version field 1): format generation 2
 /// readers must still accept it. Frozen with the last v1-writing encoder

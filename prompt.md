@@ -92,9 +92,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   v18); notepad −2,114. Goldens v18 (owid1m) + v19 (github); 228 tests green.
 - **Steps 1-6 done (2026-10-28)**: combined trial, v19 three-class context, small-chunk
   literal trials, 12 parse windows. T1 10,432,767 B / 46.3 s; 228 green.
-- **Next**: decode chunk+history (logs already win decode at 8 chunks; recover the size
-  loss and handle android), then the FSE-class literal coder. Text remains +0.54 % vs
-  -22 on enwik8 (flat); sourcetree/dictsrc are entropy-coder gaps.
+- **FSE prototype started (2026-10-29)**: real tANS/FSE backend 5/v20, env-forced
+  `IMPLODE_LIT_FSE=1`, per-context rANS tables, golden v20. First numbers: enwik8
+  +3.6 % bytes for 1.20× decode (80 vs 67 MB/s); owid +2.3 % for 1.53× (68 vs 44);
+  notepad +13.5 %. Static per-class tables cannot beat mix3 on size; next iteration
+  needs richer contexts and/or periodic table updates. Not default.
+- **Next**: (a) FSE context/update design; (b) decode chunk+history (logs already win
+  at 8 chunks; recover android); (c) text +0.54 % vs -22 on enwik8; sourcetree/dictsrc
+  are entropy-coder gaps.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

@@ -6,6 +6,29 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29: first tANS/FSE literal prototype — faster decode, worse bytes
+
+Built a real tANS/FSE literal backend (`src/entropy/fse.rs`): one 12-bit table per literal
+context, one state, one table lookup + one bit read per symbol. It reuses the rANS model
+tables, so the wire tables are unchanged; backend tag 5 / chunk v20, forced only by
+`IMPLODE_LIT_FSE=1` (not chosen by default).
+
+| file | default | FSE | bytes | decode default | FSE decode |
+|---|---:|---:|---:|---:|---:|
+| enwik8-8m | 2,378,318 | 2,464,913 | **+3.64 %** | 67 MB/s | **80 MB/s (1.20×)** |
+| owid-energy (9.2 MB) | 1,869,834 | 1,912,732 | **+2.29 %** | 44 MB/s | **68 MB/s (1.53×)** |
+| notepad.exe | 193,314 | 219,406 | +13.5 % | — | — |
+
+Encode is Fast-ish (enwik8 3.6 s vs 4.7 s default, no-verify), but the bytes are not
+competitive: mix3's per-bit adaptation is worth 2-4 % on text/CSV and much more on small
+binaries. Decode is genuinely faster: 1.2-1.5×, but enwik8 is still 80 vs zstd's 91 MB/s
+and CSV 68 vs 230.
+
+**Verdict (first numbers):** the FSE decode path is real and promising, but static
+per-class tables cannot replace mix3 on size. Keeping it behind the env flag; next
+iteration needs richer contexts and/or periodic table updates. Golden
+`v20fse_text256k.vdx` pins the decoder; default output is still v17/18/19.
+
 ## 2026-10-28 (10): 12 parse windows instead of 8 — faster and slightly smaller
 
 The windowed DP/greedy split capped at 8 windows even on a 12-thread machine. Raising

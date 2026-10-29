@@ -40,6 +40,10 @@ Notable changes, newest first. The container format is defined by
   from v18); notepad −2,114 B.
 - **12 parse windows instead of 8.** T1 L4 → **10,432,767 B** and 46.3 s (from 51.9 s
   at 8 windows), on a 12-thread machine. Smaller machines keep `threads.min(12)`.
+- **Experimental tANS/FSE literal backend (chunk v20, backend 5).** One 12-bit table per
+  literal context, one decode lookup per symbol. Forced by `IMPLODE_LIT_FSE=1`; not the
+  default. First numbers: enwik8 +3.6 % bytes for 1.20× decode; owid-energy +2.3 % for
+  1.53×. Golden `v20fse_text256k.vdx` pins the decoder.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s

@@ -4,6 +4,7 @@
 //! kept behind this façade so a second backend (arithmetic coding, an
 //! "experimental max" coder) can be added without touching the pipelines.
 
+pub mod fse;
 pub mod huffman;
 pub mod rans;
 pub mod rans64;
@@ -33,6 +34,8 @@ pub enum Backend {
     Arith = 2,
     /// Huffman literals with rANS for other streams. Chunk v7+.
     Huff = 3,
+    /// tANS/FSE literals with the rANS model tables (v20 experiment).
+    Fse = 5,
 }
 
 impl Backend {
@@ -42,6 +45,7 @@ impl Backend {
             0 => Ok(Backend::Store),
             1 => Ok(Backend::Rans),
             3 => Ok(Backend::Huff),
+            5 => Ok(Backend::Fse),
             other => Err(crate::Error::CorruptStream(match other {
                 2 => "chunk uses an entropy backend this build does not implement".into(),
                 _ => "unknown entropy backend tag".into(),
@@ -56,6 +60,7 @@ impl Backend {
             Backend::Rans => "rans",
             Backend::Arith => "arith",
             Backend::Huff => "huff",
+            Backend::Fse => "fse",
         }
     }
 }
