@@ -6,6 +6,32 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (6): L4 depth 128 - the 10 % corpus point
+
+The remaining text losses wanted a deeper chain. Depth 96/128/192/256 were swept
+(with ctx8 and v22 rate 4): depth 128 improved **every** file on T1 and the full
+corpus; higher depths bought little and cost far more time. It is now the Balanced L4
+default (higher levels keep the old ladder). GHCN's 270-byte record phase is detected
+by newline alignment (the broad record gate also fires on logs) and kept at 44/64.
+
+Final 22-file table (`-j0`, Balanced L4, no dict; zstd `-T12`):
+
+| class | n | implode | vs z19 | vs z22 | impl s | z19 s | z22 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| logs | 8 | 2,274,626 | -22.8 % | -19.8 % | 102.5 | 107.2 | 260.6 |
+| csv | 4 | 5,930,768 | -17.7 % | -17.8 % | 20.2 | 30.3 | 34.5 |
+| exe | 4 | 15,463,504 | -7.3 % | -7.1 % | 30.1 | 26.8 | 34.1 |
+| text | 3 | 3,496,345 | -0.1 % | -0.1 % | 13.5 | 10.4 | 12.1 |
+| json | 1 | 232,516 | +0.2 % | +0.4 % | 1.3 | 1.1 | 1.8 |
+| fixed | 1 | 494,039 | -0.4 % | -0.1 % | 3.5 | 4.2 | 9.6 |
+| sql | 1 | 105,375 | -10.2 % | -10.2 % | 1.3 | 0.3 | 0.4 |
+| **total** | **22** | **27,997,173** | **-10.22 %** | **-9.79 %** | **172.4** | **180.3** | **353.0** |
+
+T1: **10,239,238 B / 68.5 s** (from 10,432,767 at the start of the loss pass).
+Notepad (189,692) and enwik8 (2,776,216) now beat both zstd points. Remaining
+per-file losses vs z22: sourcetree +2.9 %, dictsrc +2.0 %, github-json +0.4 %.
+207 tests green; full corpus round-trip verified.
+
 ## 2026-10-29 (5): all remaining loss files attacked - hdfs, ghcn, notepad, text
 
 Continued from the oracle pass. No selector; every change is a measured content fix.

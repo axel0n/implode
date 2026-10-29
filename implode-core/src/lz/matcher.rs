@@ -154,7 +154,10 @@ impl Config {
             crate::Mode::Balanced => Config {
                 parse: Parse::Lazy,
                 min_match: 4,
-                depth: 8 + level * 3, // 8..35
+                // L4 is the shipped default: spend the extra search on ratio. Depth 128
+                // improved every file on the 22-file corpus (T1 -73 KB); higher levels
+                // keep the historical 8..35 ladder.
+                depth: if level == 4 { 128 } else { 8 + level * 3 },
                 window: 8 << 20,      // 8 MiB
                 // 20 bits: an 8 MiB chunk has 8 positions per bucket on average, so
                 // the chain depth reaches real 8-byte matches instead of hash

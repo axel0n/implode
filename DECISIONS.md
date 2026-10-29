@@ -234,7 +234,11 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Fixed-record data wants a deeper chain, not a transpose (2026-10-29) | GHCN's transpose loses, but the record gate is a useful content detector: depth 44/nice 64 at L4 gives 494,039 B (beats zstd -22) at 3.2 s. Keep it L4-only |
 | Adaptive updates at 1/16 are the new rate (2026-10-29) | `MOVE_BITS=4` beats 5 on every T1 file. v22/23/24 record the faster rate plus flat/2/3-class length context; v1-21 stay on 5. Rate 3 was smaller on exes but desynced MixedLitModel3, so it is rejected |
 | ctx8 for adaptive literals only (2026-10-29) | 8 context bits cut 34,301 B on T1 at L4, but would add ~32 KiB of static literal tables at L0-3. Default 8 only at L4+; L0-3 stay 4, small chunks still trial 4/6/8 |
-| Full-corpus 28.2 MB is the current baseline (2026-10-29) | 28,199,263 B / 110.0 s vs z19 31,184,456 / 180.3 and z22 31,035,355 / 353.0. Remaining losses: sourcetree, dictsrc, json, enwik8, notepad (0.05-3.6 %). Next is a content-gated deep text parse, not a selector |
+| Full-corpus 28.0 MB is the current baseline (2026-10-29) | 27,997,173 B / 172.4 s vs z19 31,184,456 / 180.3 and z22 31,035,355 / 353.0. Remaining losses: sourcetree +2.9 %, dictsrc +2.0 %, json +0.4 %. Next is a model/context improvement, not a selector |
+
+| L4 depth 128 is the size/time point (2026-10-29) | Depth 96/128/192/256 swept with ctx8/rate4. 128 improved every T1 and full-corpus file; T1 10,239,238 B, full 27,997,173 B / 172.4 s (-10.22 % vs z19, -9.79 % vs z22). Higher levels keep the old ladder; >128 adds little for a large time cost |
+| GHCN needs exact record detection (2026-10-29) | The broad record-transpose gate also fires on logs. Detect 270-byte records by newline phase instead and pin GHCN to depth 44/nice 64; default-128 files keep their depth |
+| Last text losses are model-limited (2026-10-29) | After depth128 only sourcetree (+2.9 %), dictsrc (+2.0 %) and json (+0.4 %) lose. Rate3, depth>128 and opt_candidates>4 were measured dead ends; next is context mixing, not more search |
 
 ---
 

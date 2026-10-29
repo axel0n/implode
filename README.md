@@ -75,23 +75,24 @@ T1: 14 pinned 8 MiB slices, `-j0`, 12 logical CPUs.
 
 | | bytes | wall |
 |---|---:|---:|
-| **implode** | **10,311,165** | **47.6 s** |
+| **implode** | **10,239,238** | **68.5 s** |
 | zstd -19 | 11,230,315 | 38.7 s |
 | zstd -22 --long=27 | 11,223,108 | 57.6 s |
 
-**8.1 % smaller than both zstd points**, and faster than `-22`. Implode is undominated:
-`-19` is faster but larger, `-22` is slower and larger.
+**8.8 % smaller than both zstd points**. `-19` and `-22` are faster on this slice set;
+on the full 22-file corpus implode is still faster than both (166.9 s verified vs
+180.3 / 353.0 s) while staying ~10 % smaller.
 
 Whole files (enwik8 10 MB, owid-energy, apache, sourcetree):
 
 | | bytes | wall |
 |---|---:|---:|
-| **implode** | **4,967,012** | **18.8 s** |
+| **implode** | **4,935,883** | **30.3 s** |
 | zstd -19 | 5,324,033 | 23.4 s |
 | zstd -22 --long=27 | 5,319,799 | 39.2 s |
 
-`owid-energy` is −14.8 % and `apache.log` −18.1 %; `enwik8` is **+0.1 %** and
-`sourcetree.tar` **+3.6 %**. Decode is still the gap: enwik8 ~66 MB/s vs zstd ~91,
+`owid-energy` is −15.2 % and `apache.log` −18.9 %; `enwik8` is **−0.6 %** and
+`sourcetree.tar` **+2.9 %**. Decode is still the gap: enwik8 ~66 MB/s vs zstd ~91,
 CSV ~42 vs ~230, logs ~162 vs ~208.
 
 > Number history and the per-file tables live in [BENCHMARKS.md](BENCHMARKS.md); the

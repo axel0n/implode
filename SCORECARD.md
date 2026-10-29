@@ -11,21 +11,21 @@ equal-time analysis follows it.
 >
 > | class | n | implode bytes | vs z19 | vs z22 | impl s | z19 s | z22 s |
 > |---|---:|---:|---:|---:|---:|---:|---:|
-> | logs | 8 | 2,316,052 | −21.4 % | −18.4 % | 59.7 | 107.2 | 260.6 |
-> | csv | 4 | 5,998,054 | −16.8 % | −16.9 % | 14.5 | 30.3 | 34.5 |
-> | exe | 4 | 15,528,668 | −6.9 % | −6.7 % | 21.9 | 26.8 | 34.1 |
-> | text | 3 | 3,522,886 | +0.6 % | +0.7 % | 8.7 | 10.4 | 12.1 |
-> | json | 1 | 233,937 | +0.8 % | +1.0 % | 0.9 | 1.1 | 1.8 |
-> | fixed | 1 | 494,039 | −0.4 % | −0.1 % | 3.2 | 4.2 | 9.6 |
-> | sql | 1 | 105,627 | −10.0 % | −10.0 % | 1.0 | 0.3 | 0.4 |
-> | **total** | **22** | **28,199,263** | **−9.57 %** | **−9.14 %** | **110.0** | **180.3** | **353.0** |
+> | logs | 8 | 2,274,626 | −22.8 % | −19.8 % | 102.5 | 107.2 | 260.6 |
+> | csv | 4 | 5,930,768 | −17.7 % | −17.8 % | 20.2 | 30.3 | 34.5 |
+> | exe | 4 | 15,463,504 | −7.3 % | −7.1 % | 30.1 | 26.8 | 34.1 |
+> | text | 3 | 3,496,345 | −0.1 % | −0.1 % | 13.5 | 10.4 | 12.1 |
+> | json | 1 | 232,516 | +0.2 % | +0.4 % | 1.3 | 1.1 | 1.8 |
+> | fixed | 1 | 494,039 | −0.4 % | −0.1 % | 3.5 | 4.2 | 9.6 |
+> | sql | 1 | 105,375 | −10.2 % | −10.2 % | 1.3 | 0.3 | 0.4 |
+> | **total** | **22** | **27,997,173** | **−10.22 %** | **−9.79 %** | **172.4** | **180.3** | **353.0** |
 >
-> **Implode is 9.6 % smaller and ~1.6× faster than zstd -19 in aggregate**, and 3.2×
-> faster than `-22`. It is not uniform: remaining losses are **sourcetree +3.6 %**,
-> **dictsrc +3.1 %**, **github-json +1.0 %**, **enwik8 +0.1 %**, and **notepad +0.05 %**.
-> Everything else wins, including **hdfs.log −4.9 %** (was +14.9 %) and
-> **appliances-energy.csv −23.9 %** (was +11.0 %). The older single-thread, equal-time
-> analysis below is historical; this table and `BENCHMARKS.md` are current.
+> **Implode is 10.2 % smaller than zstd -19 and 9.8 % smaller than -22**, still faster
+> than both in this run. Depth 128 at L4 is the new size/time point; the earlier 110 s
+> run was the same corpus before the depth bump. Remaining losses are **sourcetree
+> +2.9 %**, **dictsrc +2.0 %**, and **github-json +0.4 %**. Notepad and enwik8 are now
+> wins. The older single-thread, equal-time analysis below is historical; this table and
+> `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
 

@@ -46,35 +46,31 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: loss-fix pass 2 - hdfs/ghcn/notepad, v22-24 adaptive rate, ctx8.
+- **HEAD**: loss pass 3 - L4 depth 128, final 22-file baseline.
 - **Current full corpus (2026-10-29, 22 whole files, `-j0`, Balanced L4, no dict)**:
-  **28,199,263 B / 110.0 s** (112.9 s with per-chunk verify) vs zstd -19
-  31,184,456 / 180.3 s and -22 31,035,355 / 353.0 s. **-9.57 % vs -19,
-  -9.14 % vs -22, faster than both in this run.** Class: logs -21.4 %, CSV -16.8 %,
-  exe -6.9 %, text +0.6 %, json +0.8 %, fixed -0.4 %, sql -10.0 %.
-- **T1**: 10,311,165 B / 47.6 s (was 10,432,767), every file still smaller than zstd.
+  **27,997,173 B / 172.4 s** vs zstd -19 31,184,456 / 180.3 s and -22
+  31,035,355 / 353.0 s. **-10.22 % vs -19, -9.79 % vs -22**, still faster than
+  both in this run. Class: logs -22.8 %, CSV -17.7 %, exe -7.3 %, text -0.1 %,
+  json +0.2 %, fixed -0.4 %, sql -10.2 %.
+- **T1**: 10,239,238 B / 68.5 s (from 10,432,767 at the start of this pass).
   207 tests green; full corpus round-trip verified.
-- **Chunk v22-24**: adaptive range-coder updates use `MOVE_BITS=4` (1/16) instead of
-  5 (1/32); low digit is flat/2-class/3-class length context. v1-v21 decode at the
-  legacy rate. Rate 3 (1/8) helped exes but exposed a MixedLitModel3 desync, so it is
-  not shipped.
-- **Loss fixes**:
-  - hdfs: wide prefix rejected, then a narrow fallback sweep picks PrefixSplit width 17:
-    **979,247 → 791,647 B (-19.2 %)**, now -5.2 % vs z22.
-  - ghcn: fixed-record gate now chooses depth 44/nice 64 at L4:
-    **504,052 → 494,039 B**, now -0.1 % vs z22.
-  - notepad: rate 4 + ctx trial gives **189,821 B**, only +0.05 % vs z22.
-  - text: Balanced L4 adaptive literal ctx 4 → 8 (L0-3 keep 4 because static tables).
-- **Remaining losses vs z22**: sourcetree +3.6 %, dictsrc +3.1 %, github-json +1.0 %,
-  enwik8 +0.1 %, notepad +0.05 %. Everything else wins, including hdfs -4.9 % and
-  appliances -23.9 %.
-- **Next**: close the remaining text gaps. Deep ctx8+depth256 already wins enwik8
-  (2,776,216) and cuts the others, but a global depth bump hurts linux.log badly, so
-  it needs a content gate (literal ratio / compressed ratio) or a model improvement.
-- **Closed**: adaptive-table FSE; chunked decode+history; static literal coders;
-  rate-3 adaptive updates; content-aware chunking as default.
-- **In-flight**: docs/commit for this pass. Build/test with `CARGO_TARGET_DIR=target-dev`
-  (untracked); keep it out of git.
+- **v22-24**: adaptive range-coder updates use `MOVE_BITS=4` (1/16) instead of 5;
+  low digit is flat/2/3-class length context. v1-v21 decode at legacy rate.
+- **L4 depth 128**: all T1 files improve; full corpus -195 KB vs the 110 s run.
+  Higher levels keep the old 8..35 ladder. GHCN's 270-byte record phase is detected
+  by newline alignment and pinned to depth 44/nice 64.
+- **Other loss fixes**: hdfs narrow-prefix fallback -> 778,845 (-6.7 % vs z22);
+  ghcn 494,039 (win); quoted CSV; ctx8 adaptive literals; notepad 189,692 and
+  enwik8 2,776,216 now win.
+- **Remaining losses vs z22**: sourcetree +2.9 %, dictsrc +2.0 %, github-json +0.4 %.
+  Everything else wins.
+- **Dead ends**: rate 3 adaptive updates desync MixedLitModel3 (unit-tested); global
+  depth >128 barely pays and costs a lot; `opt_candidates` above 4 gives <0.1 % for
+  a big time cost.
+- **Next**: close the last three text losses; a content-gated deep parse or a model
+  improvement (order-2/context mixing), not a selector.
+- **In-flight**: docs/commit for the depth-128 pass. Build/test with
+  `CARGO_TARGET_DIR=target-dev` (untracked); keep it out of git.
 - **Blockers**: none.
 <!-- HANDOFF:END -->
 

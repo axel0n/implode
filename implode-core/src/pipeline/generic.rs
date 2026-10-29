@@ -195,6 +195,24 @@ fn decode_move_bits(version: u8) -> u32 {
     }
 }
 
+/// GHCN-style weather records: almost every newline ends a 270-byte record.
+/// The record gate's column test also fires on log files; the newline phase does not.
+fn is_270_record(data: &[u8]) -> bool {
+    if data.len() < 8 * 270 {
+        return false;
+    }
+    let (mut total, mut phased) = (0usize, 0usize);
+    for (i, &b) in data.iter().enumerate() {
+        if b == b'\n' {
+            total += 1;
+            if i % 270 == 269 {
+                phased += 1;
+            }
+        }
+    }
+    total > 0 && phased * 10 >= total * 9
+}
+
 /// v18 adaptive length/offset context split: a match at least this long is "long".
 const LEN_CTX_THRESHOLD: u32 = 16;
 
@@ -543,7 +561,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
             std::env::var("IMPLODE_LIT_CTX")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .map(|v: u32| v.min(8))
+                .map(|v: u32| v.min(11))
                 .unwrap_or(if level >= 4 { 8 } else { 4 }),
             true,
         ),
@@ -1157,13 +1175,11 @@ impl GenericTextBinaryPipeline {
         let mut params = parse_params(mode, self.level, total);
         params.filter = filter;
         params.threads = self.threads;
-        // Fixed-record data (GHCN) gets a cheaper optimum from a deeper chain than
-        // L4's default 20: depth 44/nice 64 is 493,547 B at 3.2 s, beating zstd -22
-        // (494,310) while L9's 35/64 costs 7.9 s. Keep this to L4 where it was measured.
-        if mode == Mode::Balanced
-            && self.level == 4
-            && crate::filters::record_transpose_gate(data).is_some()
-        {
+        // GHCN's fixed 270-byte weather records prefer 44/64 over L4's global 128:
+        // 494,039 B at 3.2 s, still beating zstd -22 (494,310), while depth 128 is
+        // noticeably worse on this shape. Keep this to L4 where it was measured.
+        if mode == Mode::Balanced && self.level == 4 && is_270_record(data) {
+            // GHCN's 270-byte weather records prefer 44/64 over the global L4 depth.
             params.mz.depth = 44;
             params.mz.nice_len = 64;
         }
