@@ -44,6 +44,10 @@ Notable changes, newest first. The container format is defined by
   literal context, one decode lookup per symbol. Forced by `IMPLODE_LIT_FSE=1`; not the
   default. First numbers: enwik8 +3.6 % bytes for 1.20× decode; owid-energy +2.3 % for
   1.53×. Golden `v20fse_text256k.vdx` pins the decoder.
+- **Block-adaptive FSE (chunk v21, backend 6) + trial.** Per-block 1/4/16 tables; best
+  16-context block variant is still +4.0 % on enwik8 and slower to decode. A per-chunk
+  trial (`IMPLODE_LIT_FSE_TRIAL`) never selects it. Logs gain ≤1.1× for +2.3-3.6 %, so
+  no decode-optimized mode ships. v21 golden added.
 
 Measured on T1 (14 files, `-m balanced -l 4 --dict none`): serial 10,471,797 B /
 122.9 s → auto 10,472,075 B / **44.1 s** (+278 B). zstd -19 is 11,230,315 B / 38.7 s

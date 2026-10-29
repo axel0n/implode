@@ -220,6 +220,16 @@ fn version_20_fse_literals_still_decode() {
     assert_eq!(back.as_slice(), want.as_slice(), "v20 FSE round trip diverged");
 }
 
+/// v21fseblocks_text256k.vdx pins block-adaptive FSE literals (backend tag 6, chunk
+/// v21). Forced by `IMPLODE_LIT_FSE=blocks`; not the default.
+#[test]
+fn version_21_block_fse_literals_still_decode() {
+    let file = include_bytes!("data/v21fseblocks_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v21 block FSE decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v21 block FSE round trip diverged");
+}
+
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
 /// fixed header + TLV + chunk table, version field 1): format generation 2
 /// readers must still accept it. Frozen with the last v1-writing encoder

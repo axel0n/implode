@@ -114,7 +114,7 @@ const LEN_DIRECT: usize = 64;
 /// Chunk payload version this encoder writes. 8: per-context Huffman literals. 9: modes
 /// byte, order-1 flag context. 10: modes byte, adaptive (range-coded) literals. Versions
 /// 1-9 still decode via the version gates in `decode_chunk`.
-const CHUNK_VERSION: u8 = 20;
+const CHUNK_VERSION: u8 = 21;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -166,6 +166,8 @@ const CHUNK_VERSION_LEN_CTX: u8 = 18;
 const CHUNK_VERSION_LEN_CTX3: u8 = 19;
 /// v20: tANS/FSE literal backend (experiment; forces flat length/offset context).
 const CHUNK_VERSION_FSE: u8 = 20;
+/// v21: block-adaptive FSE literals with per-block tables.
+const CHUNK_VERSION_FSE_BLOCKS: u8 = 21;
 
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
@@ -3122,6 +3124,8 @@ struct EncodedStreams {
     lit_mix3: bool,
     /// tANS/FSE literal backend (v20 experiment).
     lit_fse: bool,
+    /// Block-adaptive FSE literals with per-block tables (v21 experiment).
+    lit_fse_blocks: bool,
     /// 0 = flat (v17), 1 = two-class (v18), 2 = three-class (v19).
     len_ctx: u8,
     len_adapt: bool,
@@ -3269,8 +3273,13 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
     let mut out = Vec::with_capacity(seqs.len() * 2);
     let mut lit_huffman = false;
     let mut huff_tables: Vec<u8> = Vec::new();
-    let force_fse = std::env::var_os("IMPLODE_LIT_FSE").is_some();
+    let fse_mode = std::env::var("IMPLODE_LIT_FSE").ok();
+    let force_fse = fse_mode.is_some();
+    let fse_blocks = fse_mode.as_deref() == Some("blocks");
+    let fse_trial = std::env::var_os("IMPLODE_LIT_FSE_TRIAL").is_some() && !force_fse;
     let mut lit_fse = false;
+    let mut lit_fse_blocks = false;
+    let mut fse_trial_win = false;
     let mut lit_adaptive = false;
     let mut lit_actx_exact = false;
     let mut lit_mix = false;
@@ -3551,14 +3560,35 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         put_varint(&mut nctx_bytes, (1usize << bits) as u64);
         // v20 experiment: tANS/FSE literals with the same per-context model tables.
         let mut fse_lit: Vec<u8> = Vec::new();
-        if force_fse && !lits.is_empty() {
-            let tables: Vec<crate::entropy::fse::FseTable> = models
-                .lit
-                .iter()
-                .map(|m| crate::entropy::fse::FseTable::new(m, 12))
-                .collect();
+        let mut fse_total = usize::MAX;
+        if (force_fse || fse_trial) && !lits.is_empty() {
             let syms: Vec<u8> = lits.iter().map(|&v| v as u8).collect();
-            fse_lit = crate::entropy::fse::encode(&syms, |i| &tables[ctx_of(lits[i])]);
+            if fse_blocks && force_fse {
+                let ctxs: Vec<u8> = lits.iter().map(|&v| ctx_of(v) as u8).collect();
+                let classes = std::env::var("IMPLODE_FSE_CLASSES")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(4)
+                    .clamp(1, 16);
+                let block = std::env::var("IMPLODE_FSE_BLOCK")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(256 << 10)
+                    .max(4096);
+                fse_lit = crate::entropy::fse::encode_blocks(&syms, &ctxs, classes, block);
+                fse_total = fse_lit.len() + nctx_bytes.len();
+            } else {
+                let tables: Vec<crate::entropy::fse::FseTable> = models
+                    .lit
+                    .iter()
+                    .map(|m| crate::entropy::fse::FseTable::new(m, 12))
+                    .collect();
+                fse_lit =
+                    crate::entropy::fse::encode(&syms, |i| &tables[ctx_of(lits[i])]);
+                let mut t = Vec::new();
+                models.write_lit(&mut t);
+                fse_total = fse_lit.len() + t.len() + nctx_bytes.len();
+            }
         }
         let rans_total = if rich_lits {
             usize::MAX
@@ -3571,8 +3601,10 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             huff.0.len() + huff.1.len() + nctx_bytes.len()
         };
         let adapt_total = adaptive_lit.len() + nctx_bytes.len();
-        if force_fse && !fse_lit.is_empty() {
+        fse_trial_win = fse_trial && fse_total < adapt_total;
+        if (force_fse || fse_trial_win) && !fse_lit.is_empty() {
             lit_fse = true;
+            lit_fse_blocks = force_fse && fse_blocks;
             lit_adaptive = false;
             lit_huffman = false;
             lit_mix = false;
@@ -3675,7 +3707,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
             best = i;
         }
     }
-    if force_fse {
+    if force_fse || fse_trial_win {
         best = 0;
     }
     use_len_ctx = best as u8;
@@ -3740,6 +3772,7 @@ fn encode(seqs: &[Seq], models: &Models, bits: u32, buf: &[u8], start: usize, st
         lit_mix,
         lit_mix3,
         lit_fse,
+        lit_fse_blocks,
         len_ctx: use_len_ctx,
         len_adapt,
         off_adapt,
@@ -3863,7 +3896,9 @@ fn assemble(
     dict_len: usize,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(streams.bytes.len() + 512);
-    out.push(if streams.lit_fse {
+    out.push(if streams.lit_fse_blocks {
+        Backend::FseBlocks as u8
+    } else if streams.lit_fse {
         Backend::Fse as u8
     } else {
         Backend::Rans as u8
@@ -3872,7 +3907,9 @@ fn assemble(
     // low-nibble stream, and the version is what tells the decoder to expect
     // it. Older versions stay readable. v18 is written only when the
     // match-length context actually won its per-chunk trial.
-    let version = if streams.lit_fse {
+    let version = if streams.lit_fse_blocks {
+        CHUNK_VERSION_FSE_BLOCKS
+    } else if streams.lit_fse {
         CHUNK_VERSION_FSE
     } else {
         CHUNK_VERSION_LEN_CTX - 1 + streams.len_ctx
@@ -3903,6 +3940,8 @@ fn assemble(
             // No literal tables: the adaptive model is rebuilt by the decoder.
         } else if streams.lit_huffman {
             out.extend_from_slice(&streams.huff_tables);
+        } else if streams.lit_fse_blocks {
+            // Per-block tables ride inside the literal stream.
         } else {
             for m in &models.lit {
                 m.write(&mut out);
@@ -4337,9 +4376,11 @@ struct Consumer<'a> {
     lit_mix3: bool,
     lit_huffman: bool,
     lit_fse: bool,
+    lit_fse_blocks: bool,
     lit_adaptive: bool,
     lit_dec: Option<RansDecoder<'a>>,
     lit_fse_dec: Option<crate::entropy::fse::FseDecoder<'a>>,
+    lit_fse_blocks_dec: Option<crate::entropy::fse::BlockFseDecoder<'a>>,
     lit_fse_tables: Vec<crate::entropy::fse::FseTable>,
     lit_bits: Option<HuffmanBitReader<'a>>,
     lit_adapt_model: Option<crate::entropy::rc::LitModel>,
@@ -4429,6 +4470,11 @@ impl Consumer<'_> {
                         .as_mut()
                         .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?;
                     self.lit_codecs[ctx].decode_one(r)?
+                } else if self.lit_fse_blocks {
+                    self.lit_fse_blocks_dec
+                        .as_mut()
+                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
+                        .decode(ctx as u8)?
                 } else if self.lit_fse {
                     let table = &self.lit_fse_tables[ctx];
                     self.lit_fse_dec
@@ -4681,9 +4727,13 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let mut lit_codecs: Vec<HuffmanCodec> = Vec::new();
     // v8 replaces the literal-model section with Huffman code tables.
     let lit_huffman = modes & MODE_LIT_HUFF != 0;
-    let lit_fse = backend == Backend::Fse;
+    let lit_fse_blocks = backend == Backend::FseBlocks;
+    let lit_fse = backend == Backend::Fse || lit_fse_blocks;
     if lit_fse && version < CHUNK_VERSION_FSE {
         return Err(Error::CorruptStream("FSE literals need chunk version 20".into()));
+    }
+    if lit_fse_blocks && version < CHUNK_VERSION_FSE_BLOCKS {
+        return Err(Error::CorruptStream("block FSE literals need chunk version 21".into()));
     }
     let lit_adaptive = modes & MODE_LIT_ADAPT != 0;
     let len_adapt = modes & MODE_LEN_ADAPT != 0;
@@ -4715,6 +4765,8 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         let (codecs, rest) = deserialize_tables(p, n_ctx)?;
         lit_codecs = codecs;
         p = rest;
+    } else if lit_fse_blocks {
+        // Tables ride per block inside the literal stream.
     } else {
         lit_models = Vec::with_capacity(n_ctx);
         for _ in 0..n_ctx {
@@ -4872,18 +4924,23 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         }
         None
     };
-    let lit_fse_dec = if lit_fse {
+    let lit_fse_dec = if lit_fse && !lit_fse_blocks {
         Some(crate::entropy::fse::FseDecoder::new(lit_bytes)?)
     } else {
         None
     };
-    let lit_fse_tables: Vec<crate::entropy::fse::FseTable> = if lit_fse {
+    let lit_fse_tables: Vec<crate::entropy::fse::FseTable> = if lit_fse && !lit_fse_blocks {
         lit_models
             .iter()
             .map(|m| crate::entropy::fse::FseTable::new(m, 12))
             .collect()
     } else {
         Vec::new()
+    };
+    let lit_fse_blocks_dec = if lit_fse_blocks {
+        Some(crate::entropy::fse::BlockFseDecoder::new(lit_bytes)?)
+    } else {
+        None
     };
     // v8 literal stream: a Huffman bit stream decoded one symbol at a time, with the
     // codec chosen by the same `lit_ctx` the encoder used.
@@ -4968,9 +5025,11 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         lit_mix3,
         lit_huffman,
         lit_fse,
+        lit_fse_blocks,
         lit_adaptive,
         lit_dec,
         lit_fse_dec,
+        lit_fse_blocks_dec,
         lit_fse_tables,
         lit_bits,
         lit_adapt_model,

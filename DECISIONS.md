@@ -111,6 +111,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | v19 three-class context + combined trial (2026-10-28) | Versions 17/18/19 = flat/2-class/3-class. The trial compares the combined length+offset footprint (fixes iem +244), and 3-class (short <8, med 8-31, long ≥32) adds 1,411 B. Small chunks ≤512 KiB trial lit_ctx 4/6/8 and class/mix/mix3; notepad −2,114 B. T1 total 10,433,144 B, 228 tests green. |
 | 12 parse windows (2026-10-28) | `PARALLEL_WINDOW_MAX` 8 → 12 on a 12-thread machine: T1 L4 10,433,144 → 10,432,767 B and 51.9 → 46.3 s. Each window still ≥256 KiB and history/rep repair unchanged. |
 | FSE literal prototype (2026-10-29) | tANS/FSE backend tag 5, chunk v20, per-context rANS model tables, forced by `IMPLODE_LIT_FSE`. Decode 1.2-1.5× but bytes +2.3 % (CSV) to +13.5 % (small exe). Not default; needs richer contexts/table updates before it can compete with mix3. |
+| FSE block adaptation/context/trial (2026-10-29) | v21 backend 6 adds per-block tables; 16 contexts is best but still +4.0 % enwik8 / +2.1 % owid vs static FSE and slower decode. `IMPLODE_LIT_FSE_TRIAL` never selects FSE. Logs +2.3-3.6 % for ≤1.1× decode, so no decode mode. FSE needs adaptive table updates, not partitioning. |
 
 ---
 

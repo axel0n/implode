@@ -6,6 +6,47 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (2): FSE block adaptation, contexts, triage — all four measured
+
+Follow-up to the first FSE prototype (enwik8 +3.64 %, owid +2.29 %, decode 1.20-1.53×).
+
+**1. Block-adaptive tables.** Per 256K-literal block, carry 1/4/16 context tables
+(backend 6, v21). Compared with static single-table FSE:
+
+| file | static FSE | block 1 ctx | block 4 ctx | block 16 ctx |
+|---|---:|---:|---:|---:|
+| enwik8-8m (default 2,378,318) | 2,464,913 | 2,575,751 | 2,513,046 | **2,474,212** |
+| owid (default 1,869,834) | 1,912,732 | 1,946,887 | 1,912,733 | **1,909,189** |
+
+Block tables never beat static FSE on text and only −3.5 KB on CSV; decode got slower
+(enwik8 115 ms vs 104 ms; owid 150 ms vs 137 ms). Table overhead and cold per-block starts
+eat the adaptation.
+
+**2. Contexts that pay.** 16 contexts is the best block setting and is still **+4.0 %** on
+enwik8 and **+2.1 %** on owid. No context split tested pays: the static matched/class
+splits lost, and block contexts lose to table cost.
+
+**3. Per-chunk trial.** `IMPLODE_LIT_FSE_TRIAL=1` now competes FSE against mix3 and picks
+it only when strictly smaller, forcing flat length/offset if it wins. It never wins on
+enwik8, owid or notepad: output stayed v17/18 with identical bytes, for ~3 % encode
+overhead. Safe to leave as a measurement path.
+
+**4. Logs/repetitive.** FSE on the logs:
+
+| file | default | FSE | size | decode |
+|---|---:|---:|---:|---:|
+| apache.log | 168,111 | 174,089 | +3.6 % | 236 → 242 MB/s (1.03×) |
+| linux.log | 120,086 | 124,060 | +3.3 % | 189 → 208 MB/s (1.10×) |
+| mac.log | 258,794 | 264,798 | +2.3 % | 243 → 241 MB/s (0.99×) |
+
+No decode-optimized mode: FSE pays 2-4 % bytes for ≤1.1× on logs, where decode is
+dominated by match copies, not literals.
+
+**Verdict:** FSE's decode path is real, but static/block tables cannot match mix3 on
+bytes, and logs gain almost nothing. Shipping it would need **adaptive table updates**
+with cheap deltas, or a different context model, not more table partitioning. v20/v21
+decode paths are pinned by goldens; default output unchanged. 233 tests green.
+
 ## 2026-10-29: first tANS/FSE literal prototype — faster decode, worse bytes
 
 Built a real tANS/FSE literal backend (`src/entropy/fse.rs`): one 12-bit table per literal

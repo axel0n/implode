@@ -120,7 +120,7 @@ implode compress file.txt --dict prose  # docs/markdown
 
 The `.vdx` wire format is defined by the code: `implode-core/src/format.rs` (container,
 `FORMAT_VERSION = 2`) and `implode-core/src/pipeline/generic.rs` (chunk payload versions
-v1–v20; v20 is the experimental FSE literal backend, off by default). Backward
+v1–v21; v20/v21 are the experimental FSE literal backends, off by default). Backward
 compatibility is a hard invariant — older files must always decode.
 The normative description is [`docs/FORMAT.md`](docs/FORMAT.md).
 

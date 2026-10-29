@@ -36,6 +36,9 @@ pub enum Backend {
     Huff = 3,
     /// tANS/FSE literals with the rANS model tables (v20 experiment).
     Fse = 5,
+    /// Block-adaptive tANS/FSE literals; each block carries its own per-context tables
+    /// (v21 experiment).
+    FseBlocks = 6,
 }
 
 impl Backend {
@@ -46,6 +49,7 @@ impl Backend {
             1 => Ok(Backend::Rans),
             3 => Ok(Backend::Huff),
             5 => Ok(Backend::Fse),
+            6 => Ok(Backend::FseBlocks),
             other => Err(crate::Error::CorruptStream(match other {
                 2 => "chunk uses an entropy backend this build does not implement".into(),
                 _ => "unknown entropy backend tag".into(),
@@ -61,6 +65,7 @@ impl Backend {
             Backend::Arith => "arith",
             Backend::Huff => "huff",
             Backend::Fse => "fse",
+            Backend::FseBlocks => "fse-blocks",
         }
     }
 }
