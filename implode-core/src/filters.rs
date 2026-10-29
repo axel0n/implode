@@ -934,14 +934,30 @@ pub fn even_odd_gate(data: &[u8]) -> Option<Filter> {
     }
 }
 
+/// Every comma-separated field is `"..."` with no quote or comma inside. The
+/// split already guarantees no comma inside a field; this rejects escaped
+/// quotes and mixed quoting.
+fn simple_quoted_row(line: &[u8]) -> bool {
+    for field in line.split(|&b| b == b',') {
+        let field = field.strip_suffix(b"\r").unwrap_or(field);
+        if field.len() < 2 || field[0] != b'"' || field[field.len() - 1] != b'"' {
+            return false;
+        }
+        if field[1..field.len() - 1].contains(&b'"') {
+            return false;
+        }
+    }
+    true
+}
+
 /// Parse the CSV layout of a chunk: `(head, rows, cols, tail)`.
 ///
 /// The first line is always `head` (a mid-line chunk start must not be split),
 /// and the bytes after the last newline are `tail` (the next chunk owns the
 /// rest of that row). Every line in between must be complete and have the same
-/// field count. Quoted fields and NUL bytes are rejected: the first can contain
-/// commas (which would break the field split) and the second is the column
-/// separator.
+/// field count. NUL bytes are rejected because NUL is the column separator.
+/// Simple fully-quoted rows are accepted (see [`simple_quoted_row`]); quoted
+/// fields containing commas cannot be split safely and are rejected.
 fn csv_layout(data: &[u8]) -> Option<(usize, usize, usize, usize)> {
     let first_nl = data.iter().position(|&b| b == b'\n')?;
     let last_nl = data.iter().rposition(|&b| b == b'\n')?;
@@ -951,9 +967,14 @@ fn csv_layout(data: &[u8]) -> Option<(usize, usize, usize, usize)> {
     let head = first_nl + 1;
     let tail = data.len() - (last_nl + 1);
     let region = &data[head..=last_nl];
-    if region.contains(&0) || region.contains(&b'"') {
+    if region.contains(&0) {
         return None;
     }
+    // Quoted CSVs are common (the UCI appliances file is entirely quoted). A
+    // simple quoted field has no comma or escaped quote inside, so splitting on
+    // commas still finds the true columns and the byte-preserving transpose is
+    // valid. Mixed quoted/unquoted rows stay rejected.
+    let quoted = region.contains(&b'"');
     let mut rows = 0usize;
     let mut cols = 0usize;
     let mut start = 0usize;
@@ -963,6 +984,9 @@ fn csv_layout(data: &[u8]) -> Option<(usize, usize, usize, usize)> {
         }
         let line = &region[start..i];
         let n = line.iter().filter(|&&c| c == b',').count() + 1;
+        if quoted && !simple_quoted_row(line) {
+            return None;
+        }
         if rows == 0 {
             if n < 2 || n > 512 {
                 return None;
@@ -1847,6 +1871,29 @@ mod tests {
     fn csv_transpose_gate_rejects_ragged_and_quoted() {
         assert!(csv_layout(b"a,b\n1,2\n3\n").is_none());
         assert!(csv_layout(b"a,b\n\"x,y\",2\n3,4\n").is_none());
+        // Mixed quoting is not the simple shape the byte-preserving transpose
+        // understands.
+        assert!(csv_layout(b"a,b\n\"1\",2\n\"3\",4\n").is_none());
+    }
+
+    #[test]
+    fn csv_transpose_round_trips_simple_quoted_rows() {
+        let data = b"h1,h2\r\n\"a\",\"b\"\r\n\"c,not-here\",\"d\"\r\n";
+        // The embedded comma above is inside a quote but still splits into an
+        // extra field, so this row is correctly rejected.
+        assert!(csv_layout(data).is_none());
+
+        let data = b"h1,h2\r\n\"a\",\"b\"\r\n\"c\",\"d\"\r\n\"e\",\"f\"\r\n";
+        let (head, rows, cols, tail) = csv_layout(data).expect("simple quoted layout");
+        let f = Filter::CsvTranspose {
+            head: head as u32,
+            rows: rows as u32,
+            cols: cols as u32,
+            tail: tail as u32,
+        };
+        let t = f.apply(data);
+        assert_eq!(t.len(), data.len());
+        assert_eq!(f.undo(&t).unwrap(), data);
     }
 
     #[test]

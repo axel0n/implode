@@ -1,7 +1,8 @@
 # Implode scorecard
 
-Where Implode actually stands against zstd and xz. Single thread, no dictionary, pinned
-corpus, **equal compression time**. Plain numbers, no spin.
+Where Implode actually stands against zstd and xz. No dictionary, pinned corpus, plain
+numbers. The current table is the shipped multi-thread encoder; the older single-thread,
+equal-time analysis follows it.
 
 > **2026-10-29 full re-baseline (current).** 22 whole files: the 19 pinned structured
 > files plus the text trio. Shipped `-j0` (12 threads), Balanced L4, no dict,
@@ -10,22 +11,23 @@ corpus, **equal compression time**. Plain numbers, no spin.
 >
 > | class | n | implode bytes | vs z19 | vs z22 | impl s | z19 s | z22 s |
 > |---|---:|---:|---:|---:|---:|---:|---:|
-> | logs | 8 | 2,520,005 | −14.4 % | −11.2 % | 64.6 | 90.7 | 211.7 |
-> | csv | 4 | 6,453,986 | −10.5 % | −10.5 % | 18.8 | 30.2 | 31.6 |
-> | exe | 4 | 15,889,738 | −4.8 % | −4.5 % | 51.9 | 35.3 | 40.8 |
-> | text | 3 | 3,549,981 | +1.4 % | +1.5 % | 7.8 | 7.7 | 9.6 |
-> | json | 1 | 236,264 | +1.8 % | +2.0 % | 1.1 | 0.8 | 1.4 |
-> | fixed | 1 | 504,052 | +1.6 % | +2.0 % | 3.8 | 2.3 | 3.0 |
-> | sql | 1 | 108,036 | −8.0 % | −8.0 % | 1.4 | 0.3 | 0.4 |
-> | **total** | **22** | **29,262,062** | **−6.16 %** | **−5.71 %** | **149.4** | **167.3** | **298.5** |
+> | logs | 8 | 2,499,888 | −15.1 % | −11.9 % | 84.7 | 107.2 | 260.6 |
+> | csv | 4 | 6,018,583 | −16.5 % | −16.6 % | 23.5 | 30.3 | 34.5 |
+> | exe | 4 | 15,889,738 | −4.8 % | −4.5 % | 40.3 | 26.8 | 34.1 |
+> | text | 3 | 3,549,981 | +1.4 % | +1.5 % | 10.0 | 10.4 | 12.1 |
+> | json | 1 | 236,264 | +1.8 % | +2.0 % | 1.4 | 1.1 | 1.8 |
+> | fixed | 1 | 504,052 | +1.6 % | +2.0 % | 4.3 | 4.2 | 9.6 |
+> | sql | 1 | 108,036 | −8.0 % | −8.0 % | 1.5 | 0.3 | 0.4 |
+> | **total** | **22** | **28,806,542** | **−7.63 %** | **−7.18 %** | **165.7** | **180.3** | **353.0** |
 >
-> **Implode is smaller and faster than zstd -19 in aggregate**, and 2× faster than
-> `-22`. It is not uniform: **appliances-energy.csv +11.0 %** and **hdfs.log +17.1 %**
-> are the two biggest losses; dictsrc +4.3 %, sourcetree +5.3 %, notepad +1.9 %,
-> ghcn +2.0 %, github-json +2.0 %, enwik8 +0.7 %. On the winning side are the other
-> logs (−14 to −54 %), owid CSVs (−14 to −16 %), and the exe set (−2.4 to −8.9 %).
-> The older single-thread, equal-time analysis below is historical; this table and
-> `BENCHMARKS.md` are current.
+> **Implode is smaller and faster than zstd -19 in aggregate**, and 2.1× faster than
+> `-22`. It is not uniform: **hdfs.log +14.9 %** is now the only double-digit loss;
+> sourcetree +5.3 %, dictsrc +4.3 %, ghcn +2.0 %, github-json +2.0 %, notepad +1.9 %,
+> enwik8 +0.7 %. The quoted-CSV transpose fixed the former worst case:
+> **appliances-energy.csv is now −23.8 %** instead of +11.0 %. Other logs
+> (−15 to −54 %), the owid CSVs (−15 to −16 %), and the exe set (−2.4 to −8.9 %)
+> remain the winning side. The older single-thread, equal-time analysis below is
+> historical; this table and `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
 

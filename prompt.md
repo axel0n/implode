@@ -1,4 +1,4 @@
-﻿# Implode Engine — Agent Mission (single source of truth)
+# Implode Engine — Agent Mission (single source of truth)
 
 > You are the engineer for **Implode**, a Rust LZ + rANS compression engine that writes the
 > `.vdx` container. Your job is not to "try ideas." Your job is to make the best general
@@ -46,69 +46,34 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: windowed parallel DP + one-chunk planner (this commit).
-- **Measured truth (T1, 8 MiB slices, L4, no dict)**:
-  **auto `-j0` 10,432,767 B / 46.3 s** (literal ctx trials, v19 length/offset context,
-  12 parse windows); serial `-j1` is the same bytes at ~123 s. zstd -19 11,230,315 /
-  38.7 s; zstd -22 --long=27 11,223,108 / 57.6 s. **Equal-time win vs zstd on T1**:
-  at implode's time -22 is ineligible and -19 is ~7.6 % bigger; -22 is ~7.5 % bigger
-  and slower outright.
-- **Whole-file T2** (enwik8, owid-energy, apache, sourcetree; `-j0`): 5,017,641 B /
-  21.7 s vs zstd -22 5,319,799 / 23.4 s → **−5.7 % and faster**. With ctx 4 enwik8
-  improved to +0.54 % vs -22; sourcetree is +5.5 %; owid-energy −13.9 %, apache −16.5 %.
-- **What landed this session**: filter trials at L0 (241.7 → 180.4 s, bytes identical);
-  Q2-gated Q3 (180.4 → 130.3 s, +0.104 %); then windowed DP + final-encode thread fix +
-  one-chunk planner (130.3 → 44.1 s, +278 B). The DP now uses the workers; `-j1` is
-  byte-identical to before. 226 tests green.
-- **Measured and not shipped**: block-selective DP (uniform gain), reduced probe sets,
-  256 KiB DP blocks, multi-hash top-K (neutral), hash width 21/22 (real serial win on
-  text, deferred for per-window table memory — revisit with shared/trimmed heads).
-- **Decode (2026-10-28)**: single-chunk decode now uses the metadata pipe in both the
-  buffer and streaming APIs. enwik8 0.243 → 0.151 s (1.61×, 66 MB/s), owid 0.271 →
-  0.219 s (1.23×), apache 0.070 → 0.064 s. No wire/ratio change. Remaining gap vs
-  zstd -22: enwik8 1.4×, CSV 5.5×, logs 1.3×; consume is ~74 % of decode, so the
-  literal coder is the next decode step.
-- **Static literal coders rejected (2026-10-28)**: forcing Huffman/rANS on dense streams
-  costs +10.7 %/+4.2 % bytes on enwik8 and +2.7 % on CSV for only 1.0-1.5× decode; the
-  CSV stays ~4× behind zstd. `IMPLODE_LIT_STATIC=huff|rans` is the measurement knob.
-  A v18 has to keep the adaptive model or change the decode structure, not swap coders.
-- **Content-aware chunking rejected as default (2026-10-28)**: 8 chunks give logs
-  335 MB/s decode (beats zstd 208) for +2.8 % and CSV 111 MB/s for +2.9 %, but
-  `android.log` loses +53 % (long-range matches) and fails the size gate; C2 also
-  forbids the CSV default cost. `--max-speed -jN` remains the opt-in.
-- **Adaptive literal depth probed (2026-10-28)**: `IMPLODE_LIT_ADAPT=class|mix` costs
-  +3.0 %/+0.72 % on text for no decode gain, and +2.3 %/+0.88 % on CSV for 1.36×/1.20×
-  (still 4-5× behind zstd). mix3 stays; the per-bit range loop, not the model count,
-  is the decoder cost.
-- **Tar split measured, dead (2026-10-28)**: full-chunk L0 trial on sourcetree was
-  154,538 → 154,522 B (−16 B); headers already match at 512-byte stride and member data
-  is contiguous. Reverted, including the v18 bump. sourcetree's +5.5 % is entropy coding.
-- **Matched-context rANS v18 rejected (2026-10-28)**: 2*n_ctx static tables were
-  +12-24 % on the literal stream and the forced path did not round-trip; reverted with
-  backend tag 4 and v18. mix3's edge is adaptive bit modelling, not a context split.
-- **v18/v19 context + small-chunk trials landed (2026-10-28)**: flat/2-class/3-class
-  chosen on the combined length+offset footprint; v19 adds short/medium/long. Chunks
-  ≤512 KiB trial literal bits 4/6/8 and class/mix/mix3. T1 10,433,144 B (−3,820 from
-  v18); notepad −2,114. Goldens v18 (owid1m) + v19 (github); 228 tests green.
-- **Steps 1-6 done (2026-10-28)**: combined trial, v19 three-class context, small-chunk
-  literal trials, 12 parse windows. T1 10,432,767 B / 46.3 s; 228 green.
-- **FSE block/context/trial results (2026-10-29)**: v21 block-adaptive tables (1/4/16
-  contexts) never beat static FSE on text; best 16-ctx is +4.0 % enwik8 / +2.1 % owid
-  and slower decode. `IMPLODE_LIT_FSE_TRIAL` never selects FSE. Logs: +2.3-3.6 % bytes
-  for ≤1.1× decode. No decode mode ships. v20/v21 goldens pin the decoders; 233 tests.
-  Next FSE design must be **adaptive table updates with cheap deltas**, not block
-  partitioning.
-- **Full SCORECARD re-baseline (2026-10-29)**: 22 whole files, shipped `-j0` vs zstd
-  `-T12`: **29,262,062 B / 149.4 s** vs z19 31,184,456 / 167.3 s and z22 31,035,355 /
-  298.5 s. Smaller and faster than -19 in aggregate. Worst losses: appliances-energy
-  +11.0 %, hdfs +17.1 %; text/small +1.4 to +5.3 %.
-- **Next**: ML/portfolio selector, but its first step — the oracle config grid — is
-  parked in IDEAS.md. Adaptive-table FSE is dead (2M blocks still 2,464,930 vs mix3
-  2,378,318); chunked decode+history cannot pay for its own prefixes. Without the
-  oracle, there is no evidence a selector has >0.5 % headroom.
-- **In-flight**: none (tree clean after commit).
-- **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
-  TEMP target dir; keep `target-dev/` out of git.
+- **HEAD**: loss-fix pass after the oracle study (quoted CSV + wide-prefix guard).
+- **Current full corpus (2026-10-29, 22 whole files, `-j0`, Balanced L4, no dict)**:
+  **28,806,542 B / 165.7 s** vs zstd -19 31,184,456 / 180.3 s and -22 31,035,355 /
+  353.0 s. **-7.63 % vs -19, -7.18 % vs -22, faster than both in this run.** Class:
+  logs -15.1 %, CSV -16.5 %, exe -4.8 %, text +1.4 %, json +1.8 %, fixed +1.6 %,
+  sql -8.0 %. This supersedes the earlier 29,262,062 B / 149.4 s baseline.
+- **T1 unchanged**: 10,432,767 B / 46.3 s (last gate 73 s under host load, bytes
+  identical). zstd -19 11,230,315, -22 11,223,108. 234 tests green.
+- **Oracle says no ML**: 22-file grid of default L4, L4+auto dict, L6, L9 (≤12 MiB),
+  Max L2 (≤8 MiB) gives size oracle **29,165,548 (-0.33 %)** and time-aware oracle
+  **29,199,803 (-0.21 %)**, below the 0.5 % bar. Best cells were mostly slower levels
+  (ghcn L9 -3.08 %, dictsrc auto -2.42 %); no portfolio selector.
+- **Wide-prefix fix**: `hdfs.log` picked PrefixTranspose width 48 on the L0/L3 sample
+  and lost 20,117 B at L4. Filters wider than 32 now target-confirm on 128 KiB at the
+  real level; hdfs **979,247 → 959,130 (-2.05 %)**, T1 byte-neutral.
+- **Quoted-CSV fix**: `appliances-energy.csv` is fully quoted, so the CSV gate rejected
+  it. Simple fully-quoted rows (no embedded comma/escaped quote) now transpose:
+  **1,388,299 → 952,896 B (-31.4 %)**, round-trip SHA-verified; now **-23.8 % vs
+  zstd -22** instead of +11.0 %.
+- **Remaining losses vs z22**: hdfs +14.9 % (the only double-digit one), sourcetree
+  +5.3 %, dictsrc +4.3 %, ghcn/json +2.0 %, notepad +1.9 %, enwik8 +0.7 %. Next work
+  is hdfs log shape/long-match coverage and text entropy/dicts, not selector tuning.
+- **Closed**: adaptive-table FSE (2M blocks 2,464,930 vs mix3 2,378,318); chunked
+  decode+history cannot pay for per-chunk prefixes; static literal coders lose bytes;
+  content-aware chunking fails android's size gate. `--max-speed -jN` remains opt-in.
+- **In-flight**: docs/commit for the loss fix. Build/test with
+  `CARGO_TARGET_DIR=target-dev` (untracked); keep it out of git.
+- **Blockers**: none.
 <!-- HANDOFF:END -->
 
 ---

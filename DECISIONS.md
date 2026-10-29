@@ -112,7 +112,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | 12 parse windows (2026-10-28) | `PARALLEL_WINDOW_MAX` 8 → 12 on a 12-thread machine: T1 L4 10,433,144 → 10,432,767 B and 51.9 → 46.3 s. Each window still ≥256 KiB and history/rep repair unchanged. |
 | FSE literal prototype (2026-10-29) | tANS/FSE backend tag 5, chunk v20, per-context rANS model tables, forced by `IMPLODE_LIT_FSE`. Decode 1.2-1.5× but bytes +2.3 % (CSV) to +13.5 % (small exe). Not default; needs richer contexts/table updates before it can compete with mix3. |
 | FSE block adaptation/context/trial (2026-10-29) | v21 backend 6 adds per-block tables; 16 contexts is best but still +4.0 % enwik8 / +2.1 % owid vs static FSE and slower decode. `IMPLODE_LIT_FSE_TRIAL` never selects FSE. Logs +2.3-3.6 % for ≤1.1× decode, so no decode mode. FSE needs adaptive table updates, not partitioning. |
-| Full SCORECARD re-baseline (2026-10-29) | 22 whole files at shipped `-j0` vs zstd `-T12`: 29,262,062 B / 149.4 s vs z19 31,184,456 / 167.3 s and z22 31,035,355 / 298.5 s. Aggregate smaller and faster than -19; per-file losses remain (appliances +11 %, hdfs +17 %, text/small +2-5 %). |
+| Full SCORECARD re-baseline (2026-10-29, superseded) | 22 whole files at shipped `-j0` vs zstd `-T12`: 29,262,062 B / 149.4 s vs z19 31,184,456 / 167.3 s and z22 31,035,355 / 298.5 s. Superseded by the loss-fix pass: 28,806,542 B / 165.7 s, appliances now -23.8 % vs z22, hdfs +14.9 %. |
 
 ---
 
@@ -224,6 +224,11 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Dict ids are append-only (2026-10-10) | Shipped id 4 `rust` (128 KiB, fresh-gate trained on Rust sources): auto picks it on text (C10 → 4.9%), none on rep. Built-ins 1–3 bytes frozen; trainer nondeterminism (RandomState order) noted — shipped dicts are snapshots |
 | Speed needs structure, not knobs (2026-10-10) | C6-text ✅ 1.93× but rep 2.64× / balanced-text 2.76×. Fast-rep profile shows no dominant phase (walk/consume/other spread, ~287 ns/iter). #28 probes miss L0 paths entirely. Ranked: #61 sharding, #63 pipelining, insert-skipping (risky vs C2) |
 | Wire format has no standalone spec doc | `format.rs` (container v1) + `pipeline/generic.rs` (chunk v1–v6) are authoritative; `FORMAT.md` was materially stale and removed |
+
+| Oracle headroom is too small for a selector (2026-10-29) | 22-file grid over default L4, auto dict, L6, L9, Max L2: size oracle -0.33 %, time-aware oracle -0.21 %. Best cells are slower levels, not complementary configs. No ML/portfolio model; fix concrete shape losses instead |
+| Wide filters need target-level confirmation (2026-10-29) | hdfs PrefixTranspose width 48 won the L0/L3 sample and lost 20,117 B at L4. Only prefixes wider than 32 now confirm on 128 KiB at the target level; widths 16/24/32 are measured wins and skip it. hdfs -2.05 %, T1 byte-neutral |
+| Simple quoted CSV is transpose-safe (2026-10-29) | Fully quoted fields with no embedded comma/escaped quote still split correctly on commas and are length-preserving to transpose. Mixed/embedded-comma rows stay rejected. Appliances 1,388,299 → 952,896 B (-31.4 %) |
+| Data shape beats config choice (2026-10-29) | Oracle configs found <0.5 %; the quoted-CSV gate and wide-prefix confirmation found 31 % and 2 % on the two named losses. Next work is filter/parse shape coverage, not selector tuning |
 
 ---
 

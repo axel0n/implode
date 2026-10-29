@@ -885,7 +885,58 @@ const STAGE_B_SAMPLE: usize = 512 << 10;
 /// unproven). Both trials run the real chunk encoder, so headers and tables
 /// are compared apples-to-apples. Deterministic: same bytes, same verdict.
 /// Public so measurement harnesses can report production behavior.
+///
+/// A cheap greedy/lazy sample can misrank a filter at the target level: hdfs.log's
+/// wide prefix transform wins at L0/L3 and loses at L4. Wide prefixes therefore get
+/// one target-level confirmation on a 128 KiB sample before the verdict is accepted.
 pub fn trial_filter(
+    engine: &GenericTextBinaryPipeline,
+    slice: &[u8],
+    dict: &Dictionary,
+    mode: Mode,
+    level: u8,
+    total: usize,
+    candidates: Vec<Filter>,
+) -> Result<Filter> {
+    let chosen = trial_filter_inner(engine, slice, dict, mode, level, total, candidates)?;
+    let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
+    if trace {
+        eprintln!("filter chosen={chosen:?} wide={}", wide_prefix(&chosen));
+    }
+    if chosen.is_none() || level < 4 || !wide_prefix(&chosen) {
+        return Ok(chosen);
+    }
+    // Wide prefix transforms are the one shape that flips sign between the cheap trial
+    // and the DP: hdfs.log's width-48 transform wins on the sample and loses on the full
+    // chunk. Narrow widths (16/24/32) are the measured wins and are accepted directly.
+    const CONFIRM: usize = 128 << 10;
+    let sample = &slice[..slice.len().min(CONFIRM)];
+    let none = encode_chunk(engine, sample, dict, mode, level, 0, total, Filter::None)?;
+    let cand = encode_chunk(engine, sample, dict, mode, level, 0, total, chosen.clone())?;
+    if trace {
+        eprintln!(
+            "wide confirm sample={} none={} cand={}",
+            sample.len(),
+            none.payload.len(),
+            cand.payload.len()
+        );
+    }
+    if cand.payload.len() <= none.payload.len() {
+        Ok(chosen)
+    } else {
+        Ok(Filter::None)
+    }
+}
+
+fn wide_prefix(f: &Filter) -> bool {
+    match f {
+        Filter::PrefixSplit { width, .. } | Filter::PrefixTranspose { width, .. } => *width > 32,
+        Filter::Deint(inner) => wide_prefix(inner),
+        _ => false,
+    }
+}
+
+fn trial_filter_inner(
     engine: &GenericTextBinaryPipeline,
     slice: &[u8],
     dict: &Dictionary,

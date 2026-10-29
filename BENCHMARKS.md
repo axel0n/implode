@@ -6,6 +6,60 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (4): oracle says no ML; wide-prefix and quoted-CSV fixes
+
+**Oracle study (no ML).** Ran a usable-config grid on the same 22 whole files at `-j0`:
+Balanced L4 (default), L4 + `--dict auto`, L6, L9 on files ≤12 MiB, Max L2 on files
+≤8 MiB. Per-file best vs default:
+
+| file | default | best | config | gain | equal-time best |
+|---|---:|---:|---|---:|---|
+| ghcn | 504,052 | 488,530 | L9 | **-3.08 %** | 499,831 L6 |
+| dictsrc | 591,131 | 576,804 | auto dict | **-2.42 %** | 576,804 auto |
+| proxifier | 132,593 | 130,497 | L9 | -1.58 % | 132,127 L6 |
+| android | 507,778 | 500,953 | L9 | -1.34 % | 500,953 L9 |
+| apache | 168,111 | 166,247 | L9 | -1.11 % | 167,407 L6 |
+| linux | 120,086 | 118,861 | L9 | -1.02 % | 119,875 L6 |
+
+Aggregate **size oracle 29,165,548 vs 29,262,062 = -0.33 %**; time-aware oracle
+(configs within 110 % of default time) **29,199,803 = -0.21 %**. Both are below the
+0.5 % bar set for a portfolio selector, and the best cells are mostly just slower
+levels, so **ML/portfolio is not built**. The real losses were bugs/shape gaps, not
+config choice.
+
+**Fix 1: wide prefix split flips sign between sample and DP.** `hdfs.log` selected
+`PrefixTranspose { width: 48 }` on the 512 KiB L0/L3 filter trial, but the full L4 chunk
+was 979,247 B with it and **959,130 B without any filter**. Widths 16/24/32
+(linux/apache/mac) are genuine full-chunk wins. The chooser now target-confirms only
+wide prefixes (`width > 32`) on a 128 KiB sample at the real level; a losing wide filter
+falls back to `none`. hdfs: **979,247 → 959,130 (-2.05 %)**. T1 bytes are unchanged
+(10,432,767) and narrow-prefix files pay no confirmation cost.
+
+**Fix 2: fully quoted CSVs were rejected outright.** `appliances-energy.csv` is 100 %
+quoted and has no embedded commas, but `csv_layout` rejected every `"`; the CSV
+transpose was never a candidate. The gate now accepts rows where every comma-separated
+field is `"..."` (no embedded comma or escaped quote, CRLF tolerated); embedded-comma
+and mixed-quoted rows still reject. The existing byte-preserving transpose then works:
+**1,388,299 → 952,896 B (-31.4 %)**, round-trip SHA-verified. At 952,896 B it is
+**-23.8 % vs zstd -22** (1,249,936) instead of +11.0 %.
+
+**Current full 22-file table** (same run, `-j0`, Balanced L4, no dict; zstd `-T12`):
+
+| class | n | implode | vs z19 | vs z22 | impl s | z19 s | z22 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| logs | 8 | 2,499,888 | -15.1 % | -11.9 % | 84.7 | 107.2 | 260.6 |
+| csv | 4 | 6,018,583 | -16.5 % | -16.6 % | 23.5 | 30.3 | 34.5 |
+| exe | 4 | 15,889,738 | -4.8 % | -4.5 % | 40.3 | 26.8 | 34.1 |
+| text | 3 | 3,549,981 | +1.4 % | +1.5 % | 10.0 | 10.4 | 12.1 |
+| json | 1 | 236,264 | +1.8 % | +2.0 % | 1.4 | 1.1 | 1.8 |
+| fixed | 1 | 504,052 | +1.6 % | +2.0 % | 4.3 | 4.2 | 9.6 |
+| sql | 1 | 108,036 | -8.0 % | -8.0 % | 1.5 | 0.3 | 0.4 |
+| **total** | **22** | **28,806,542** | **-7.63 %** | **-7.18 %** | **165.7** | **180.3** | **353.0** |
+
+Total moved **29,262,062 → 28,806,542 B (-455,520 B)**. Remaining losses are hdfs
++14.9 % vs z22, sourcetree +5.3 %, dictsrc +4.3 %, and sub-2 % on the small text/json/
+fixed files. 234 tests green; appliances/hdfs/mac round-trip SHA-verified.
+
 ## 2026-10-29 (3): full SCORECARD re-baseline — 22 whole files
 
 Method: 19 pinned structured files + text trio, whole files, shipped `-j0` (12 threads),
