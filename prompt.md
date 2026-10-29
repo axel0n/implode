@@ -98,9 +98,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   for ≤1.1× decode. No decode mode ships. v20/v21 goldens pin the decoders; 233 tests.
   Next FSE design must be **adaptive table updates with cheap deltas**, not block
   partitioning.
-- **Next**: (a) adaptive-update FSE; (b) decode chunk+history (logs already win at 8
-  chunks; recover android); (c) text +0.54 % vs -22 on enwik8; sourcetree/dictsrc are
-  entropy-coder gaps.
+- **Full SCORECARD re-baseline (2026-10-29)**: 22 whole files, shipped `-j0` vs zstd
+  `-T12`: **29,262,062 B / 149.4 s** vs z19 31,184,456 / 167.3 s and z22 31,035,355 /
+  298.5 s. Smaller and faster than -19 in aggregate. Worst losses: appliances-energy
+  +11.0 %, hdfs +17.1 %; text/small +1.4 to +5.3 %.
+- **Next**: ML/portfolio selector, but its first step — the oracle config grid — is
+  parked in IDEAS.md. Adaptive-table FSE is dead (2M blocks still 2,464,930 vs mix3
+  2,378,318); chunked decode+history cannot pay for its own prefixes. Without the
+  oracle, there is no evidence a selector has >0.5 % headroom.
 - **In-flight**: none (tree clean after commit).
 - **Blockers**: none. Build/test with `CARGO_TARGET_DIR=target-dev` (untracked) or a
   TEMP target dir; keep `target-dev/` out of git.

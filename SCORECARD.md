@@ -3,16 +3,29 @@
 Where Implode actually stands against zstd and xz. Single thread, no dictionary, pinned
 corpus, **equal compression time**. Plain numbers, no spin.
 
-> **2026-10-27 update — the tables below predate the transform + DP work.** Current T1
-> (14 files, Balanced L4, no dict): **10,432,767 B / 46.3 s** at the shipped `-j0`
-> default (one chunk up to 32 MiB, 12 parse windows, literal ctx trials, v19
-> length/offset context), versus zstd -19 11,230,315 B /
-> 38.7 s and zstd -22 --long=27 11,223,108 B / 57.6 s. That is a **7.1 % size win at
-> equal (or lower) wall time** on T1, and whole-file T2 is **−5.7 % and faster in
-> aggregate** (enwik8 +0.97 %, sourcetree +5.5 %, owid-energy −13.9 %, apache −16.5 %).
-> The older single-thread, equal-time analysis below is kept for its method and for the
-> files where its verdict still holds; see `BENCHMARKS.md` 2026-10-27 for the current
-> measurements.
+> **2026-10-29 full re-baseline (current).** 22 whole files: the 19 pinned structured
+> files plus the text trio. Shipped `-j0` (12 threads), Balanced L4, no dict,
+> `--no-verify` for timing. Rivals: zstd `-T12` at `-19` and `--ultra -22 --long=27`.
+> Sizes are deterministic; times are process wall, so they include spawn.
+>
+> | class | n | implode bytes | vs z19 | vs z22 | impl s | z19 s | z22 s |
+> |---|---:|---:|---:|---:|---:|---:|---:|
+> | logs | 8 | 2,520,005 | −14.4 % | −11.2 % | 64.6 | 90.7 | 211.7 |
+> | csv | 4 | 6,453,986 | −10.5 % | −10.5 % | 18.8 | 30.2 | 31.6 |
+> | exe | 4 | 15,889,738 | −4.8 % | −4.5 % | 51.9 | 35.3 | 40.8 |
+> | text | 3 | 3,549,981 | +1.4 % | +1.5 % | 7.8 | 7.7 | 9.6 |
+> | json | 1 | 236,264 | +1.8 % | +2.0 % | 1.1 | 0.8 | 1.4 |
+> | fixed | 1 | 504,052 | +1.6 % | +2.0 % | 3.8 | 2.3 | 3.0 |
+> | sql | 1 | 108,036 | −8.0 % | −8.0 % | 1.4 | 0.3 | 0.4 |
+> | **total** | **22** | **29,262,062** | **−6.16 %** | **−5.71 %** | **149.4** | **167.3** | **298.5** |
+>
+> **Implode is smaller and faster than zstd -19 in aggregate**, and 2× faster than
+> `-22`. It is not uniform: **appliances-energy.csv +11.0 %** and **hdfs.log +17.1 %**
+> are the two biggest losses; dictsrc +4.3 %, sourcetree +5.3 %, notepad +1.9 %,
+> ghcn +2.0 %, github-json +2.0 %, enwik8 +0.7 %. On the winning side are the other
+> logs (−14 to −54 %), owid CSVs (−14 to −16 %), and the exe set (−2.4 to −8.9 %).
+> The older single-thread, equal-time analysis below is historical; this table and
+> `BENCHMARKS.md` are current.
 
 ## 0. The product modes, and the honest headline
 

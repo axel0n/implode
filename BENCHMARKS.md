@@ -6,6 +6,30 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-29 (3): full SCORECARD re-baseline — 22 whole files
+
+Method: 19 pinned structured files + text trio, whole files, shipped `-j0` (12 threads),
+Balanced L4, no dict, `--no-verify`. Rivals: zstd `-T12 -19` and
+`--ultra -22 --long=27`. This is a wall-clock comparison at the shipped thread count,
+not the old single-thread table.
+
+| class | n | implode | vs z19 | vs z22 | impl s | z19 s | z22 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| logs | 8 | 2,520,005 | −14.4 % | −11.2 % | 64.6 | 90.7 | 211.7 |
+| csv | 4 | 6,453,986 | −10.5 % | −10.5 % | 18.8 | 30.2 | 31.6 |
+| exe | 4 | 15,889,738 | −4.8 % | −4.5 % | 51.9 | 35.3 | 40.8 |
+| text | 3 | 3,549,981 | +1.4 % | +1.5 % | 7.8 | 7.7 | 9.6 |
+| json | 1 | 236,264 | +1.8 % | +2.0 % | 1.1 | 0.8 | 1.4 |
+| fixed | 1 | 504,052 | +1.6 % | +2.0 % | 3.8 | 2.3 | 3.0 |
+| sql | 1 | 108,036 | −8.0 % | −8.0 % | 1.4 | 0.3 | 0.4 |
+| **total** | **22** | **29,262,062** | **−6.16 %** | **−5.71 %** | **149.4** | **167.3** | **298.5** |
+
+Aggregate: **smaller and faster than zstd -19**, and ~2× faster than -22. Big losses:
+`appliances-energy.csv` +11.0 %, `hdfs.log` +17.1 %; smaller losses: dictsrc +4.3 %,
+sourcetree +5.3 %, notepad +1.9 %, ghcn +2.0 %, json +2.0 %, enwik8 +0.7 %. Logs/CSV/exe
+carry the aggregate. This is the current scorecard; the old single-thread table is
+historical.
+
 ## 2026-10-29 (2): FSE block adaptation, contexts, triage — all four measured
 
 Follow-up to the first FSE prototype (enwik8 +3.64 %, owid +2.29 %, decode 1.20-1.53×).
@@ -46,6 +70,34 @@ dominated by match copies, not literals.
 bytes, and logs gain almost nothing. Shipping it would need **adaptive table updates**
 with cheap deltas, or a different context model, not more table partitioning. v20/v21
 decode paths are pinned by goldens; default output unchanged. 233 tests green.
+
+### Adaptive-block sweep (the "adaptive tables" question)
+
+16 contexts, varying literal block size on enwik8:
+
+| block | bytes |
+|---:|---:|
+| 32K | 2,527,109 |
+| 64K | 2,499,326 |
+| 128K | 2,483,143 |
+| 256K | 2,474,212 |
+| 512K | 2,469,029 |
+| 1M | 2,467,036 |
+| 2M | 2,464,930 |
+| static FSE | 2,464,913 |
+| **mix3 default** | **2,378,318** |
+
+Smaller blocks adapt faster but pay more tables; larger blocks converge to static FSE.
+No block size approaches mix3. Delta-coding the tables can only recover the table
+overhead (~9-20 KB), not the ~86 KB model gap. Adaptive-table FSE is **dead** in this
+design; the next FSE attempt would need a different context model.
+
+### Chunked decode + cross-chunk history
+
+8 chunks: apache 335 MB/s (+6.8 %, 11.5 KB), owid 111 MB/s (+2.9 %, 54 KB), android
++53 % and fails the size gate. A 64 KiB per-chunk history costs ~1-2 KB compressed ×8
+for logs, more than apache's 11.5 KB gap; android's long-range loss is much larger.
+No history format was built. `--max-speed -jN` remains the opt-in decode trade.
 
 ## 2026-10-29: first tANS/FSE literal prototype — faster decode, worse bytes
 

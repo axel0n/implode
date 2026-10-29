@@ -112,6 +112,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | 12 parse windows (2026-10-28) | `PARALLEL_WINDOW_MAX` 8 → 12 on a 12-thread machine: T1 L4 10,433,144 → 10,432,767 B and 51.9 → 46.3 s. Each window still ≥256 KiB and history/rep repair unchanged. |
 | FSE literal prototype (2026-10-29) | tANS/FSE backend tag 5, chunk v20, per-context rANS model tables, forced by `IMPLODE_LIT_FSE`. Decode 1.2-1.5× but bytes +2.3 % (CSV) to +13.5 % (small exe). Not default; needs richer contexts/table updates before it can compete with mix3. |
 | FSE block adaptation/context/trial (2026-10-29) | v21 backend 6 adds per-block tables; 16 contexts is best but still +4.0 % enwik8 / +2.1 % owid vs static FSE and slower decode. `IMPLODE_LIT_FSE_TRIAL` never selects FSE. Logs +2.3-3.6 % for ≤1.1× decode, so no decode mode. FSE needs adaptive table updates, not partitioning. |
+| Full SCORECARD re-baseline (2026-10-29) | 22 whole files at shipped `-j0` vs zstd `-T12`: 29,262,062 B / 149.4 s vs z19 31,184,456 / 167.3 s and z22 31,035,355 / 298.5 s. Aggregate smaller and faster than -19; per-file losses remain (appliances +11 %, hdfs +17 %, text/small +2-5 %). |
 
 ---
 
