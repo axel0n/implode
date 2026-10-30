@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="394" viewBox="0 0 940 394" font-family="Inter, Segoe UI, sans-serif">
+<rect width="940" height="394" fill="white"/>
+<text x="28" y="38" font-size="24" font-weight="700" fill="#0f172a">Where the win comes from</text>
+<text x="28" y="64" font-size="14" fill="#64748b">Neutron size vs zstd -19 by data class. Negative is smaller.</text>
+<line x1="507.0" y1="78" x2="507.0" y2="370" stroke="#64748b"/>
+<text x="154.0" y="388" font-size="11" text-anchor="middle" fill="#64748b">-25%</text>
+<text x="507.0" y="388" font-size="11" text-anchor="middle" fill="#64748b">0</text>
+<text x="860.0" y="388" font-size="11" text-anchor="middle" fill="#64748b">+5%</text>
+<text x="130" y="112" font-size="14" text-anchor="end" fill="#0f172a">logs</text>
+<rect x="224.6" y="97" width="282.4" height="20" rx="3" fill="#16a34a"/>
+<text x="216.6" y="112" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-22.9%</text>
+<text x="130" y="150" font-size="14" text-anchor="end" fill="#0f172a">csv</text>
+<rect x="288.7" y="135" width="218.3" height="20" rx="3" fill="#16a34a"/>
+<text x="280.7" y="150" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-17.7%</text>
+<text x="130" y="188" font-size="14" text-anchor="end" fill="#0f172a">exe</text>
+<rect x="417.0" y="173" width="90.0" height="20" rx="3" fill="#16a34a"/>
+<text x="409.0" y="188" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-7.3%</text>
+<text x="130" y="226" font-size="14" text-anchor="end" fill="#0f172a">sql</text>
+<rect x="381.2" y="211" width="125.8" height="20" rx="3" fill="#16a34a"/>
+<text x="373.2" y="226" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-10.2%</text>
+<text x="130" y="264" font-size="14" text-anchor="end" fill="#0f172a">text</text>
+<rect x="505.8" y="249" width="1.2" height="20" rx="3" fill="#16a34a"/>
+<text x="497.8" y="264" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-0.1%</text>
+<text x="130" y="302" font-size="14" text-anchor="end" fill="#0f172a">fixed</text>
+<rect x="502.1" y="287" width="4.9" height="20" rx="3" fill="#16a34a"/>
+<text x="494.1" y="302" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-0.4%</text>
+<text x="130" y="340" font-size="14" text-anchor="end" fill="#0f172a">json</text>
+<rect x="507.0" y="325" width="2.5" height="20" rx="3" fill="#dc2626"/>
+<text x="517.5" y="340" font-size="12" font-weight="600" text-anchor="start" fill="#0f172a">+0.2%</text>
+</svg>

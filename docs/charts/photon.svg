@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="360" viewBox="0 0 940 360" font-family="Inter, Segoe UI, sans-serif">
+<rect width="940" height="360" fill="white"/>
+<text x="28" y="38" font-size="24" font-weight="700" fill="#0f172a">Photon: smaller than the field, faster ranges than xz</text>
+<text x="28" y="64" font-size="14" fill="#64748b">22-file corpus. Range = 64 KiB request; competitors must full-decode.</text>
+<text x="28" y="100" font-size="15" font-weight="700" fill="#0f172a">Compressed size (MB)</text>
+<text x="500" y="100" font-size="15" font-weight="700" fill="#0f172a">Range/full-decode time (s)</text>
+<text x="200" y="145" font-size="13" text-anchor="end" fill="#0f172a">photon-browse</text>
+<rect x="214" y="130" width="314.6" height="22" rx="4" fill="#16a34a"/>
+<text x="536.6" y="146" font-size="12" font-weight="600" fill="#0f172a">28.83</text>
+<text x="200" y="191" font-size="13" text-anchor="end" fill="#0f172a">xz -9e</text>
+<rect x="214" y="176" width="315.0" height="22" rx="4" fill="#64748b"/>
+<text x="537.0" y="192" font-size="12" font-weight="600" fill="#0f172a">28.88</text>
+<text x="200" y="237" font-size="13" text-anchor="end" fill="#0f172a">Brotli 11</text>
+<rect x="214" y="222" width="322.5" height="22" rx="4" fill="#2563eb"/>
+<text x="544.5" y="238" font-size="12" font-weight="600" fill="#0f172a">29.56</text>
+<text x="200" y="283" font-size="13" text-anchor="end" fill="#0f172a">zstd -19</text>
+<rect x="214" y="268" width="340.2" height="22" rx="4" fill="#f59e0b"/>
+<text x="562.2" y="284" font-size="12" font-weight="600" fill="#0f172a">31.18</text>
+<text x="670" y="145" font-size="13" text-anchor="end" fill="#0f172a">photon-browse</text>
+<rect x="684" y="130" width="182.0" height="22" rx="4" fill="#16a34a"/>
+<text x="874.0" y="146" font-size="12" font-weight="600" fill="#0f172a">1.4</text>
+<text x="670" y="191" font-size="13" text-anchor="end" fill="#0f172a">zstd -19</text>
+<rect x="684" y="176" width="130.0" height="22" rx="4" fill="#f59e0b"/>
+<text x="822.0" y="192" font-size="12" font-weight="600" fill="#0f172a">1.0</text>
+<text x="670" y="237" font-size="13" text-anchor="end" fill="#0f172a">xz -9e</text>
+<rect x="684" y="222" width="208.0" height="22" rx="4" fill="#64748b"/>
+<text x="900.0" y="238" font-size="12" font-weight="600" fill="#0f172a">1.6</text>
+<text x="670" y="283" font-size="13" text-anchor="end" fill="#0f172a">Brotli 11</text>
+<rect x="684" y="268" width="65.0" height="22" rx="4" fill="#2563eb"/>
+<text x="757.0" y="284" font-size="12" font-weight="600" fill="#0f172a">0.5</text>
+</svg>
