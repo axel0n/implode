@@ -1624,7 +1624,7 @@ pub fn word_dict_gate(data: &[u8]) -> Option<Filter> {
     if data.len() < 4096 {
         return None;
     }
-    let sample = &data[..data.len().min(2 << 20)];
+    let sample = &data[..data.len().min(1 << 20)];
     let printable = sample
         .iter()
         .filter(|&&b| b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t')
@@ -1656,7 +1656,11 @@ pub fn word_dict_gate(data: &[u8]) -> Option<Filter> {
             (saving > cost + 1 && n >= 2).then_some((saving - cost, w))
         })
         .collect();
-    scored.sort_unstable_by_key(|(s, _)| std::cmp::Reverse(*s));
+    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let projected: u64 = scored.iter().take(255).map(|(s, _)| *s).sum();
+    if projected * 50 < sample.len() as u64 {
+        return None;
+    }
     let words: Vec<Vec<u8>> = scored
         .into_iter()
         .take(255)

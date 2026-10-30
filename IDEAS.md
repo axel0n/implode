@@ -197,9 +197,10 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     64 KiB custom dicts. Status: `TODO`.
 45. **Word-level dictionary tokens** `[R +2-4% on text]` - multi-byte common words as
     single symbols in a text mode. Status: `DONE` (2026-10-30: `Filter::WordDict`
-    trains a per-chunk word table carried in the filter header; full corpus
-    **27,935,684 B (-56,727 / -0.203 %)**, enwik8 **-43,621 (-1.57 %)**,
-    dictsrc -9,591, sourcetree -2,432, json -5,737; no regressions).
+    trains a per-chunk word table carried in the filter header; 1 MiB training/trial
+    sample for speed. Full corpus **27,939,313 B (-53,098 / -0.190 %)**,
+    enwik8 **-41,632 (-1.50 %)**, dictsrc -8,113, sourcetree -2,409, json -5,598;
+    no regressions. 2 MiB sample was -56,727 but ~7 s slower full-corpus encode).
 46. **Dictionary training from the file itself (self-dict)** `[R +5-15% on big files]`
     — first megabytes train a dict applied to the rest (zstd-style dictionary
     compression / Brotli custom dict). Status: `TODO`.
@@ -498,7 +499,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | 2026-10-30 | Photon core + competitors | DONE. `photon-stream` 3 MiB high-model: 29,371,116 B, 1.2 s decode/range, ~70 ms enwik8 range. `photon-browse` 4 MiB: **28,833,933/384.6 s**, 1.3 s decode, 1.4 s range. Browse is smaller than xz -9e (28,878,252) and Brotli 11 (29,558,676); both profiles out-decode xz. Harness + API probes committed. |
 | TODO | Hadron 20% + Fast speed | Push Hadron from -9.99% to -20% under z22 and compare xz -9e. Fast remains parked pending encoder-speed work. |
 | TODO | Next representation (#88) | Hadron Q3/level is capped (L9 -0.08% on enwik8); shared/warm state failed. Start with self-dictionary, then BCJ/stride, then a new literal/offset model. Gate: <=24,828,284 B with xz -9e comparison. |
-| 2026-10-30 | Word-token filter (#45) | DONE. Per-chunk trained dictionary, reversible 0x00 token stream, 2 MiB trial. Full corpus **27,935,684 B (-56,727 / -0.203 %)**, enwik8 **-43,621 (-1.57 %)**, dictsrc -9,591, sourcetree -2,432, json -5,737; logs/CSV/exe unchanged. 211 lib + 30 integration green. |
+| 2026-10-30 | Word-token filter (#45) | DONE. Per-chunk trained dictionary, reversible 0x00 token stream, 1 MiB training/trial for speed. Full corpus **27,939,313 B (-53,098 / -0.190 %)**, enwik8 **-41,632 (-1.50 %)**, dictsrc -8,113, sourcetree -2,409, json -5,598; logs/CSV/exe unchanged. 211 lib + 30 integration green. |
 | 2026-10-29 | Adaptive-table FSE sizing | DONE (negative). Block-16 enwik8: 32K 2,527,109; 64K 2,499,326; 128K 2,483,143; 256K 2,474,212; 512K 2,469,029; 1M 2,467,036; 2M 2,464,930; static 2,464,913; mix3 2,378,318. Table overhead disappears as blocks grow, but the model gap remains; adaptive/delta tables cannot close ~3.6 %. Dead unless the context model changes. |
 | 2026-10-29 | Chunked decode + cross-chunk history | PARKED (analysis). 8 chunks give apache 335 MB/s for +6.8 % (11.5 KB) and owid 111 MB/s for +2.9 %; android loses +53 %. A per-chunk 64 KiB history costs ~1-2 KB compressed ×8, which cannot recover 11.5 KB, and android needs far more. No format built; `--max-speed -jN` remains the opt-in. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |

@@ -1044,7 +1044,7 @@ fn trial_filter_inner(
     let tlevel = trial_level(mode, level);
     // Candidates that clear their cheap gate; ranked in stage B.
     let mut passing: Vec<Filter> = Vec::new();
-    let mut word_filter: Option<Filter> = None;
+    let mut word_candidate: Option<Filter> = None;
     for candidate in candidates {
         if candidate.is_none() {
             continue;
@@ -1053,22 +1053,9 @@ fn trial_filter_inner(
         // understate the gain. Judge this candidate on a 2 MiB sample and use the same
         // filter for the whole chunk only when it clears the 1% bar.
         if matches!(candidate, Filter::WordToken | Filter::WordDict(_)) {
-            const WORD_SAMPLE: usize = 2 << 20;
-            let sample = &slice[..slice.len().min(WORD_SAMPLE)];
-            let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
-            let cand =
-                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, candidate.clone())?;
-            if trace {
-                eprintln!(
-                    "word trial sample={} none={} cand={}",
-                    sample.len(),
-                    none.payload.len(),
-                    cand.payload.len()
-                );
-            }
-            if cand.payload.len() * 100 <= none.payload.len() * 99 {
-                word_filter = Some(candidate);
-            }
+            // Defer the expensive word trial until the cheap structural filters have
+            // failed. CSV/prefix/indent chunks should not pay for a word dictionary.
+            word_candidate = Some(candidate);
             continue;
         }
         // UTF-16: the plane split is decided first and the inner transform is
@@ -1270,7 +1257,25 @@ fn trial_filter_inner(
         }
     }
     if passing.is_empty() {
-        return Ok(word_filter.unwrap_or(Filter::None));
+        if let Some(word) = word_candidate {
+            const WORD_SAMPLE: usize = 1 << 20;
+            let sample = &slice[..slice.len().min(WORD_SAMPLE)];
+            let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
+            let cand =
+                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, word.clone())?;
+            if trace {
+                eprintln!(
+                    "word trial sample={} none={} cand={}",
+                    sample.len(),
+                    none.payload.len(),
+                    cand.payload.len()
+                );
+            }
+            if cand.payload.len() * 100 <= none.payload.len() * 99 {
+                return Ok(word);
+            }
+        }
+        return Ok(Filter::None);
     }
     if passing.len() == 1 {
         return Ok(passing.pop().unwrap());
