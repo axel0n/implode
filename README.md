@@ -8,19 +8,19 @@ used for streaming and seekable browsing.
 
 ## Why it is better
 
-![Full corpus size](https://raw.githubusercontent.com/axel0n/implode-charts/main/charts/full-corpus-size.jpg)
+![Full corpus size](https://github.com/axel0n/implode-charts/releases/download/charts-v1/full-corpus-size.jpg)
 
 On our 22-file, ~190 MB corpus, **Neutron is 27,992,411 B** versus zstd -22's
 31,035,355 B and zstd -19's 31,184,456 B. It is **10.2 % smaller than -19**, **9.8 %
 smaller than -22**, and still **faster than both** (176.8 s verified vs 180.3 s /
 353.0 s).
 
-![Full corpus time](https://raw.githubusercontent.com/axel0n/implode-charts/main/charts/full-corpus-time.jpg)
+![Full corpus time](https://github.com/axel0n/implode-charts/releases/download/charts-v1/full-corpus-time.jpg)
 
 The win is not uniform, but it is concentrated in the data people actually compress:
 logs, CSVs, executables, and SQL.
 
-![Size by class](https://raw.githubusercontent.com/axel0n/implode-charts/main/charts/class-delta.jpg)
+![Size by class](https://github.com/axel0n/implode-charts/releases/download/charts-v1/class-delta.jpg)
 
 | mode | compressed | encode | what it is for |
 |---|---:|---:|---|
@@ -31,7 +31,7 @@ logs, CSVs, executables, and SQL.
 | **Photon stream** | 29,371,116 B | 286 s | bounded-memory streaming |
 | **Photon browse** | **28,833,933 B** | 407 s | seekable browsing |
 
-![Mode ladder](https://raw.githubusercontent.com/axel0n/implode-charts/main/charts/mode-ladder.jpg)
+![Mode ladder](https://github.com/axel0n/implode-charts/releases/download/charts-v1/mode-ladder.jpg)
 
 ## Photon: browsing without expanding the whole file
 
@@ -39,7 +39,7 @@ Photon keeps the same codec and container. The difference is chunk policy and ac
 **stream** uses 3 MiB chunks; **browse** uses 4 MiB chunks and the header chunk table
 as a seek index. A 64 KiB range only decodes the chunks it overlaps.
 
-![Photon comparison](https://raw.githubusercontent.com/axel0n/implode-charts/main/charts/photon.jpg)
+![Photon comparison](https://github.com/axel0n/implode-charts/releases/download/charts-v1/photon.jpg)
 
 Photon-browse is the **smallest** result in our competitor set, beating xz -9e and
 Brotli 11 on size. Both Photon profiles also decode the full corpus faster than xz.
