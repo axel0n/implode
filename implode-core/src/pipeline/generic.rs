@@ -1549,7 +1549,7 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         if let Some(f) = crate::filters::x86_bcj_gate(data) {
             candidates.push(f);
         }
-        if let Some(f) = crate::filters::word_token_gate(data) {
+        if let Some(f) = crate::filters::word_dict_gate(data) {
             candidates.push(f);
         }
         // Fixed-record column transpose (tag 9) is deliberately not a
@@ -4739,7 +4739,9 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         // The plane split is length-preserving, so the inner bound stands.
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
-        Filter::WordToken => orig_len.saturating_mul(2).saturating_add(64),
+        Filter::WordToken | Filter::WordDict(_) => {
+            orig_len.saturating_mul(2).saturating_add(64)
+        }
     }
 }
 

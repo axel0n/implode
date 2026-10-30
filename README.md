@@ -10,8 +10,8 @@ used for streaming and seekable browsing.
 
 ![Full corpus size](https://files.catbox.moe/6448tp.jpg)
 
-On our 22-file, ~190 MB corpus, **Neutron is 27,960,157 B** versus zstd -22's
-31,035,355 B and zstd -19's 31,184,456 B. It is **10.3 % smaller than -19**, **9.9 %
+On our 22-file, ~190 MB corpus, **Neutron is 27,935,684 B** versus zstd -22's
+31,035,355 B and zstd -19's 31,184,456 B. It is **10.4 % smaller than -19**, **10.0 %
 smaller than -22**, and still **faster than both** (176.8 s verified vs 180.3 s /
 353.0 s).
 
@@ -26,7 +26,7 @@ logs, CSVs, executables, and SQL.
 |---|---:|---:|---|
 | **Fast** | 35,412,292 B | 11.2 s | speed tier |
 | **Balanced** | 30,035,295 B | 26.3 s | middle tier; beats zstd -15 at equal time |
-| **Neutron** | **27,960,157 B** | 176.8 s | default; beats zstd -19/-22 |
+| **Neutron** | **27,935,684 B** | 176.8 s | default; beats zstd -19/-22 |
 | **Hadron** | **27,934,141 B** | 259.7 s | no-time-budget maximum ratio |
 | **Photon stream** | 29,371,116 B | 286 s | bounded-memory streaming |
 | **Photon browse** | **28,833,933 B** | 407 s | seekable browsing |

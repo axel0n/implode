@@ -39,6 +39,7 @@ fn label(f: &Filter) -> String {
         Filter::IndentStrip { rows, .. } => format!("indent-{rows}"),
         Filter::RecordTranspose { record_size, rows, .. } => format!("record-{record_size}-{rows}"),
         Filter::WordToken => "word-token".to_string(),
+        Filter::WordDict(words) => format!("word-dict-{}", words.len()),
     }
 }
 

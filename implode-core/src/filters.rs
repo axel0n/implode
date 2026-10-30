@@ -143,6 +143,10 @@ pub enum Filter {
     /// (tag 12). `0x00 code` is a token; `0x00 0xFF` is a literal NUL. The
     /// transform is lossless and trial-gated; it only runs on wordy ASCII.
     WordToken,
+    /// Per-chunk trained word dictionary (tag 13). Same token format as
+    /// [`Filter::WordToken`], but the selected words ride in the filter header so
+    /// they can match the actual file's vocabulary.
+    WordDict(std::sync::Arc<Vec<Vec<u8>>>),
 }
 
 impl Filter {
@@ -171,6 +175,7 @@ impl Filter {
             Filter::Deint(_) => 0,
             Filter::PrefixSplit { .. } => 0,
             Filter::WordToken => 0,
+            Filter::WordDict(_) => 0,
         }
     }
 
@@ -205,6 +210,8 @@ impl Filter {
             Filter::PrefixSplit { .. } => 0,
             // Tag 12; same.
             Filter::WordToken => 0,
+            // Tag 13; same.
+            Filter::WordDict(_) => 0,
         }
     }
 
@@ -255,6 +262,7 @@ impl Filter {
             Filter::Deint(inner) => inner.apply(&apply_even_odd(data)),
             Filter::PrefixSplit { width, .. } => apply_prefix_split(data, *width as usize),
             Filter::WordToken => apply_word_token(data),
+            Filter::WordDict(words) => apply_word_dict(data, words),
         }
     }
 
@@ -312,6 +320,7 @@ impl Filter {
                 mask,
             ),
             Filter::WordToken => undo_word_token(data),
+            Filter::WordDict(words) => undo_word_dict(data, words),
         }
     }
 }
@@ -385,6 +394,14 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             out.extend_from_slice(mask);
         }
         Filter::WordToken => out.push(12),
+        Filter::WordDict(words) => {
+            out.push(13);
+            put_u32_varint(out, words.len() as u32);
+            for w in words.iter() {
+                put_u32_varint(out, w.len() as u32);
+                out.extend_from_slice(w);
+            }
+        }
     }
 }
 
@@ -568,6 +585,27 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             Ok((Filter::PrefixSplit { width, rows, head, tail, mask }, &b[i..]))
         }
         12 => Ok((Filter::WordToken, &b[1..])),
+        13 => {
+            let mut i = 1usize;
+            let n = get_u32_varint(b, &mut i, "word-dict count")? as usize;
+            if n == 0 || n > 255 {
+                return Err(crate::format_err("word-dict count out of range"));
+            }
+            let mut words = Vec::with_capacity(n);
+            for _ in 0..n {
+                let len = get_u32_varint(b, &mut i, "word-dict word length")? as usize;
+                if len == 0 || len > 128 || i + len > b.len() {
+                    return Err(crate::format_err("word-dict word out of range"));
+                }
+                let w = &b[i..i + len];
+                if !w.iter().all(|&c| c.is_ascii_alphabetic()) {
+                    return Err(crate::format_err("word-dict word is not alphabetic"));
+                }
+                words.push(w.to_vec());
+                i += len;
+            }
+            Ok((Filter::WordDict(std::sync::Arc::new(words)), &b[i..]))
+        }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -1517,6 +1555,119 @@ fn undo_word_token(data: &[u8]) -> crate::Result<Vec<u8>> {
     Ok(out)
 }
 
+fn apply_word_dict(data: &[u8], words: &[Vec<u8>]) -> Vec<u8> {
+    use std::collections::HashMap;
+    let mut map: HashMap<&[u8], u8> = HashMap::with_capacity(words.len());
+    for (i, w) in words.iter().enumerate().take(255) {
+        map.entry(w.as_slice()).or_insert(i as u8);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        if data[i] == 0 {
+            out.extend_from_slice(&[0, 0xFF]);
+            i += 1;
+            continue;
+        }
+        if is_word_byte(data[i]) {
+            let mut j = i + 1;
+            while j < data.len() && is_word_byte(data[j]) {
+                j += 1;
+            }
+            if j - i >= 3 {
+                if let Some(&code) = map.get(&data[i..j]) {
+                    out.push(0);
+                    out.push(code);
+                    i = j;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&data[i..j]);
+            i = j;
+            continue;
+        }
+        out.push(data[i]);
+        i += 1;
+    }
+    out
+}
+
+fn undo_word_dict(data: &[u8], words: &[Vec<u8>]) -> crate::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        let b = data[i];
+        if b != 0 {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= data.len() {
+            return Err(crate::format_err("truncated word-dict escape"));
+        }
+        let code = data[i + 1];
+        if code == 0xFF {
+            out.push(0);
+        } else if let Some(w) = words.get(code as usize) {
+            out.extend_from_slice(w);
+        } else {
+            return Err(crate::format_err("word-dict index out of range"));
+        }
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// Build a per-chunk word dictionary from the chunk's most profitable words.
+pub fn word_dict_gate(data: &[u8]) -> Option<Filter> {
+    use std::collections::HashMap;
+    if data.len() < 4096 {
+        return None;
+    }
+    let sample = &data[..data.len().min(2 << 20)];
+    let printable = sample
+        .iter()
+        .filter(|&&b| b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t')
+        .count();
+    if printable * 4 < sample.len() * 3 {
+        return None;
+    }
+    let mut counts: HashMap<&[u8], u64> = HashMap::new();
+    let mut i = 0usize;
+    while i < sample.len() {
+        if !is_word_byte(sample[i]) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < sample.len() && is_word_byte(sample[j]) {
+            j += 1;
+        }
+        if j - i >= 3 {
+            *counts.entry(&sample[i..j]).or_default() += 1;
+        }
+        i = j;
+    }
+    let mut scored: Vec<(u64, &[u8])> = counts
+        .into_iter()
+        .filter_map(|(w, n)| {
+            let saving = (w.len() as u64).saturating_sub(2) * n;
+            let cost = w.len() as u64 + 1;
+            (saving > cost + 1 && n >= 2).then_some((saving - cost, w))
+        })
+        .collect();
+    scored.sort_unstable_by_key(|(s, _)| std::cmp::Reverse(*s));
+    let words: Vec<Vec<u8>> = scored
+        .into_iter()
+        .take(255)
+        .map(|(_, w)| w.to_vec())
+        .collect();
+    if words.len() < 8 {
+        return None;
+    }
+    Some(Filter::WordDict(std::sync::Arc::new(words)))
+}
+
 /// Candidate gate for [`Filter::WordToken`]. The trial is the verdict.
 pub fn word_token_gate(data: &[u8]) -> Option<Filter> {
     if data.len() < 4096 {
@@ -2172,7 +2323,8 @@ t";
             tail: 2,
             mask: vec![4, 8, 0],
         };
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix, indent, Filter::WordToken] {
+        let wd = Filter::WordDict(std::sync::Arc::new(vec![b"the".to_vec(), b"quick".to_vec()]));
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix, indent, Filter::WordToken, wd] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();

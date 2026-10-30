@@ -1044,7 +1044,7 @@ fn trial_filter_inner(
     let tlevel = trial_level(mode, level);
     // Candidates that clear their cheap gate; ranked in stage B.
     let mut passing: Vec<Filter> = Vec::new();
-    let mut word_ok = false;
+    let mut word_filter: Option<Filter> = None;
     for candidate in candidates {
         if candidate.is_none() {
             continue;
@@ -1052,12 +1052,12 @@ fn trial_filter_inner(
         // Word tokens change raw length substantially; the 64/512 KiB generic samples
         // understate the gain. Judge this candidate on a 2 MiB sample and use the same
         // filter for the whole chunk only when it clears the 1% bar.
-        if matches!(candidate, Filter::WordToken) {
+        if matches!(candidate, Filter::WordToken | Filter::WordDict(_)) {
             const WORD_SAMPLE: usize = 2 << 20;
             let sample = &slice[..slice.len().min(WORD_SAMPLE)];
             let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
             let cand =
-                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::WordToken)?;
+                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, candidate.clone())?;
             if trace {
                 eprintln!(
                     "word trial sample={} none={} cand={}",
@@ -1067,7 +1067,7 @@ fn trial_filter_inner(
                 );
             }
             if cand.payload.len() * 100 <= none.payload.len() * 99 {
-                word_ok = true;
+                word_filter = Some(candidate);
             }
             continue;
         }
@@ -1270,7 +1270,7 @@ fn trial_filter_inner(
         }
     }
     if passing.is_empty() {
-        return Ok(if word_ok { Filter::WordToken } else { Filter::None });
+        return Ok(word_filter.unwrap_or(Filter::None));
     }
     if passing.len() == 1 {
         return Ok(passing.pop().unwrap());
