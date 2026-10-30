@@ -8,37 +8,19 @@ used for streaming and seekable browsing.
 
 ## Why it is better
 
-```mermaid
-xychart-beta
-    title "Full corpus size (MB, lower is better)"
-    x-axis ["Hadron", "Neutron", "xz -9e", "Brotli 11", "zstd -22", "zstd -19"]
-    y-axis "MB" 26 --> 32
-    bar [27.93, 27.99, 28.88, 29.56, 31.04, 31.18]
-```
+![Full corpus size](https://files.catbox.moe/6448tp.jpg)
 
 On our 22-file, ~190 MB corpus, **Neutron is 27,992,411 B** versus zstd -22's
 31,035,355 B and zstd -19's 31,184,456 B. It is **10.2 % smaller than -19**, **9.8 %
 smaller than -22**, and still **faster than both** (176.8 s verified vs 180.3 s /
 353.0 s).
 
-```mermaid
-xychart-beta
-    title "Encode wall time (seconds, lower is better)"
-    x-axis ["Neutron", "zstd -19", "Hadron", "zstd -22"]
-    y-axis "seconds" 0 --> 370
-    bar [176.8, 180.3, 259.7, 353.0]
-```
+![Full corpus time](https://files.catbox.moe/e1fe0k.jpg)
 
 The win is not uniform, but it is concentrated in the data people actually compress:
 logs, CSVs, executables, and SQL.
 
-```mermaid
-xychart-beta
-    title "Neutron size vs zstd -19 by class (% smaller)"
-    x-axis ["logs", "csv", "sql", "exe", "text", "json"]
-    y-axis "%" 0 --> 25
-    bar [22.9, 17.7, 10.2, 7.3, 0.1, 0.2]
-```
+![Size by class](https://files.catbox.moe/d7o9ko.jpg)
 
 | mode | compressed | encode | what it is for |
 |---|---:|---:|---|
@@ -49,13 +31,7 @@ xychart-beta
 | **Photon stream** | 29,371,116 B | 286 s | bounded-memory streaming |
 | **Photon browse** | **28,833,933 B** | 407 s | seekable browsing |
 
-```mermaid
-xychart-beta
-    title "Mode ladder (compressed MB, lower is better)"
-    x-axis ["Fast", "Balanced", "Photon stream", "Photon browse", "Neutron", "Hadron"]
-    y-axis "MB" 25 --> 36
-    bar [35.41, 30.04, 29.37, 28.83, 27.99, 27.93]
-```
+![Mode ladder](https://files.catbox.moe/g1ik50.jpg)
 
 ## Photon: browsing without expanding the whole file
 
@@ -63,21 +39,7 @@ Photon keeps the same codec and container. The difference is chunk policy and ac
 **stream** uses 3 MiB chunks; **browse** uses 4 MiB chunks and the header chunk table
 as a seek index. A 64 KiB range only decodes the chunks it overlaps.
 
-```mermaid
-xychart-beta
-    title "Photon size (MB, lower is better)"
-    x-axis ["photon-browse", "xz -9e", "Brotli 11", "zstd -19"]
-    y-axis "MB" 27 --> 32
-    bar [28.83, 28.88, 29.56, 31.18]
-```
-
-```mermaid
-xychart-beta
-    title "Range / full-decode time (seconds, lower is better)"
-    x-axis ["photon-browse", "xz -9e", "Brotli 11", "zstd -19"]
-    y-axis "seconds" 0 --> 2
-    bar [1.4, 1.6, 0.5, 1.0]
-```
+![Photon comparison](https://files.catbox.moe/8ow6cw.jpg)
 
 Photon-browse is the **smallest** result in our competitor set, beating xz -9e and
 Brotli 11 on size. Both Photon profiles also decode the full corpus faster than xz.
