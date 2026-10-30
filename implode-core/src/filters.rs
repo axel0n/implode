@@ -139,6 +139,10 @@ pub enum Filter {
     /// Move the first `width` bytes of every complete line into one block and
     /// keep the remainders contiguous (tag 11). See [`apply_prefix_split`].
     PrefixSplit { width: u32, rows: u32, head: u32, tail: u32, mask: Vec<u8> },
+    /// Replace common whole words with a two-byte token from a fixed dictionary
+    /// (tag 12). `0x00 code` is a token; `0x00 0xFF` is a literal NUL. The
+    /// transform is lossless and trial-gated; it only runs on wordy ASCII.
+    WordToken,
 }
 
 impl Filter {
@@ -166,6 +170,7 @@ impl Filter {
             Filter::RecordTranspose { .. } => 0,
             Filter::Deint(_) => 0,
             Filter::PrefixSplit { .. } => 0,
+            Filter::WordToken => 0,
         }
     }
 
@@ -198,6 +203,8 @@ impl Filter {
             Filter::Deint(_) => 0,
             // Tag 11; same.
             Filter::PrefixSplit { .. } => 0,
+            // Tag 12; same.
+            Filter::WordToken => 0,
         }
     }
 
@@ -247,6 +254,7 @@ impl Filter {
             ),
             Filter::Deint(inner) => inner.apply(&apply_even_odd(data)),
             Filter::PrefixSplit { width, .. } => apply_prefix_split(data, *width as usize),
+            Filter::WordToken => apply_word_token(data),
         }
     }
 
@@ -303,6 +311,7 @@ impl Filter {
                 *tail as usize,
                 mask,
             ),
+            Filter::WordToken => undo_word_token(data),
         }
     }
 }
@@ -375,6 +384,7 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, mask.len() as u32);
             out.extend_from_slice(mask);
         }
+        Filter::WordToken => out.push(12),
     }
 }
 
@@ -557,6 +567,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             }
             Ok((Filter::PrefixSplit { width, rows, head, tail, mask }, &b[i..]))
         }
+        12 => Ok((Filter::WordToken, &b[1..])),
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -1401,6 +1412,149 @@ fn apply_prefix_split(data: &[u8], width: usize) -> Vec<u8> {
     out
 }
 
+/// Fixed word dictionary for [`Filter::WordToken`]. Keep well below 255: index 255 is
+/// reserved for the literal-NUL escape.
+const WORD_TOKENS: &[&[u8]] = &[
+    b"the", b"of", b"and", b"to", b"in", b"a", b"is", b"that", b"for", b"it",
+    b"as", b"was", b"with", b"be", b"by", b"on", b"not", b"this", b"are", b"or",
+    b"from", b"at", b"which", b"but", b"have", b"an", b"had", b"they", b"you", b"were",
+    b"their", b"one", b"all", b"we", b"can", b"her", b"has", b"there", b"been", b"if",
+    b"more", b"when", b"will", b"would", b"who", b"so", b"no", b"she", b"other", b"its",
+    b"may", b"what", b"up", b"out", b"them", b"than", b"some", b"could", b"time", b"only",
+    b"like", b"into", b"then", b"first", b"any", b"new", b"now", b"such", b"make", b"over",
+    b"our", b"even", b"most", b"after", b"also", b"many", b"did", b"must", b"before", b"back",
+    b"see", b"through", b"way", b"where", b"get", b"much", b"go", b"well", b"your", b"know",
+    b"should", b"down", b"work", b"year", b"because", b"come", b"people", b"just", b"each", b"take",
+    b"day", b"function", b"return", b"const", b"class", b"struct", b"impl", b"use", b"pub", b"let",
+    b"else", b"while", b"match", b"self", b"true", b"false", b"null", b"import", b"export", b"default",
+    b"async", b"await", b"string", b"value", b"data", b"file", b"line", b"text", b"test", b"code",
+    b"error", b"result", b"type", b"name", b"path", b"user", b"index", b"size", b"list", b"item",
+    b"does", b"here", b"these", b"those", b"being", b"under", b"about", b"same", b"very", b"still",
+    b"both", b"between", b"each", b"world", b"life", b"part", b"place", b"case", b"point", b"form",
+    b"The", b"And", b"In", b"To", b"Of", b"For", b"It", b"That", b"With", b"As",
+    b"Was", b"On", b"At", b"From", b"This", b"But", b"Have", b"An", b"Had", b"They",
+    b"You", b"Were", b"Their", b"One", b"All", b"We", b"Can", b"Her", b"Has", b"There",
+    b"If", b"More", b"When", b"Will", b"Would", b"Who", b"He", b"She", b"Other", b"Its",
+    b"May", b"What", b"Up", b"Out", b"Them", b"Than", b"Some", b"Could", b"Time", b"Only",
+    b"Like", b"Into", b"Then", b"First", b"Any", b"New", b"Now", b"Such", b"Make", b"Over",
+    b"Our", b"Even", b"Most", b"After", b"Also", b"Many", b"Did", b"Must", b"Before", b"Back",
+    b"See", b"Through", b"Way", b"Where", b"Get", b"Much", b"Go", b"Well", b"Your", b"Know",
+    b"Should", b"Down", b"Work", b"Year", b"Because", b"Come", b"People", b"Just", b"Take", b"Day",
+];
+
+fn word_map() -> &'static std::collections::HashMap<&'static [u8], u8> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<std::collections::HashMap<&'static [u8], u8>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut m = std::collections::HashMap::new();
+        for (i, w) in WORD_TOKENS.iter().enumerate().take(255) {
+            m.entry(*w).or_insert(i as u8);
+        }
+        m
+    })
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphabetic()
+}
+
+fn apply_word_token(data: &[u8]) -> Vec<u8> {
+    let map = word_map();
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        if data[i] == 0 {
+            out.extend_from_slice(&[0, 0xFF]);
+            i += 1;
+            continue;
+        }
+        if is_word_byte(data[i]) {
+            let mut j = i + 1;
+            while j < data.len() && is_word_byte(data[j]) {
+                j += 1;
+            }
+            if j - i >= 3 {
+                if let Some(&code) = map.get(&data[i..j]) {
+                    out.push(0);
+                    out.push(code);
+                    i = j;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&data[i..j]);
+            i = j;
+            continue;
+        }
+        out.push(data[i]);
+        i += 1;
+    }
+    out
+}
+
+fn undo_word_token(data: &[u8]) -> crate::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        let b = data[i];
+        if b != 0 {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= data.len() {
+            return Err(crate::format_err("truncated word-token escape"));
+        }
+        let code = data[i + 1];
+        if code == 0xFF {
+            out.push(0);
+        } else if let Some(w) = WORD_TOKENS.get(code as usize) {
+            out.extend_from_slice(w);
+        } else {
+            return Err(crate::format_err("word-token index out of range"));
+        }
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// Candidate gate for [`Filter::WordToken`]. The trial is the verdict.
+pub fn word_token_gate(data: &[u8]) -> Option<Filter> {
+    if data.len() < 4096 {
+        return None;
+    }
+    let sample = &data[..data.len().min(64 << 10)];
+    let printable = sample
+        .iter()
+        .filter(|&&b| b.is_ascii_graphic() || b == b' ' || b == b'\n' || b == b'\r' || b == b'\t')
+        .count();
+    if printable * 4 < sample.len() * 3 {
+        return None;
+    }
+    let map = word_map();
+    let mut hits = 0usize;
+    let mut saving = 0usize;
+    let mut i = 0usize;
+    while i < sample.len() {
+        if !is_word_byte(sample[i]) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < sample.len() && is_word_byte(sample[j]) {
+            j += 1;
+        }
+        if j - i >= 3 && map.contains_key(&sample[i..j]) {
+            hits += 1;
+            saving += (j - i).saturating_sub(2);
+        }
+        i = j;
+    }
+    // The 2 MiB trial is the verdict. The gate only rejects non-text-like data; a
+    // stricter word/savings threshold was measured to under-fire on real prose.
+    let _ = (hits, saving);
+    Some(Filter::WordToken)
+}
+
 /// Exact inverse of [`apply_prefix_split`].
 fn undo_prefix_split(
     data: &[u8],
@@ -2018,13 +2172,22 @@ t";
             tail: 2,
             mask: vec![4, 8, 0],
         };
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix, indent] {
+        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix, indent, Filter::WordToken] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
             assert_eq!(back, f);
             assert!(rest.is_empty());
         }
+    }
+
+    #[test]
+    fn word_token_roundtrips_and_replaces_words() {
+        let data = b"the quick brown fox and the lazy dog\n\0the end";
+        let t = Filter::WordToken.apply(data);
+        assert!(t.len() < data.len());
+        assert_eq!(Filter::WordToken.undo(&t).unwrap(), data);
+        assert_eq!(&t[..2], &[0, 0]);
     }
 
     #[test]

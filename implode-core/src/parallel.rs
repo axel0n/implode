@@ -1039,12 +1039,36 @@ fn trial_filter_inner(
     if candidates.is_empty() {
         return Ok(Filter::None);
     }
+
     let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
     let tlevel = trial_level(mode, level);
     // Candidates that clear their cheap gate; ranked in stage B.
     let mut passing: Vec<Filter> = Vec::new();
+    let mut word_ok = false;
     for candidate in candidates {
         if candidate.is_none() {
+            continue;
+        }
+        // Word tokens change raw length substantially; the 64/512 KiB generic samples
+        // understate the gain. Judge this candidate on a 2 MiB sample and use the same
+        // filter for the whole chunk only when it clears the 1% bar.
+        if matches!(candidate, Filter::WordToken) {
+            const WORD_SAMPLE: usize = 2 << 20;
+            let sample = &slice[..slice.len().min(WORD_SAMPLE)];
+            let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
+            let cand =
+                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::WordToken)?;
+            if trace {
+                eprintln!(
+                    "word trial sample={} none={} cand={}",
+                    sample.len(),
+                    none.payload.len(),
+                    cand.payload.len()
+                );
+            }
+            if cand.payload.len() * 100 <= none.payload.len() * 99 {
+                word_ok = true;
+            }
             continue;
         }
         // UTF-16: the plane split is decided first and the inner transform is
@@ -1246,7 +1270,7 @@ fn trial_filter_inner(
         }
     }
     if passing.is_empty() {
-        return Ok(Filter::None);
+        return Ok(if word_ok { Filter::WordToken } else { Filter::None });
     }
     if passing.len() == 1 {
         return Ok(passing.pop().unwrap());

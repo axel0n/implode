@@ -38,6 +38,7 @@ fn label(f: &Filter) -> String {
         Filter::PrefixSplit { width, rows, .. } => format!("split-{width}-{rows}"),
         Filter::IndentStrip { rows, .. } => format!("indent-{rows}"),
         Filter::RecordTranspose { record_size, rows, .. } => format!("record-{record_size}-{rows}"),
+        Filter::WordToken => "word-token".to_string(),
     }
 }
 

@@ -1549,6 +1549,9 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         if let Some(f) = crate::filters::x86_bcj_gate(data) {
             candidates.push(f);
         }
+        if let Some(f) = crate::filters::word_token_gate(data) {
+            candidates.push(f);
+        }
         // Fixed-record column transpose (tag 9) is deliberately not a
         // candidate: measured on ghcn it costs 195 KiB (689,245 vs 494,107)
         // because the 31 daily values are correlated within a record and
@@ -4735,6 +4738,8 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         }
         // The plane split is length-preserving, so the inner bound stands.
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
+        // A literal NUL expands to two bytes; normal text cannot expand.
+        Filter::WordToken => orig_len.saturating_mul(2).saturating_add(64),
     }
 }
 
@@ -6059,9 +6064,12 @@ mod tests {
             "random must not trigger numbers"
         );
         let prose = b"The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. ".repeat(2000);
+        let prose_cands = p.prefilter_candidates(&prose);
         assert!(
-            p.prefilter_candidates(&prose).is_empty(),
-            "digit-free prose must not trigger numbers"
+            !prose_cands
+                .iter()
+                .any(|f| matches!(f, Filter::Numbers(_) | Filter::Transpose { .. })),
+            "digit-free prose must not trigger numbers: {prose_cands:?}"
         );
         assert!(p.prefilter_candidates(&[]).is_empty());
     }
