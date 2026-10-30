@@ -398,6 +398,22 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
     Status: `DONE` (2026-10-11: shipped as v7 LADDER (not streams) — direct
     227..273 (codes 70..116), v3 frozen; rep −74–76%, text ≈ −0.8% ≈ probe;
     off-slot extras stay raw (diffuse). 149+7 green).
+88. **Next representation for Hadron / post-LZ model** `[R +?]` - Hadron's own
+    level and Q3 dials are exhausted: level 9 gained only 0.08% on enwik8, while
+    the 20%-under-zstd-22 target needs another **11.1%** (27.93 MB -> 24.83 MB).
+    Shared/warm literal state was measured and failed (+5.55% with 2 MiB blocks,
+    727 s encode, filtered-file decode failure); deferred cross-block matches
+    recovered ~0%. This is not another tuning item; it is a new representation.
+    Candidate order, each gated by a measured Hadron A/B:
+    1. **Self-dictionary / file-trained prefix** (#46): use the first N MiB as a
+       dictionary for the rest; target long-range text/exe redundancy without a
+       new entropy model.
+    2. **BCJ / stride / record transforms** (#48-49): recover executable and
+       telemetry layouts LZ cannot see.
+    3. **New literal/offset representation**: only if 1-2 leave >5% gap; do not
+       retry order-2, context mixing, static FSE/Huffman, or warm model state.
+    Status: `TODO` (2026-10-30). Gate: Hadron must reach <=24,828,284 B on the
+    22-file corpus with a direct xz -9e comparison, or report the measured ceiling.
 ---
 
 ## I. Correctness, testing & UX (66–70)
@@ -478,6 +494,7 @@ Legend: `[R]` ratio, `[S]` speed, `[Q]` quality-of-life. `(+2-5%)` = expected ga
 | TODO | Fast speed project | Fast currently beats zstd -9 on aggregate size (35,412,292 vs 35,704,991) but is 3.3x slower; zstd -12 dominates it at equal time. Needs encoder-speed work (parse/entropy/parallel encode), not another level. Parked per user. |
 | 2026-10-30 | Photon core + competitors | DONE. `photon-stream` 3 MiB high-model: 29,371,116 B, 1.2 s decode/range, ~70 ms enwik8 range. `photon-browse` 4 MiB: **28,833,933/384.6 s**, 1.3 s decode, 1.4 s range. Browse is smaller than xz -9e (28,878,252) and Brotli 11 (29,558,676); both profiles out-decode xz. Harness + API probes committed. |
 | TODO | Hadron 20% + Fast speed | Push Hadron from -9.99% to -20% under z22 and compare xz -9e. Fast remains parked pending encoder-speed work. |
+| TODO | Next representation (#88) | Hadron Q3/level is capped (L9 -0.08% on enwik8); shared/warm state failed. Start with self-dictionary, then BCJ/stride, then a new literal/offset model. Gate: <=24,828,284 B with xz -9e comparison. |
 | 2026-10-29 | Adaptive-table FSE sizing | DONE (negative). Block-16 enwik8: 32K 2,527,109; 64K 2,499,326; 128K 2,483,143; 256K 2,474,212; 512K 2,469,029; 1M 2,467,036; 2M 2,464,930; static 2,464,913; mix3 2,378,318. Table overhead disappears as blocks grow, but the model gap remains; adaptive/delta tables cannot close ~3.6 %. Dead unless the context model changes. |
 | 2026-10-29 | Chunked decode + cross-chunk history | PARKED (analysis). 8 chunks give apache 335 MB/s for +6.8 % (11.5 KB) and owid 111 MB/s for +2.9 %; android loses +53 %. A per-chunk 64 KiB history costs ~1-2 KB compressed ×8, which cannot recover 11.5 KB, and android needs far more. No format built; `--max-speed -jN` remains the opt-in. |
 | 2026-10-01 | Idea 83 filtered estimate depth | DONE. Depth 2 when filtered. Neutron rep −38.5%, rest identical. 138+5 green. |
