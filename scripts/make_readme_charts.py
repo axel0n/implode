@@ -178,6 +178,70 @@ charts = {
     ),
     "photon.svg": photon_chart(),
 }
+
+
+def _browser() -> str | None:
+    """Find a Chromium browser for SVG -> PNG rendering, if one is installed.
+
+    GitHub renders PNG more reliably than SVG from a README, so the checked-in
+    readme images are PNG. SVG stays the source format because it is what this
+    script can generate without a plotting dependency.
+    """
+    import os
+    import shutil
+
+    env = os.environ.get("CHROME")
+    if env and Path(env).is_file():
+        return env
+    candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    for c in candidates:
+        if Path(c).is_file():
+            return c
+    for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def render_png(svg: str, png: Path, browser: str) -> bool:
+    import re
+    import subprocess
+
+    m = re.search(r'width="(\d+)" height="(\d+)"', svg)
+    if not m:
+        return False
+    w, h = int(m.group(1)), int(m.group(2))
+    svg_path = png.with_suffix(".svg").resolve()
+    url = "file:///" + str(svg_path).replace("\\", "/").lstrip("/")
+    cmd = [
+        browser,
+        "--headless",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        f"--window-size={w},{h}",
+        f"--screenshot={png.resolve()}",
+        url,
+    ]
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        return png.is_file()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+browser = _browser()
 for name, svg in charts.items():
     (OUT / name).write_text(svg, encoding="utf-8", newline="\n")
-    print(f"wrote {OUT / name}")
+    png = OUT / name.replace(".svg", ".png")
+    if browser and render_png(svg, png, browser):
+        print(f"wrote {OUT / name} and {png}")
+    else:
+        print(f"wrote {OUT / name} (PNG render skipped: no Chromium browser found)")
