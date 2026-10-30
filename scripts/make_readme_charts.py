@@ -241,7 +241,19 @@ browser = _browser()
 for name, svg in charts.items():
     (OUT / name).write_text(svg, encoding="utf-8", newline="\n")
     png = OUT / name.replace(".svg", ".png")
+    jpg = OUT / name.replace(".svg", ".jpg")
     if browser and render_png(svg, png, browser):
-        print(f"wrote {OUT / name} and {png}")
+        # Re-encode through Pillow so the checked-in assets are plain baseline PNG/JPEG
+        # rather than a browser-specific encoder variant. The README uses JPEG because
+        # Windows Photos and several Markdown clients are less picky about it.
+        try:
+            from PIL import Image
+
+            im = Image.open(png).convert("RGB")
+            im.save(png, format="PNG", optimize=True)
+            im.save(jpg, format="JPEG", quality=92, optimize=True, progressive=False)
+            print(f"wrote {OUT / name}, {png} and {jpg}")
+        except Exception as e:
+            print(f"wrote {OUT / name} and {png} (JPEG conversion skipped: {e})")
     else:
         print(f"wrote {OUT / name} (PNG render skipped: no Chromium browser found)")
