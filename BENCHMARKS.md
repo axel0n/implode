@@ -25,8 +25,8 @@ Full 22-file benchmark (`-j0`, no dict; Brotli/gzip/LZ4 in-process, zstd/xz CLIs
 | **photon-browse** | **28,833,933** | 384.6 | 1.8 | **1.4** |
 | xz -9e | 28,878,252 | 168.2 | 1.6 | 1.6 (full decode) |
 | brotli-11 | 29,558,676 | 407.0 | 0.5 | 0.5 (full decode) |
+| photon-stream | 29,982,513 | 328.1 | n/m | n/m |
 | zstd -19 | 31,184,456 | 107.7 | 1.0 | 1.0 (full decode) |
-| photon-stream | 32,160,136 | 47.8 | 1.4 | 0.5 |
 | zstd -15 | 34,581,457 | 23.2 | 0.9 | 0.9 (full decode) |
 | gzip -9 | 41,236,806 | 5.8 | 0.3 | 0.3 |
 | lz4-frame | 65,082,732 | 0.3 | 0.1 | 0.1 |
@@ -35,8 +35,9 @@ Photon-browse is the **smallest** of the set by 0.15 % over xz -9e and 2.45 % ov
 Brotli 11, and its in-process range total (1.4 s across 22 files) beats xz's full
 decode (1.6 s). Brotli/zstd full decode is faster than Photon's range; the per-file
 win is size-sensitive. On enwik8, a 64 KiB Photon range is ~84 ms vs ~112 ms for a
-zstd -19 full decode. Photon-stream is the low-latency profile: 0.5 s range total,
-but 32.16 MB.
+zstd -19 full decode. Photon-stream uses 2 MiB chunks and the same high-ratio model:
+29,982,513 B, ~57 ms for a 64 KiB enwik8 range. It is the lower-latency profile but
+still slightly larger than Brotli/xz.
 
 Competitors installed: Python `brotli` and `lz4` wheels, local zstd/xz, Python gzip.
 Harness: `scripts/photon_bench.py`; in-process range probe:
@@ -73,7 +74,7 @@ No legacy `.vdx` corpus, so the mode names and mode tags are now product-facing:
 - **Hadron**: former gated Neutron, now the no-time-budget max tier
   (27,934,141 B / 259.7 s verified, -10.42 % / -9.99 %). Target: **20 % under z22**
   (<=24,828,284 B) and direct xz -9e comparison; not met yet.
-- **Photon-stream**: 1 MiB independently decodable chunks.
+- **Photon-stream**: 2 MiB independently decodable chunks.
 - **Photon-browse**: 4 MiB seekable chunks (the container chunk table is the index).
   Both compare separately against Brotli 11, streaming/seekable zstd, xz block mode,
   gzip -9 and LZ4 frame.

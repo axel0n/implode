@@ -67,7 +67,7 @@ zstd -12 dominates it at equal time.
 
 Photon is the streaming/browsing profile of the same container:
 
-- `--mode photon-stream` writes 1 MiB independent chunks for bounded-memory sequential
+- `--mode photon-stream` writes 2 MiB independent chunks for bounded-memory sequential
   decode and low startup.
 - `--mode photon-browse` writes 4 MiB chunks; the container chunk table is the seek
   index.
@@ -85,9 +85,9 @@ The library API is `implode_core::photon::PhotonFile`: `open`, `chunk`, `range`,
 On the 22-file corpus, **photon-browse is 28,833,933 B** — slightly smaller than
 xz -9e (28,878,252) and Brotli 11 (29,558,676), and 7.5 % smaller than zstd -19.
 A 64 KiB range on enwik8 takes ~84 ms in-process; zstd -19 takes ~112 ms just to
-decode the whole file. `photon-stream` is the low-latency profile (32.16 MB,
-0.5 s range total) for bounded-memory sequential use. Brotli/zstd still have faster
-full-file decode; Photon's win is seekable access at a competitive size.
+decode the whole file. `photon-stream` is the lower-latency profile (29.98 MB,
+~57 ms for a 64 KiB enwik8 range) for bounded-memory sequential use. Brotli/zstd still
+have faster full-file decode; Photon's win is seekable access at a competitive size.
 
 ---
 

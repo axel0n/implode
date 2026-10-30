@@ -60,9 +60,9 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   dominates Fast. Fast needs encoder-speed work, not more level tuning.
 - **Hadron target**: 20 % under zstd -22 (<=24,828,284 B) plus xz -9e comparison;
   current margin is 9.99 %. Not met.
-- **Photon**: core + competitor suite done. `photon-stream` 1 MiB chunks:
-  32,160,136 B / 47.8 s, range 0.5 s total. `photon-browse` 4 MiB chunks + Neutron
-  search: **28,833,933 B** / 384.6 s, range 1.4 s total. On enwik8, 64 KiB range
+- **Photon**: core + competitor suite done. `photon-stream` 2 MiB chunks + high-ratio
+  model: 29,982,513 B / 328.1 s, ~57 ms for a 64 KiB enwik8 range. `photon-browse`
+  4 MiB chunks: **28,833,933 B** / 384.6 s, range1.4 s total. On enwik8, 64 KiB range
   ~84 ms vs zstd -19 full decode ~112 ms.
 - **Photon competitors (full corpus)**: xz -9e 28,878,252; Brotli 11 29,558,676;
   zstd -19 31,184,456; gzip 41,236,806; LZ4 65,082,732. Photon-browse is the smallest

@@ -120,7 +120,7 @@ pub fn chunk_size(mode: Mode) -> usize {
         Mode::Hadron => 8 << 20,
         // Photon streaming wants short independent blocks; browsing can afford
         // larger blocks for better ratio because it has a seekable chunk table.
-        Mode::PhotonStreaming => 1 << 20,
+        Mode::PhotonStreaming => 2 << 20,
         Mode::PhotonBrowsing => 4 << 20,
     }
 }

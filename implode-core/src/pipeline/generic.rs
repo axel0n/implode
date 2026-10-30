@@ -570,8 +570,10 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text â€”
         // far more than the contexts save. Re-enable behind E10 (model-table
         // compression) or for very large chunks where tables amortize.
-        Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing => (8, true),
-        Mode::PhotonStreaming => (4, true),
+        Mode::Neutron
+        | Mode::Hadron
+        | Mode::PhotonStreaming
+        | Mode::PhotonBrowsing => (8, true),
     };
     ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
 }
@@ -1264,7 +1266,8 @@ impl GenericTextBinaryPipeline {
         let mut q2_gain = 0.0f64;
         if ((mode == Mode::Hadron && params.level >= 2)
             || (mode == Mode::Neutron && params.level >= 4)
-            || (mode == Mode::PhotonBrowsing && params.level >= 2))
+            || ((mode == Mode::PhotonBrowsing || mode == Mode::PhotonStreaming)
+                && params.level >= 2))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q2").is_none()
         {
@@ -1343,7 +1346,8 @@ impl GenericTextBinaryPipeline {
         if q3_worth_it
             && ((mode == Mode::Hadron && params.level >= 2)
                 || (mode == Mode::Neutron && params.level >= 4)
-                || (mode == Mode::PhotonBrowsing && params.level >= 2))
+                || ((mode == Mode::PhotonBrowsing || mode == Mode::PhotonStreaming)
+                    && params.level >= 2))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
@@ -3088,8 +3092,7 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
     match mode {
         Mode::Fast => false,
         Mode::Balanced => level >= 4,
-        Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing => true,
-        Mode::PhotonStreaming => level >= 4,
+        Mode::Neutron | Mode::Hadron | Mode::PhotonStreaming | Mode::PhotonBrowsing => true,
     }
 }
 
@@ -3117,13 +3120,12 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
         }
         Mode::Balanced => parse_greedy(buf, start, params, true, models),
         Mode::Neutron if params.level == 0 => parse_greedy(buf, start, params, true, models),
-        Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing => {
+        Mode::Neutron
+        | Mode::Hadron
+        | Mode::PhotonStreaming
+        | Mode::PhotonBrowsing => {
             parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
         }
-        Mode::PhotonStreaming if params.level >= 4 => {
-            parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
-        }
-        Mode::PhotonStreaming => parse_greedy(buf, start, params, true, models),
     }
 }
 

@@ -195,17 +195,17 @@ impl Config {
             // Photon streaming uses the cheap Balanced codec; browsing spends the
             // encode-side search on ratio, then decodes only the requested chunks.
             crate::Mode::PhotonStreaming => Config {
-                parse: Parse::Lazy,
+                parse: Parse::Optimal,
                 min_match: 4,
-                depth: 8 + level * 3,
-                window: 8 << 20,
+                depth: if level == 0 { 8 } else { 128 },
+                window: 64 << 20,
                 hash_bits: 20,
                 hash_count: 2,
-                lazy_ahead: 1 + (level >= 3) as u32,
-                lazy_min_gain: 1 + (level >= 3) as u32,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
                 opt_candidates: 4,
-                chain3: level >= 3,
-                nice_len: 48 + 2 * level,
+                chain3: true,
+                nice_len: 56,
             },
             crate::Mode::PhotonBrowsing => Config {
                 parse: Parse::Optimal,
