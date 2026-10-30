@@ -6,27 +6,41 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
-## 2026-10-30 (10): Photon streaming/browsing core
+## 2026-10-30 (10): Photon streaming/browsing + competitor suite
 
 Photon uses the existing wire format and codec; the difference is chunk policy and
 access:
 
-- `photon-stream`: 1 MiB independent chunks, bounded-memory sequential use.
-- `photon-browse`: 4 MiB chunks; the header chunk table is the seek index.
+- `photon-stream`: 1 MiB independent chunks, cheap Balanced literal model.
+- `photon-browse`: 4 MiB chunks and the Neutron-grade search/model; the header chunk
+  table is the seek index.
 - `implode_core::photon::PhotonFile` opens only the header, then decodes only the
   chunks overlapping `range(offset, len)`. CLI: `decompress --offset --length`.
 - Tests cover arbitrary ranges and sequential round-trip.
 
-Full-corpus encode points (no verify):
+Full 22-file benchmark (`-j0`, no dict; Brotli/gzip/LZ4 in-process, zstd/xz CLIs):
 
-| profile | bytes | wall |
-|---|---:|---:|
-| photon-stream | 31,985,088 | 48.3 s |
-| photon-browse | 30,563,288 | 29.4 s |
+| codec | bytes | encode s | full decode s | 64K range s |
+|---|---:|---:|---:|---:|
+| **photon-browse** | **28,833,933** | 384.6 | 1.8 | **1.4** |
+| xz -9e | 28,878,252 | 168.2 | 1.6 | 1.6 (full decode) |
+| brotli-11 | 29,558,676 | 407.0 | 0.5 | 0.5 (full decode) |
+| zstd -19 | 31,184,456 | 107.7 | 1.0 | 1.0 (full decode) |
+| photon-stream | 32,160,136 | 47.8 | 1.4 | 0.5 |
+| zstd -15 | 34,581,457 | 23.2 | 0.9 | 0.9 (full decode) |
+| gzip -9 | 41,236,806 | 5.8 | 0.3 | 0.3 |
+| lz4-frame | 65,082,732 | 0.3 | 0.1 | 0.1 |
 
-Photon-browse is close to Balanced (30,035,295 / 26.3 s) with seekable chunks.
-Range decode verified byte-exact on a real file. Competitor suite (Brotli 11,
-streaming/seekable zstd, xz block, gzip -9, LZ4) and latency/memory metrics are next.
+Photon-browse is the **smallest** of the set by 0.15 % over xz -9e and 2.45 % over
+Brotli 11, and its in-process range total (1.4 s across 22 files) beats xz's full
+decode (1.6 s). Brotli/zstd full decode is faster than Photon's range; the per-file
+win is size-sensitive. On enwik8, a 64 KiB Photon range is ~84 ms vs ~112 ms for a
+zstd -19 full decode. Photon-stream is the low-latency profile: 0.5 s range total,
+but 32.16 MB.
+
+Competitors installed: Python `brotli` and `lz4` wheels, local zstd/xz, Python gzip.
+Harness: `scripts/photon_bench.py`; in-process range probe:
+`implode-core/examples/photon_range.rs`.
 
 ## 2026-10-29 (9): Fast/Balanced tuning - Balanced wins, Fast only wins size
 

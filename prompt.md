@@ -60,13 +60,15 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   dominates Fast. Fast needs encoder-speed work, not more level tuning.
 - **Hadron target**: 20 % under zstd -22 (<=24,828,284 B) plus xz -9e comparison;
   current margin is 9.99 %. Not met.
-- **Photon**: core is implemented. `photon-stream` uses 1 MiB chunks
-  (31,985,088 B / 48.3 s); `photon-browse` uses 4 MiB chunks and the chunk table as a
-  seek index (30,563,288 B / 29.4 s). `implode_core::photon::PhotonFile` supports
-  chunk/range/read_all; CLI `decompress --offset --length` is verified byte-exact.
-- **Next**: Photon competitor suite (Brotli 11, streaming/seekable zstd, xz block,
-  gzip -9, LZ4) plus startup/seek/memory metrics. Fast speed work is parked in the
-  TODO. 207 tests green.
+- **Photon**: core + competitor suite done. `photon-stream` 1 MiB chunks:
+  32,160,136 B / 47.8 s, range 0.5 s total. `photon-browse` 4 MiB chunks + Neutron
+  search: **28,833,933 B** / 384.6 s, range 1.4 s total. On enwik8, 64 KiB range
+  ~84 ms vs zstd -19 full decode ~112 ms.
+- **Photon competitors (full corpus)**: xz -9e 28,878,252; Brotli 11 29,558,676;
+  zstd -19 31,184,456; gzip 41,236,806; LZ4 65,082,732. Photon-browse is the smallest
+  and its range total beats xz full decode; Brotli/zstd full decode is still faster.
+  Harness: `scripts/photon_bench.py`, probe: `examples/photon_range.rs`.
+- **Next**: Hadron 20 % target + Fast speed work. 209 tests green.
 - **In-flight**: Photon docs/commit. Build/test with `CARGO_TARGET_DIR=target-dev`.
 - **Blockers**: Fast cannot beat zstd -9 in time at the current encoder speed.
 <!-- HANDOFF:END -->

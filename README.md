@@ -81,8 +81,13 @@ implode decompress big.vdx --offset 1048576 --length 65536 -o preview.bin
 
 The library API is `implode_core::photon::PhotonFile`: `open`, `chunk`, `range`,
 `read_all`. It seeks directly to the chunk payloads covering a requested byte range.
-Benchmarks against Brotli 11, streaming/seekable zstd, xz block mode, gzip -9 and LZ4
-frame are the next Photon step.
+
+On the 22-file corpus, **photon-browse is 28,833,933 B** — slightly smaller than
+xz -9e (28,878,252) and Brotli 11 (29,558,676), and 7.5 % smaller than zstd -19.
+A 64 KiB range on enwik8 takes ~84 ms in-process; zstd -19 takes ~112 ms just to
+decode the whole file. `photon-stream` is the low-latency profile (32.16 MB,
+0.5 s range total) for bounded-memory sequential use. Brotli/zstd still have faster
+full-file decode; Photon's win is seekable access at a competitive size.
 
 ---
 

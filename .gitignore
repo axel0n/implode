@@ -7,6 +7,8 @@ Cargo.lock
 # Local benchmark scratch (untracked by policy; logs live in BENCHMARKS.md)
 bench_*.csv
 bench_*.md
+photon-bench.csv
+__pycache__/
 benchmark_output.txt
 
 # IDE

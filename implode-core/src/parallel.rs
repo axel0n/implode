@@ -920,7 +920,11 @@ pub fn trial_filter(
     }
     if chosen.is_none()
         || !wide_prefix(&chosen)
-        || (level < 4 && !matches!(mode, Mode::Neutron | Mode::Hadron))
+        || (level < 4
+            && !matches!(
+                mode,
+                Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing
+            ))
     {
         return Ok(chosen);
     }
