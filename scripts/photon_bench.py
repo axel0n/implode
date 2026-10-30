@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ZSTD = ROOT / ".tools" / "zstd" / "zstd-v1.5.6-win64" / "zstd.exe"
 XZ = ROOT / ".tools" / "xz" / "bin_x86-64" / "xz.exe"
 PHOTON_RANGE = ROOT / "target-dev" / "release" / "examples" / "photon_range.exe"
+PHOTON_DECODE = ROOT / "target-dev" / "release" / "examples" / "photon_decode.exe"
 
 
 def corpus_files() -> list[Path]:
@@ -91,6 +92,21 @@ def range_implode(
         )
     )[1]
     return out.stat().st_size, secs
+
+
+def decode_api_seconds(vdx: Path) -> float | None:
+    if not PHOTON_DECODE.exists():
+        return None
+    p = subprocess.run(
+        [str(PHOTON_DECODE), str(vdx), "3"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for token in p.stdout.split():
+        if token.startswith("avg_ms="):
+            return float(token.split("=", 1)[1]) / 1000.0
+    return None
 
 
 def range_api_seconds(vdx: Path, offset: int, length: int) -> float | None:
@@ -172,6 +188,7 @@ def main() -> int:
     ap.add_argument("--range", type=int, default=65536)
     ap.add_argument("--no-xz", action="store_true")
     ap.add_argument("--only-photon", action="store_true")
+    ap.add_argument("--only-mode", choices=["photon-stream", "photon-browse"])
     args = ap.parse_args()
     binary = Path(args.implode)
     if not binary.exists():
@@ -189,11 +206,19 @@ def main() -> int:
             path = src.name
             roff = len(data) // 2
             rlen = min(args.range, max(1, len(data) - roff))
-            for mode in ("photon-stream", "photon-browse"):
+            modes = (
+                (args.only_mode,)
+                if args.only_mode
+                else ("photon-stream", "photon-browse")
+            )
+            for mode in modes:
                 out = td / f"{path}.{mode}.vdx"
                 size, enc = compress_implode(binary, src, mode, out)
                 dec_out = td / f"{path}.{mode}.out"
-                _, dec = decode_implode(binary, out, dec_out)
+                _, dec_cli = decode_implode(binary, out, dec_out)
+                dec = decode_api_seconds(out)
+                if dec is None:
+                    dec = dec_cli
                 r_out = td / f"{path}.{mode}.range"
                 rbytes, rsec_cli = range_implode(binary, out, roff, rlen, r_out)
                 assert rbytes == rlen

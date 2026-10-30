@@ -14,7 +14,7 @@ fn main() {
     let t = Instant::now();
     let mut total = 0usize;
     for _ in 0..iters {
-        total += photon.read_all().expect("decode").len();
+        total += photon.read_all_parallel().expect("decode").len();
     }
     let secs = t.elapsed().as_secs_f64();
     println!(

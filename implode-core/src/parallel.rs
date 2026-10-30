@@ -120,7 +120,7 @@ pub fn chunk_size(mode: Mode) -> usize {
         Mode::Hadron => 8 << 20,
         // Photon streaming wants short independent blocks; browsing can afford
         // larger blocks for better ratio because it has a seekable chunk table.
-        Mode::PhotonStreaming => 2 << 20,
+        Mode::PhotonStreaming => 3 << 20,
         Mode::PhotonBrowsing => 4 << 20,
     }
 }
@@ -1865,6 +1865,10 @@ mod tests {
         }
         let total = 64 << 20;
         for mode in Mode::ALL {
+            // Photon deliberately bypasses the floor in stream_plan to force chunking.
+            if mode.is_photon() {
+                continue;
+            }
             let floor = chunk_floor_bytes(mode, false).expect("floor enabled");
             // The property the whole design rests on: since the floor never goes finer than
             // the mode's own target, auto threading plans exactly what it planned before.

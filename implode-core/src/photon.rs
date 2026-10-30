@@ -126,6 +126,37 @@ impl<R: Read + Seek> PhotonFile<R> {
         }
         Ok(out)
     }
+
+    /// Decode the whole input with all available cores. Chunks are independent, so
+    /// this is the throughput path; range requests stay single-chunk.
+    pub fn read_all_parallel(&mut self) -> Result<Vec<u8>> {
+        use rayon::prelude::*;
+        let mut payloads = Vec::with_capacity(self.header.chunks.len());
+        for (i, c) in self.header.chunks.iter().enumerate() {
+            let pos = self.body_offset + self.chunk_offsets[i];
+            self.reader.seek(SeekFrom::Start(pos)).map_err(io_error)?;
+            let mut payload = vec![0u8; c.compressed_size as usize];
+            self.reader.read_exact(&mut payload).map_err(io_error)?;
+            payloads.push(payload);
+        }
+        let decoded: Vec<Result<Vec<u8>>> = payloads
+            .par_iter()
+            .map(|p| decode_chunk_with(p, &self.dict, true).map(|(d, _)| d))
+            .collect();
+        let mut out = Vec::with_capacity(self.header.original_size as usize);
+        for (i, r) in decoded.into_iter().enumerate() {
+            let d = r?;
+            if d.len() != self.header.chunks[i].original_size as usize {
+                return Err(Error::CorruptStream(format!(
+                    "chunk {i} decoded to {} bytes, table says {}",
+                    d.len(),
+                    self.header.chunks[i].original_size
+                )));
+            }
+            out.extend_from_slice(&d);
+        }
+        Ok(out)
+    }
 }
 
 fn io_error(source: std::io::Error) -> Error {
