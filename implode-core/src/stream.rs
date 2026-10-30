@@ -389,12 +389,25 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
 /// megabytes while covering the benchmark corpus (largest file 8 MiB) in one chunk.
 const STREAM_ONE_CHUNK_MAX: usize = 32 << 20;
 
-fn stream_plan(total: usize, mode: Mode, threads: usize, max_speed: bool) -> Vec<Chunk> {
+fn stream_plan(
+    total: usize,
+    mode: Mode,
+    threads: usize,
+    max_speed: bool,
+    fast_decode: bool,
+) -> Vec<Chunk> {
     // Photon is intentionally chunked: streaming wants short independently decodable
     // blocks, browsing wants a seekable chunk table. The codec stays the same.
     if mode.is_photon() {
         // No floor: `Some(floor)` triggers the one-chunk policy above.
         return plan_chunks_with(total, mode, threads, None);
+    }
+    if fast_decode {
+        return crate::parallel::plan_chunks_fast(
+            total,
+            crate::parallel::FAST_DECODE_CHUNK,
+            threads,
+        );
     }
     let one_chunk_forced = std::env::var_os("IMPLODE_ONE_CHUNK").is_some();
     // Up to the memory cap, one chunk beats the chunk plan on BOTH axes now that the
@@ -419,7 +432,11 @@ fn compress_body<R: Read>(
     ctl: &mut Control,
 ) -> Result<CompressReport> {
     let t0 = Instant::now();
-    let target = chunk_size(opts.mode);
+    let target = if opts.fast_decode {
+        crate::parallel::FAST_DECODE_CHUNK
+    } else {
+        chunk_size(opts.mode)
+    };
 
     // --- tiny inputs: the compact container needs the compressed size, so buffer them ---
     //
@@ -458,7 +475,10 @@ fn compress_body<R: Read>(
     // first DICT_TRIAL_PREFIX, both far below one chunk, so the decisions made here are the
     // decisions the buffer API makes on the whole input.
     let first_want = match ctl.input_len {
-        Some(total) => stream_plan(total as usize, opts.mode, ctl.threads, opts.max_speed)[0].len,
+        Some(total) => {
+            stream_plan(total as usize, opts.mode, ctl.threads, opts.max_speed, opts.fast_decode)[0]
+                .len
+        }
         None => target,
     };
     let mut first: Vec<u8> = Vec::with_capacity(first_want.min(1 << 20));
@@ -570,7 +590,7 @@ fn compress_body<R: Read>(
     // --- the real path ---
     let plan = ctl
         .input_len
-        .map(|t| stream_plan(t as usize, opts.mode, ctl.threads, opts.max_speed));
+        .map(|t| stream_plan(t as usize, opts.mode, ctl.threads, opts.max_speed, opts.fast_decode));
     let plan_len = plan.as_ref().map(|p| p.len()).unwrap_or(usize::MAX);
     let nthreads = worker_count(ctl.threads, plan_len);
     let total_for_ldm = ctl.input_len.map(|t| t as usize);
@@ -1171,10 +1191,10 @@ mod tests {
     #[test]
     fn j1_keeps_medium_inputs_in_one_chunk_and_bounds_large_ones() {
         // Up to the cap a serial stream pays one set of models, not two.
-        assert_eq!(stream_plan(8 << 20, Mode::Balanced, 1, false).len(), 1);
-        assert_eq!(stream_plan(STREAM_ONE_CHUNK_MAX, Mode::Balanced, 1, false).len(), 1);
+        assert_eq!(stream_plan(8 << 20, Mode::Balanced, 1, false, false).len(), 1);
+        assert_eq!(stream_plan(STREAM_ONE_CHUNK_MAX, Mode::Balanced, 1, false, false).len(), 1);
         // Past it, chunks are bounded but still far larger than the mode target.
-        let p = stream_plan(STREAM_ONE_CHUNK_MAX + (1 << 20), Mode::Balanced, 1, false);
+        let p = stream_plan(STREAM_ONE_CHUNK_MAX + (1 << 20), Mode::Balanced, 1, false, false);
         assert!(p.len() >= 2);
         assert!(p.iter().all(|c| c.len <= STREAM_ONE_CHUNK_MAX));
     }
@@ -1183,6 +1203,17 @@ mod tests {
     /// with automatic threads, and `Rep0` tokens at a window start resolved against
     /// the wrong distance: the archive decoded to the right length with the wrong bytes.
     /// The checksum caught it, but only because Voidex verifies.
+    #[test]
+    fn fast_decode_plan_never_takes_the_one_chunk_shortcut() {
+        let total = 8 << 20;
+        let p = stream_plan(total, Mode::Neutron, 0, false, true);
+        assert!(p.len() >= 4);
+        assert_eq!(p.iter().map(|c| c.len).sum::<usize>(), total);
+        assert!(p
+            .iter()
+            .all(|c| c.len <= crate::parallel::FAST_DECODE_CHUNK));
+    }
+
     #[test]
     fn single_chunk_with_auto_threads_roundtrips() {
         let data = rep0_at_window_start(3 << 20);

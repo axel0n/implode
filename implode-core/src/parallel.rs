@@ -88,6 +88,39 @@ pub const DEFAULT_CHUNK_MIN_MB: usize = 4;
 /// still force the old chunks-for-throughput plan.
 pub const ONE_CHUNK_MAX: usize = 32 << 20;
 
+/// Opt-in decode-first block size. `--fast-decode` tiles inputs this small so the
+/// existing chunk table (and `-j`) can decode independent blocks in parallel.
+pub const FAST_DECODE_CHUNK: usize = 2 << 20;
+
+/// Plan an input into independent blocks sized for parallel decode. Unlike the normal
+/// planner this never takes the one-chunk shortcut: the whole point is a block table.
+pub fn plan_chunks_fast(total: usize, target: usize, threads: usize) -> Vec<Chunk> {
+    if total == 0 {
+        return vec![Chunk { offset: 0, len: 0 }];
+    }
+    let t = if threads == 0 { rayon::current_num_threads().max(1) } else { threads };
+    let n = if threads == 0 {
+        total.div_ceil(target)
+    } else {
+        total.div_ceil(target).max(t.min(total))
+    }
+    .max(1);
+    let mut per = total.div_ceil(n);
+    const ALIGN: usize = 64 << 10;
+    per = per.next_multiple_of(ALIGN).min(total);
+    let mut out = Vec::with_capacity(total.div_ceil(per).max(1));
+    let mut off = 0usize;
+    while off < total {
+        let len = per.min(total - off);
+        out.push(Chunk { offset: off, len });
+        off += len;
+    }
+    if out.is_empty() {
+        out.push(Chunk { offset: 0, len: 0 });
+    }
+    out
+}
+
 /// The chunk-size floor to apply for one compression, in bytes.
 ///
 /// Precedence: `max_speed` disables it; `IMPLODE_CHUNK_MIN_MB` overrides it verbatim (`0`
@@ -265,9 +298,12 @@ pub struct CompressOptions {
     /// Filename hint for routing. Empty means "sniff the bytes only".
     pub name: String,
     /// Ignore the chunk-size floor: `-jN` means "at least N chunks" again, whatever that
-    /// costs in ratio. Decoding is parallel either way — this is purely an encoder
+    /// costs in ratio. Decoding is parallel either way - this is purely an encoder
     /// trade (see [`DEFAULT_CHUNK_MIN_MB`]).
     pub max_speed: bool,
+    /// Opt-in decode-first layout: two-megabyte independent blocks so a single file
+    /// decompresses across all cores. This is a size/encode trade, never the default.
+    pub fast_decode: bool,
 }
 
 impl Default for CompressOptions {
@@ -283,6 +319,7 @@ impl Default for CompressOptions {
             auto_dict: false,
             name: String::new(),
             max_speed: false,
+            fast_decode: false,
         }
     }
 }
@@ -532,12 +569,16 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     } else {
         &opts.dict
     };
-    let plan = plan_chunks_with(
-        prepared.len(),
-        opts.mode,
-        opts.threads,
-        chunk_floor_bytes(opts.mode, opts.max_speed),
-    );
+    let plan = if opts.fast_decode {
+        plan_chunks_fast(prepared.len(), FAST_DECODE_CHUNK, opts.threads)
+    } else {
+        plan_chunks_with(
+            prepared.len(),
+            opts.mode,
+            opts.threads,
+            chunk_floor_bytes(opts.mode, opts.max_speed),
+        )
+    };
     let nthreads = worker_count(opts.threads, plan.len());
     let total_for_ldm = prepared.len();
     let enc = ChunkEncoder::new(route.content, opts, dict, plan.len() == 1, nthreads, total_for_ldm);

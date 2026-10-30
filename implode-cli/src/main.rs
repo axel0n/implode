@@ -169,6 +169,10 @@ struct CompressArgs {
     /// way, so this trades size for encode time only. See `docs/BENCH.md`.
     #[arg(long)]
     max_speed: bool,
+    /// Opt into a decode-first layout: 2 MiB independent blocks so one file decompresses
+    /// across all cores. Measured +6.1% size on the full corpus; never used by default.
+    #[arg(long)]
+    fast_decode: bool,
     /// Print the routing decision, statistics and timings.
     #[arg(short, long)]
     verbose: bool,
@@ -298,6 +302,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
     opts.max_speed = a.max_speed;
+    opts.fast_decode = a.fast_decode;
     opts.name = input_name.clone();
 
     // Open the input as a stream. A regular file reports its length, which is what lets the

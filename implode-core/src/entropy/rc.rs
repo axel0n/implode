@@ -139,18 +139,17 @@ impl<'a> RangeDecoder<'a> {
     }
 
     /// Decode one bit under an external probability `p` (not updated here).
-#[inline]
-pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
+    ///
+    /// Branchless selection: literal bits are close to 50/50, so the `code < bound`
+    /// branch was the most mispredicted branch in the decoder. The arithmetic is exactly
+    /// the same as the branchy form, so the decoded bytes are unchanged.
+    #[inline(always)]
+    pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
         let bound = (self.range >> PROB_BITS) * (p as u32);
-        let bit;
-        if self.code < bound {
-            self.range = bound;
-            bit = 0;
-        } else {
-            self.code -= bound;
-            self.range -= bound;
-            bit = 1;
-        }
+        let bit = (self.code >= bound) as u32;
+        let mask = 0u32.wrapping_sub(bit);
+        self.code -= bound & mask;
+        self.range = (bound & !mask) | ((self.range - bound) & mask);
         if self.range < TOP {
             self.range <<= 8;
             self.code = (self.code << 8) | self.next_byte();
@@ -165,20 +164,17 @@ pub fn decode_bit_raw(&mut self, p: u16) -> u32 {
     }
 
     /// Decode one bit under `prob`, updating it at `move_bits`.
-    #[inline]
+    #[inline(always)]
     pub fn decode_bit_mv(&mut self, prob: &mut u16, move_bits: u32) -> u32 {
         let bound = (self.range >> PROB_BITS) * (*prob as u32);
-        let bit;
-        if self.code < bound {
-            self.range = bound;
-            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
-            bit = 0;
-        } else {
-            self.code -= bound;
-            self.range -= bound;
-            *prob -= *prob >> move_bits;
-            bit = 1;
-        }
+        let bit = (self.code >= bound) as u32;
+        let mask = 0u32.wrapping_sub(bit);
+        self.code -= bound & mask;
+        self.range = (bound & !mask) | ((self.range - bound) & mask);
+        let p = *prob as u32;
+        let up = p + ((PROB_TOTAL - p) >> move_bits);
+        let down = p - (p >> move_bits);
+        *prob = (((up & !mask) | (down & mask)) & 0xFFFF) as u16;
         if self.range < TOP {
             self.range <<= 8;
             self.code = (self.code << 8) | self.next_byte();
@@ -213,13 +209,13 @@ impl MixedLitModel {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn update(prob: &mut u16, bit: u32, move_bits: u32) {
-        if bit == 0 {
-            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
-        } else {
-            *prob -= *prob >> move_bits;
-        }
+        let p = *prob as u32;
+        let up = p + ((PROB_TOTAL - p) >> move_bits);
+        let down = p - (p >> move_bits);
+        let mask = 0u32.wrapping_sub(bit);
+        *prob = (((up & !mask) | (down & mask)) & 0xFFFF) as u16;
     }
 
     /// Code `byte` under the two contexts.
@@ -265,6 +261,7 @@ impl MixedLitModel {
     }
 
     /// Decode one byte under the two contexts.
+    #[inline(always)]
     pub fn decode(
         &mut self,
         rc: &mut RangeDecoder,
@@ -274,17 +271,27 @@ impl MixedLitModel {
     ) -> u8 {
         let b1 = ctx1 * 0x300;
         let b2 = ctx2 * 0x300;
+        let Self { m1, m2, move_bits } = self;
         let mut symbol = 1usize;
+        macro_rules! step {
+            ($idx:expr) => {{
+                let idx = $idx;
+                // SAFETY: same invariant as MixedLitModel3::decode.
+                let p = ((unsafe { *m1.get_unchecked(b1 + idx) } as u32
+                    + unsafe { *m2.get_unchecked(b2 + idx) } as u32)
+                    / 2) as u16;
+                let bit = rc.decode_bit_raw(p);
+                Self::update(unsafe { m1.get_unchecked_mut(b1 + idx) }, bit, *move_bits);
+                Self::update(unsafe { m2.get_unchecked_mut(b2 + idx) }, bit, *move_bits);
+                bit
+            }};
+        }
         if let Some(mb) = matched {
             let mut match_byte = mb;
             loop {
                 let match_bit = (match_byte >> 7) & 1;
                 match_byte <<= 1;
-                let idx = ((1 + match_bit as usize) << 8) + symbol;
-                let p = ((self.m1[b1 + idx] as u32 + self.m2[b2 + idx] as u32) / 2) as u16;
-                let bit = rc.decode_bit_raw(p);
-                Self::update(&mut self.m1[b1 + idx], bit, self.move_bits);
-                Self::update(&mut self.m2[b2 + idx], bit, self.move_bits);
+                let bit = step!(((1 + match_bit as usize) << 8) + symbol);
                 symbol = (symbol << 1) | bit as usize;
                 if match_bit as u32 != bit || symbol >= 0x100 {
                     break;
@@ -292,10 +299,7 @@ impl MixedLitModel {
             }
         }
         while symbol < 0x100 {
-            let p = ((self.m1[b1 + symbol] as u32 + self.m2[b2 + symbol] as u32) / 2) as u16;
-            let bit = rc.decode_bit_raw(p);
-            Self::update(&mut self.m1[b1 + symbol], bit, self.move_bits);
-            Self::update(&mut self.m2[b2 + symbol], bit, self.move_bits);
+            let bit = step!(symbol);
             symbol = (symbol << 1) | bit as usize;
         }
         (symbol & 0xFF) as u8
@@ -470,13 +474,13 @@ impl MixedLitModel3 {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn bump(prob: &mut u16, bit: u32, move_bits: u32) {
-        if bit == 0 {
-            *prob += ((PROB_TOTAL as u16) - *prob) >> move_bits;
-        } else {
-            *prob -= *prob >> move_bits;
-        }
+        let p = *prob as u32;
+        let up = p + ((PROB_TOTAL - p) >> move_bits);
+        let down = p - (p >> move_bits);
+        let mask = 0u32.wrapping_sub(bit);
+        *prob = (((up & !mask) | (down & mask)) & 0xFFFF) as u16;
     }
 
     /// Code `byte` under the three contexts.
@@ -529,6 +533,12 @@ impl MixedLitModel3 {
     }
 
     /// Decode one byte under the three contexts.
+    ///
+    /// The bounds checks are removed with `get_unchecked`: the context counts and the
+    /// 0x300-node stride are fixed by the constructor, and every context is derived from
+    /// one byte plus a flag (never from the compressed payload's declared sizes). This is
+    /// the hottest loop in the decoder and it is called once per literal.
+    #[inline(always)]
     pub fn decode(
         &mut self,
         rc: &mut RangeDecoder,
@@ -538,18 +548,21 @@ impl MixedLitModel3 {
         matched: Option<u8>,
     ) -> u8 {
         let (o1, o2, o3) = (ctx1 * 0x300, ctx2 * 0x300, ctx3 * 0x300);
+        let Self { m1, m2, m3, move_bits } = self;
         let mut symbol = 1usize;
         macro_rules! step {
             ($idx:expr) => {{
                 let idx = $idx;
-                let p = ((self.m1[o1 + idx] as u32
-                    + self.m2[o2 + idx] as u32
-                    + self.m3[o3 + idx] as u32)
+                // SAFETY: `o1 + idx`, `o2 + idx`, `o3 + idx` are all inside their
+                // respective models for every context/bit-tree node.
+                let p = ((unsafe { *m1.get_unchecked(o1 + idx) } as u32
+                    + unsafe { *m2.get_unchecked(o2 + idx) } as u32
+                    + unsafe { *m3.get_unchecked(o3 + idx) } as u32)
                     / 3) as u16;
                 let bit = rc.decode_bit_raw(p);
-                Self::bump(&mut self.m1[o1 + idx], bit, self.move_bits);
-                Self::bump(&mut self.m2[o2 + idx], bit, self.move_bits);
-                Self::bump(&mut self.m3[o3 + idx], bit, self.move_bits);
+                Self::bump(unsafe { m1.get_unchecked_mut(o1 + idx) }, bit, *move_bits);
+                Self::bump(unsafe { m2.get_unchecked_mut(o2 + idx) }, bit, *move_bits);
+                Self::bump(unsafe { m3.get_unchecked_mut(o3 + idx) }, bit, *move_bits);
                 bit
             }};
         }
@@ -567,6 +580,147 @@ impl MixedLitModel3 {
         }
         while symbol < 0x100 {
             let bit = step!(symbol);
+            symbol = (symbol << 1) | bit as usize;
+        }
+        (symbol & 0xFF) as u8
+    }
+}
+
+/// Decode-only three-model literal coder with a cache-friendlier layout.
+///
+/// [`MixedLitModel3`] stores all 0x300 nodes of one context together. A literal only
+/// walks a 255-node binary tree, and most literals use either the plain tree or one of
+/// the two matched trees, so the 1.5 KiB context block wastes cache lines on the two
+/// tables that literal is not touching. This type keeps the same probability values and
+/// exactly the same updates, but stores plain / match-bit-0 / match-bit-1 in three
+/// contiguous tables (and makes the plain tables of all contexts contiguous too). The
+/// hot working set for ordinary literals drops from 6 MiB to 2 MiB, and the mapping is
+/// one-to-one with the encoder's node numbering, so decoded bytes are unchanged.
+#[derive(Debug, Clone)]
+pub struct SplitLitModel3 {
+    m1: SplitTree,
+    m2: SplitTree,
+    m3: SplitTree,
+    move_bits: u32,
+    /// `update[bit << 11 | p]` is the post-bit probability. Replacing the shift
+    /// sequence with one L1 lookup keeps the adaptive update off the critical path.
+    update: Vec<u16>,
+}
+
+#[derive(Debug, Clone)]
+struct SplitTree {
+    plain: Vec<u16>,
+    m0: Vec<u16>,
+    m1: Vec<u16>,
+    stride: usize,
+}
+
+impl SplitTree {
+    fn new(ctxs: usize) -> SplitTree {
+        let stride = 0x100;
+        let n = ctxs * stride;
+        SplitTree {
+            plain: vec![PROB_TOTAL as u16 / 2; n],
+            m0: vec![PROB_TOTAL as u16 / 2; n],
+            m1: vec![PROB_TOTAL as u16 / 2; n],
+            stride,
+        }
+    }
+}
+
+impl SplitLitModel3 {
+    /// A fresh model over the same context counts as [`MixedLitModel3`].
+    pub fn new(c1: usize, c2: usize, c3: usize) -> SplitLitModel3 {
+        Self::new_with_move(c1, c2, c3, MOVE_BITS)
+    }
+
+    /// A fresh model adapting at `move_bits`.
+    pub fn new_with_move(c1: usize, c2: usize, c3: usize, move_bits: u32) -> SplitLitModel3 {
+        let mut update = vec![0u16; 2 << PROB_BITS];
+        for p in 0..(1usize << PROB_BITS) {
+            let p = p as u32;
+            update[p as usize] = (p + ((PROB_TOTAL - p) >> move_bits)) as u16;
+            update[p as usize + (1 << PROB_BITS)] = (p - (p >> move_bits)) as u16;
+        }
+        SplitLitModel3 {
+            m1: SplitTree::new(c1),
+            m2: SplitTree::new(c2),
+            m3: SplitTree::new(c3),
+            move_bits,
+            update,
+        }
+    }
+
+    #[inline(always)]
+    fn bump(prob: &mut u16, bit: u32, update: &[u16]) {
+        *prob = unsafe { *update.get_unchecked(((bit as usize) << PROB_BITS) | *prob as usize) };
+    }
+
+    /// Decode one byte under the three contexts. Bit-exact inverse of
+    /// [`MixedLitModel3::encode`].
+    #[inline(always)]
+    pub fn decode(
+        &mut self,
+        rc: &mut RangeDecoder,
+        ctx1: usize,
+        ctx2: usize,
+        ctx3: usize,
+        matched: Option<u8>,
+    ) -> u8 {
+        let (o1, o2, o3) = (
+            ctx1 * self.m1.stride,
+            ctx2 * self.m2.stride,
+            ctx3 * self.m3.stride,
+        );
+        let Self { m1, m2, m3, update, .. } = self;
+        let mut symbol = 1usize;
+        macro_rules! step {
+            ($table:ident, $idx:expr) => {{
+                let idx = $idx;
+                // SAFETY: every table is `ctxs * 0x100`; ctx is byte-derived and `idx`
+                // is a node index below 0x100.
+                let p = ((unsafe { *m1.$table.get_unchecked(o1 + idx) } as u32
+                    + unsafe { *m2.$table.get_unchecked(o2 + idx) } as u32
+                    + unsafe { *m3.$table.get_unchecked(o3 + idx) } as u32)
+                    / 3) as u16;
+                let bit = rc.decode_bit_raw(p);
+                Self::bump(unsafe { m1.$table.get_unchecked_mut(o1 + idx) }, bit, update);
+                Self::bump(unsafe { m2.$table.get_unchecked_mut(o2 + idx) }, bit, update);
+                Self::bump(unsafe { m3.$table.get_unchecked_mut(o3 + idx) }, bit, update);
+                bit
+            }};
+        }
+        if matched.is_none() {
+            // The common case is an eight-bit plain literal. Unrolled so the loop
+            // counter and branch disappear from the dependency chain.
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            return (symbol & 0xFF) as u8;
+        }
+        if let Some(mb) = matched {
+            let mut match_byte = mb;
+            loop {
+                let match_bit = (match_byte >> 7) & 1;
+                match_byte <<= 1;
+                let bit = if match_bit == 0 {
+                    step!(m0, symbol)
+                } else {
+                    step!(m1, symbol)
+                };
+                symbol = (symbol << 1) | bit as usize;
+                if match_bit as u32 != bit || symbol >= 0x100 {
+                    break;
+                }
+            }
+        }
+        while symbol < 0x100 {
+            let bit = step!(plain, symbol);
             symbol = (symbol << 1) | bit as usize;
         }
         (symbol & 0xFF) as u8

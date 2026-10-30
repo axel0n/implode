@@ -4506,7 +4506,7 @@ struct Consumer<'a> {
     lit_bits: Option<HuffmanBitReader<'a>>,
     lit_adapt_model: Option<crate::entropy::rc::LitModel>,
     lit_mix_model: Option<crate::entropy::rc::MixedLitModel>,
-    lit_mix3_model: Option<crate::entropy::rc::MixedLitModel3>,
+    lit_mix3_model: Option<crate::entropy::rc::SplitLitModel3>,
     lit_adapt_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
     lit_models: Vec<Model>,
     lit_codecs: Vec<HuffmanCodec>,
@@ -4525,14 +4525,16 @@ impl Consumer<'_> {
     /// Takes the three fields as scalars rather than a `SeqMeta` so the inline call chain
     /// (`MetaState::next` then this) keeps them in registers; passing the struct by value
     /// costs a memory round-trip per sequence.
+    #[inline(always)]
     fn step(&mut self, flag: u8, len: u32, off: u32) -> Result<()> {
         match flag {
             flags::LIT => {
                 // Context bytes come from the output itself (dict prefix included), exactly
                 // as the encoder read them from its buffer. The partition is version-gated
                 // (idea 81): v4+ class-based, older byte-top-bit.
-                let b1 = self.out.last().copied().unwrap_or(0);
-                let b2 = if self.out.len() >= 2 { self.out[self.out.len() - 2] } else { 0 };
+                let n = self.out.len();
+                let b1 = if n >= 1 { self.out[n - 1] } else { 0 };
+                let b2 = if n >= 2 { self.out[n - 2] } else { 0 };
                 let ctx = if self.version >= 4 {
                     lit_ctx(self.bits, self.prev_was_lit, b1, b2)
                 } else {
@@ -4542,32 +4544,17 @@ impl Consumer<'_> {
                     let matched = self.matched_literal();
                     let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
                     let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
-                    self.lit_mix3_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
-                                Error::CorruptStream("literal stream exhausted".into())
-                            })?,
-                            ctx,
-                            ctx2,
-                            ctx3,
-                            matched,
-                        )
+                    // SAFETY: header validation and the constructor guarantee the model and
+                    // range decoder exist whenever `lit_mix3` is set.
+                    let model = unsafe { self.lit_mix3_model.as_mut().unwrap_unchecked() };
+                    let rc = unsafe { self.lit_adapt_rc.as_mut().unwrap_unchecked() };
+                    model.decode(rc, ctx, ctx2, ctx3, matched)
                 } else if self.lit_mix {
                     let matched = self.matched_literal();
                     let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
-                    self.lit_mix_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
-                                Error::CorruptStream("literal stream exhausted".into())
-                            })?,
-                            ctx,
-                            ctx2,
-                            matched,
-                        )
+                    let model = unsafe { self.lit_mix_model.as_mut().unwrap_unchecked() };
+                    let rc = unsafe { self.lit_adapt_rc.as_mut().unwrap_unchecked() };
+                    model.decode(rc, ctx, ctx2, matched)
                 } else if self.lit_adaptive {
                     let matched = self.matched_literal();
                     let actx = if self.lit_actx_exact {
@@ -4575,16 +4562,9 @@ impl Consumer<'_> {
                     } else {
                         ctx
                     };
-                    self.lit_adapt_model
-                        .as_mut()
-                        .ok_or_else(|| Error::CorruptStream("literal stream exhausted".into()))?
-                        .decode(
-                            self.lit_adapt_rc.as_mut().ok_or_else(|| {
-                                Error::CorruptStream("literal stream exhausted".into())
-                            })?,
-                            actx,
-                            matched,
-                        )
+                    let model = unsafe { self.lit_adapt_model.as_mut().unwrap_unchecked() };
+                    let rc = unsafe { self.lit_adapt_rc.as_mut().unwrap_unchecked() };
+                    model.decode(rc, actx, matched)
                 } else if self.lit_huffman {
                     let r = self
                         .lit_bits
@@ -4646,6 +4626,7 @@ impl Consumer<'_> {
     }
 
     /// The matched-literal context: the byte `last_match_off` back, when there is one.
+    #[inline(always)]
     fn matched_literal(&self) -> Option<u8> {
         if self.lit_matched_ok && self.has_match && (self.last_match_off as usize) <= self.out.len()
         {
@@ -4874,6 +4855,9 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     if lit_mix3 && version < CHUNK_VERSION_MIX3 {
         return Err(Error::CorruptStream("3-model literal model needs chunk version 15".into()));
     }
+    if (lit_mix || lit_mix3) && !lit_adaptive {
+        return Err(Error::CorruptStream("mixed literal model needs adaptive literals".into()));
+    }
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
         return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
     }
@@ -5085,7 +5069,7 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         None
     };
     let lit_mix3_model = if lit_adaptive && lit_mix3 {
-        Some(crate::entropy::rc::MixedLitModel3::new_with_move(n_ctx, 512, 4096, decode_move_bits(version)))
+        Some(crate::entropy::rc::SplitLitModel3::new_with_move(n_ctx, 512, 4096, decode_move_bits(version)))
     } else {
         None
     };
