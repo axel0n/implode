@@ -6,6 +6,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-10-30 (10): Photon streaming/browsing core
+
+Photon uses the existing wire format and codec; the difference is chunk policy and
+access:
+
+- `photon-stream`: 1 MiB independent chunks, bounded-memory sequential use.
+- `photon-browse`: 4 MiB chunks; the header chunk table is the seek index.
+- `implode_core::photon::PhotonFile` opens only the header, then decodes only the
+  chunks overlapping `range(offset, len)`. CLI: `decompress --offset --length`.
+- Tests cover arbitrary ranges and sequential round-trip.
+
+Full-corpus encode points (no verify):
+
+| profile | bytes | wall |
+|---|---:|---:|
+| photon-stream | 31,985,088 | 48.3 s |
+| photon-browse | 30,563,288 | 29.4 s |
+
+Photon-browse is close to Balanced (30,035,295 / 26.3 s) with seekable chunks.
+Range decode verified byte-exact on a real file. Competitor suite (Brotli 11,
+streaming/seekable zstd, xz block, gzip -9, LZ4) and latency/memory metrics are next.
+
 ## 2026-10-29 (9): Fast/Balanced tuning - Balanced wins, Fast only wins size
 
 Fast was rebuilt as a real low tier: greedy parser, depth 11, 2 MiB window, one

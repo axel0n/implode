@@ -252,6 +252,9 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | Balanced beats zstd -15 at equal time (2026-10-29) | Balanced L2: 30,035,295 B / 26.3 s vs zstd -15 34,581,457 / 26.2 s, -13.1 % size. This is the tier's current win condition |
 | Photon profiles are streaming/browsing, not batch tiers (2026-10-29) | photon-stream uses 1 MiB chunks for low startup; photon-browse uses 4 MiB chunks plus the container chunk table for seeking. Benchmark separately against Brotli 11, zstd streaming/seekable, xz block, gzip -9, LZ4 frame |
 
+| Photon reuses the container chunk table as its index (2026-10-30) | No new wire format. `PhotonFile` reads only the header, seeks to overlapping chunk payloads and decodes those; `range` is byte-exact. stream=1 MiB chunks, browse=4 MiB chunks. Full encode: stream 31,985,088/48.3 s, browse 30,563,288/29.4 s |
+| Photon competes on access metrics, not only ratio (2026-10-30) | Competitor suite: Brotli 11, streaming/seekable zstd, xz block mode, gzip -9, LZ4 frame. Measure ratio, startup, sequential decode, range latency and memory; separate from batch tier tables |
+
 ---
 
 ## Non-Goals (Explicit)

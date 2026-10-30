@@ -393,7 +393,8 @@ fn stream_plan(total: usize, mode: Mode, threads: usize, max_speed: bool) -> Vec
     // Photon is intentionally chunked: streaming wants short independently decodable
     // blocks, browsing wants a seekable chunk table. The codec stays the same.
     if mode.is_photon() {
-        return plan_chunks_with(total, mode, threads, Some(chunk_size(mode)));
+        // No floor: `Some(floor)` triggers the one-chunk policy above.
+        return plan_chunks_with(total, mode, threads, None);
     }
     let one_chunk_forced = std::env::var_os("IMPLODE_ONE_CHUNK").is_some();
     // Up to the memory cap, one chunk beats the chunk plan on BOTH axes now that the

@@ -60,12 +60,14 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   dominates Fast. Fast needs encoder-speed work, not more level tuning.
 - **Hadron target**: 20 % under zstd -22 (<=24,828,284 B) plus xz -9e comparison;
   current margin is 9.99 %. Not met.
-- **Photon**: stream (1 MiB) and browse (4 MiB seekable) profiles work. Benchmark
-  suite: Brotli 11, streaming/seekable zstd, xz block, gzip -9, LZ4 frame.
-- **Next**: decide whether to invest in Fast speed (needed before it can win zstd -9)
-  or move to Hadron's 20 % target. 207 tests green.
-- **In-flight**: docs/commit for Fast/Balanced tuning. Build/test with
-  `CARGO_TARGET_DIR=target-dev`.
+- **Photon**: core is implemented. `photon-stream` uses 1 MiB chunks
+  (31,985,088 B / 48.3 s); `photon-browse` uses 4 MiB chunks and the chunk table as a
+  seek index (30,563,288 B / 29.4 s). `implode_core::photon::PhotonFile` supports
+  chunk/range/read_all; CLI `decompress --offset --length` is verified byte-exact.
+- **Next**: Photon competitor suite (Brotli 11, streaming/seekable zstd, xz block,
+  gzip -9, LZ4) plus startup/seek/memory metrics. Fast speed work is parked in the
+  TODO. 207 tests green.
+- **In-flight**: Photon docs/commit. Build/test with `CARGO_TARGET_DIR=target-dev`.
 - **Blockers**: Fast cannot beat zstd -9 in time at the current encoder speed.
 <!-- HANDOFF:END -->
 

@@ -195,6 +195,12 @@ struct DecompressArgs {
     /// compressed size. 0 disables the check. Default 4096.
     #[arg(long, default_value_t = implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO)]
     max_ratio: u32,
+    /// Photon browse: decode only this byte offset of the original input.
+    #[arg(long)]
+    offset: Option<u64>,
+    /// Photon browse: decode this many bytes (default: to EOF).
+    #[arg(long)]
+    length: Option<usize>,
     /// Print timings and statistics.
     #[arg(short, long)]
     verbose: bool,
@@ -414,6 +420,38 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+
+    // Photon browse path: only decode chunks overlapping the requested range.
+    if a.offset.is_some() || a.length.is_some() {
+        if a.input == "-" {
+            anyhow::bail!("--offset/--length need a seekable .vdx file, not stdin");
+        }
+        let f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
+        let mut photon = implode_core::photon::PhotonFile::open(f)?;
+        let orig = photon.header().original_size;
+        let offset = a.offset.unwrap_or(0);
+        if offset > orig {
+            anyhow::bail!("offset {offset} exceeds original size {orig}");
+        }
+        let len = a.length.unwrap_or((orig - offset) as usize);
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+            }
+        }
+        let t = std::time::Instant::now();
+        let bytes = photon.range(offset, len)?;
+        std::fs::write(&out_path, &bytes).map_err(|e| io(out_path.display(), e))?;
+        println!(
+            "{} -> {}  ({} bytes at offset {}, {:.1} MB/s)",
+            a.input,
+            out_path.display(),
+            bytes.len(),
+            offset,
+            (bytes.len() as f64 / (1 << 20) as f64) / t.elapsed().as_secs_f64().max(1e-9)
+        );
+        return Ok(());
+    }
 
     // The decoder needs no seeking: the chunk table is in the header and payloads follow in
     // table order, so a pipe works as well as a file.

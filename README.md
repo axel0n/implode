@@ -63,6 +63,29 @@ zstd -12 dominates it at equal time.
 
 ---
 
+## Photon
+
+Photon is the streaming/browsing profile of the same container:
+
+- `--mode photon-stream` writes 1 MiB independent chunks for bounded-memory sequential
+  decode and low startup.
+- `--mode photon-browse` writes 4 MiB chunks; the container chunk table is the seek
+  index.
+
+Browse without expanding the whole file:
+
+```bash
+implode compress big.bin -m photon-browse -o big.vdx
+implode decompress big.vdx --offset 1048576 --length 65536 -o preview.bin
+```
+
+The library API is `implode_core::photon::PhotonFile`: `open`, `chunk`, `range`,
+`read_all`. It seeks directly to the chunk payloads covering a requested byte range.
+Benchmarks against Brotli 11, streaming/seekable zstd, xz block mode, gzip -9 and LZ4
+frame are the next Photon step.
+
+---
+
 ## Features
 
 - **`.vdx` container**: Chunked, dictionary-aware, parallel decode, xxHash64 integrity
