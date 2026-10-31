@@ -179,7 +179,7 @@ impl Config {
             },
             // No time budget. This is the measured gated-Neutron shape for now; the
             // Hadron tuning pass will raise depth/candidates/model work later.
-            crate::Mode::Hadron => Config {
+            crate::Mode::Hadron | crate::Mode::BytePlane4 => Config {
                 parse: Parse::Optimal,
                 min_match: 4,
                 depth: if level == 0 { 8 } else { 128 },

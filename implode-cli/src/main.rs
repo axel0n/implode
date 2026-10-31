@@ -117,6 +117,9 @@ enum ModeArg {
     /// Photon browsing profile: seekable chunk table.
     #[value(name = "photon-browse")]
     PhotonBrowse,
+    /// Byte-plane split for binary data: four independent stride-4 planes.
+    #[value(name = "byteplane", alias = "plane4")]
+    BytePlane4,
 }
 
 impl From<ModeArg> for Mode {
@@ -128,6 +131,7 @@ impl From<ModeArg> for Mode {
             ModeArg::Hadron => Mode::Hadron,
             ModeArg::PhotonStream => Mode::PhotonStreaming,
             ModeArg::PhotonBrowse => Mode::PhotonBrowsing,
+            ModeArg::BytePlane4 => Mode::BytePlane4,
         }
     }
 }
@@ -296,6 +300,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         (Mode::Neutron, 0) => 4,
         (Mode::Hadron, 0) => 2,
         (Mode::PhotonStreaming | Mode::PhotonBrowsing, 0) => 2,
+        (Mode::BytePlane4, 0) => 0,
         _ => a.level,
     };
     let mut opts = CompressOptions::new(mode, level);
@@ -333,7 +338,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     } else {
         opts.dict = load_dict(&a.dict)?;
     }
-    let reader = std::io::Cursor::new(head).chain(reader);
+    let mut reader = std::io::Cursor::new(head).chain(reader);
 
     opts.lossy = if a.lossy || a.quality.is_some() {
         Some(LossyParams {
@@ -371,12 +376,38 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     ctl = ctl.with_cancel(cancel);
 
     let t = std::time::Instant::now();
-    let rep = match implode_core::stream::compress_stream_seek(reader, &mut sink, &opts, &mut ctl) {
-        Ok(rep) => rep,
-        Err(e) => {
+    let rep = if mode == Mode::BytePlane4 {
+        // Byte-plane mode needs all four planes before it can assemble the
+        // chunk table, so it uses the buffer API rather than the chunk stream.
+        let mut all = Vec::new();
+        if let Err(e) = reader.read_to_end(&mut all).map_err(|e| io(&input_name, e)) {
             drop(sink);
             let _ = std::fs::remove_file(&tmp);
-            return Err(e.into());
+            return Err(e);
+        }
+        match implode_core::parallel::compress(&all, &opts) {
+            Ok((file, rep)) => {
+                if let Err(e) = sink.write_all(&file) {
+                    drop(sink);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(io(tmp.display(), e));
+                }
+                rep
+            }
+            Err(e) => {
+                drop(sink);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+        }
+    } else {
+        match implode_core::stream::compress_stream_seek(reader, &mut sink, &opts, &mut ctl) {
+            Ok(rep) => rep,
+            Err(e) => {
+                drop(sink);
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
         }
     };
     let ms = t.elapsed().as_micros() as u64;
@@ -425,6 +456,38 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+
+    // Byte-plane containers need the chunk buffer to interleave the four planes;
+    // the streaming decoder intentionally emits chunks in table order.
+    if a.input != "-" {
+        let bytes = std::fs::read(&a.input).map_err(|e| io(&a.input, e))?;
+        let (header, _) = implode_core::format::Header::from_bytes(&bytes)?;
+        if header.mode == Mode::BytePlane4 {
+            let t = std::time::Instant::now();
+            let dopts = implode_core::parallel::DecompressOptions {
+                threads: a.threads,
+                verify_checksum: true,
+                max_output_bytes: a.max_output,
+                max_expansion_ratio: a.max_ratio,
+                ..Default::default()
+            };
+            let (decoded, _) = implode_core::parallel::decompress(&bytes, &dopts)?;
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+                }
+            }
+            std::fs::write(&out_path, &decoded).map_err(|e| io(out_path.display(), e))?;
+            println!(
+                "{} -> {}  ({} bytes, {:.1} MB/s)",
+                a.input,
+                out_path.display(),
+                decoded.len(),
+                (decoded.len() as f64 / (1 << 20) as f64) / t.elapsed().as_secs_f64().max(1e-9)
+            );
+            return Ok(());
+        }
+    }
 
     // Photon browse path: only decode chunks overlapping the requested range.
     if a.offset.is_some() || a.length.is_some() {

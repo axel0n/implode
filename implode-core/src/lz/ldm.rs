@@ -97,7 +97,8 @@ impl LdmConfig {
             crate::Mode::Balanced
             | crate::Mode::Neutron
             | crate::Mode::PhotonStreaming
-            | crate::Mode::PhotonBrowsing => LdmConfig {
+            | crate::Mode::PhotonBrowsing
+            | crate::Mode::BytePlane4 => LdmConfig {
                 enabled: true,
                 min_match: 32 + l * 8,
                 window: 64 << 20,

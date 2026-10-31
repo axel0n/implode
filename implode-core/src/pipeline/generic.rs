@@ -573,7 +573,15 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         Mode::Neutron
         | Mode::Hadron
         | Mode::PhotonStreaming
-        | Mode::PhotonBrowsing => (8, true),
+        | Mode::PhotonBrowsing
+        | Mode::BytePlane4 => (
+            std::env::var("IMPLODE_LIT_CTX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map(|v: u32| v.min(11))
+                .unwrap_or(8),
+            true,
+        ),
     };
     ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
 }
@@ -1095,6 +1103,8 @@ pub struct GenericTextBinaryPipeline {
     /// Multi-chunk files parallelize across chunks instead, so this only engages
     /// for single-chunk inputs. Unit tests leave the default and stay serial.
     pub threads: usize,
+    /// Internal override used by byte-plane child streams.
+    pub lit_ctx_override: Option<u32>,
 }
 
 /// Output of compressing one chunk.
@@ -1111,7 +1121,7 @@ pub struct ChunkResult {
 impl GenericTextBinaryPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        GenericTextBinaryPipeline { level, threads: 1 }
+        GenericTextBinaryPipeline { level, threads: 1, lit_ctx_override: None }
     }
 
     /// Compress one chunk.
@@ -1154,6 +1164,7 @@ impl GenericTextBinaryPipeline {
             || mode.is_photon())
             && data.len() <= CTX_TRIAL_MAX
             && std::env::var_os("IMPLODE_LIT_CTX").is_none()
+            && self.lit_ctx_override.is_none()
         {
             let mut best: Option<ChunkResult> = None;
             for bits in [4u32, 6, 8] {
@@ -1164,7 +1175,7 @@ impl GenericTextBinaryPipeline {
             }
             return Ok(best.expect("context trial always runs"));
         }
-        self.compress_chunk_bits(data, dict, mode, total, filter, None)
+        self.compress_chunk_bits(data, dict, mode, total, filter, self.lit_ctx_override)
     }
 
     fn compress_chunk_bits(
@@ -3095,7 +3106,11 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
     match mode {
         Mode::Fast => false,
         Mode::Balanced => level >= 4,
-        Mode::Neutron | Mode::Hadron | Mode::PhotonStreaming | Mode::PhotonBrowsing => true,
+        Mode::Neutron
+        | Mode::Hadron
+        | Mode::PhotonStreaming
+        | Mode::PhotonBrowsing
+        | Mode::BytePlane4 => true,
     }
 }
 
@@ -3126,7 +3141,8 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
         Mode::Neutron
         | Mode::Hadron
         | Mode::PhotonStreaming
-        | Mode::PhotonBrowsing => {
+        | Mode::PhotonBrowsing
+        | Mode::BytePlane4 => {
             parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
         }
     }

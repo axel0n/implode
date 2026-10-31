@@ -151,6 +151,7 @@ pub fn chunk_size(mode: Mode) -> usize {
         Mode::Balanced => 4 << 20,
         Mode::Neutron => 8 << 20,
         Mode::Hadron => 8 << 20,
+        Mode::BytePlane4 => 8 << 20,
         // Photon streaming wants short independent blocks; browsing can afford
         // larger blocks for better ratio because it has a seekable chunk table.
         Mode::PhotonStreaming => 3 << 20,
@@ -304,6 +305,11 @@ pub struct CompressOptions {
     /// Opt-in decode-first layout: two-megabyte independent blocks so a single file
     /// decompresses across all cores. This is a size/encode trade, never the default.
     pub fast_decode: bool,
+    /// Internal: skip the per-chunk prefilter trial. Used by the byte-plane mode,
+    /// whose child planes are already transformed and must not be filtered again.
+    pub no_prefilter: bool,
+    /// Internal: force a literal-context depth for the child streams.
+    pub lit_ctx_bits: Option<u32>,
 }
 
 impl Default for CompressOptions {
@@ -320,6 +326,8 @@ impl Default for CompressOptions {
             name: String::new(),
             max_speed: false,
             fast_decode: false,
+            no_prefilter: false,
+            lit_ctx_bits: None,
         }
     }
 }
@@ -508,6 +516,9 @@ pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
 /// This is the whole engine in one call: route, chunk, compress in parallel, assemble the
 /// header, and (unless disabled) prove the result round-trips before handing it back.
 pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
+    if opts.mode == Mode::BytePlane4 {
+        return compress_byte_plane(data, opts);
+    }
     let t0 = std::time::Instant::now();
     let route = routing::route(&opts.name, data);
     let total = data.len();
@@ -669,6 +680,136 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     Ok((out, report))
 }
 
+/// Four stride-4 byte planes, each compressed as its own chunk. The planes are
+/// concatenated plane-major in the body; the [`tlv::BYTE_PLANE4`] record tells
+/// decode to interleave them back into the original byte order.
+fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
+    let t0 = std::time::Instant::now();
+    let total = data.len();
+    let checksum = xxh64(data);
+    let words = total / 4;
+    let tail = &data[words * 4..];
+    let mut planes: Vec<Vec<u8>> = vec![Vec::with_capacity(words); 4];
+    for word in data[..words * 4].chunks_exact(4) {
+        for (plane, byte) in planes.iter_mut().zip(word) {
+            plane.push(*byte);
+        }
+    }
+    if let Some(last) = planes.last_mut() {
+        last.extend_from_slice(tail);
+    }
+
+    let modes = [Mode::Neutron, Mode::Neutron, Mode::Balanced, Mode::Balanced];
+    let levels = [0u8, 0, 2, 2];
+    let encoded: Vec<Result<(Vec<u8>, Stats)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = planes
+            .into_iter()
+            .enumerate()
+            .map(|(index, plane)| {
+                let mut plane_opts = opts.clone();
+                plane_opts.mode = modes[index];
+                plane_opts.level = levels[index];
+                plane_opts.threads = 1;
+                plane_opts.verify = false;
+                plane_opts.verify_max_bytes = 0;
+                plane_opts.name.clear();
+                plane_opts.max_speed = false;
+                plane_opts.fast_decode = false;
+                plane_opts.no_prefilter = index < 2;
+                plane_opts.lit_ctx_bits = Some(6);
+                scope.spawn(move || {
+                    let (vdx, report) = compress(&plane, &plane_opts)?;
+                    let (header, header_len) = Header::from_bytes(&vdx)?;
+                    if header.is_passthrough() || header.chunks.len() != 1 {
+                        return Err(Error::Internal(
+                            "byte-plane child did not produce one coded chunk".into(),
+                        ));
+                    }
+                    Ok((vdx[header_len..].to_vec(), report.stats))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("byte-plane worker panicked"))
+            .collect()
+    });
+
+    let mut body = Vec::new();
+    let mut chunks = Vec::with_capacity(4);
+    let mut stats = Stats::default();
+    let mut offset = 0u64;
+    for (plane_index, result) in encoded.into_iter().enumerate() {
+        let (payload, st) = result.map_err(|e| Error::Internal(format!("plane {plane_index}: {e}")))?;
+        if let Err(e) = decode_chunk_with(&payload, &Dictionary::default(), false) {
+            return Err(Error::Internal(format!("plane {plane_index} payload: {e}")));
+        }
+        chunks.push(ChunkEntry {
+            original_offset: offset,
+            original_size: (if chunks.len() == 3 { words + total % 4 } else { words }) as u32,
+            compressed_size: payload.len() as u32,
+        });
+        offset += chunks.last().unwrap().original_size as u64;
+        merge_stats(&mut stats, &st);
+        body.extend_from_slice(&payload);
+    }
+    if std::env::var_os("IMPLODE_BYTEPLANE_DEBUG").is_some() {
+        eprintln!(
+            "byteplane chunks: {:?}",
+            chunks.iter().map(|c| (c.original_size, c.compressed_size)).collect::<Vec<_>>()
+        );
+    }
+
+    let mut route = routing::route(&opts.name, data);
+    route.content = ContentType::Generic;
+    route.passthrough = false;
+    route.pipeline = "byteplane";
+    route.reason = "explicit byte-plane split".into();
+    let header = Header {
+        version: FORMAT_VERSION,
+        content_type: ContentType::Generic,
+        mode: Mode::BytePlane4,
+        flags: 0,
+        lossy: None,
+        original_size: total as u64,
+        compressed_size: body.len() as u64,
+        checksum,
+        dict_id: 0,
+        chunks,
+        extra: vec![(tlv::BYTE_PLANE4, vec![4])],
+    };
+    let head = header_bytes(&header)?;
+    let mut verify_us = 0;
+    let mut verified = false;
+    if opts.should_verify(total) {
+        let tv = std::time::Instant::now();
+        let dopts = DecompressOptions { threads: opts.threads, ..Default::default() };
+        let (back, _) = decompress_with(&body, &head, &dopts)?;
+        verify_us = tv.elapsed().as_micros() as u64;
+        if back != data {
+            return Err(Error::Internal("byte-plane verification failed".into()));
+        }
+        verified = true;
+    }
+    stats.coded_bytes = body.len() as u64;
+    let mut out = Vec::with_capacity(head.len() + body.len());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(&body);
+    let report = CompressReport {
+        route,
+        original_size: total,
+        file_size: out.len(),
+        header_len: head.len(),
+        chunks: 4,
+        stats,
+        compress_us: t0.elapsed().as_micros() as u64,
+        verify_us,
+        threads: 4,
+        verified,
+    };
+    Ok((out, report))
+}
+
 pub(crate) fn merge_stats(dst: &mut Stats, src: &Stats) {
     dst.literals += src.literals;
     dst.matches += src.matches;
@@ -716,7 +857,11 @@ fn encode_chunk(
     total: usize,
     filter: Filter,
 ) -> Result<crate::pipeline::generic::ChunkResult> {
-    let engine = GenericTextBinaryPipeline { level, threads };
+    let engine = GenericTextBinaryPipeline {
+        level,
+        threads,
+        lit_ctx_override: _engine.lit_ctx_override,
+    };
     engine.compress_chunk_with(slice, dict, mode, total, filter)
 }
 
@@ -753,6 +898,7 @@ pub(crate) struct ChunkEncoder {
     mode: Mode,
     level: u8,
     total: usize,
+    prefilter: bool,
 }
 
 impl ChunkEncoder {
@@ -772,6 +918,7 @@ impl ChunkEncoder {
         if single_chunk {
             engine.threads = nthreads;
         }
+        engine.lit_ctx_override = opts.lit_ctx_bits;
         ChunkEncoder {
             engine,
             pipeline: generic_pipeline_for(content, opts.level),
@@ -780,6 +927,7 @@ impl ChunkEncoder {
             mode: opts.mode,
             level: opts.level,
             total,
+            prefilter: !opts.no_prefilter,
         }
     }
 
@@ -792,8 +940,9 @@ impl ChunkEncoder {
     pub(crate) fn encode(&self, slice: &[u8]) -> Result<(Vec<u8>, Stats, u8)> {
         // The prefilter is a per-chunk decision: its parameters ride in the chunk payload,
         // so every chunk stays independently decodable.
-        let candidates = if self.mode == Mode::Fast {
-            // Fast is a speed tier: no prefilter trial overhead.
+        let candidates = if self.mode == Mode::Fast || !self.prefilter {
+            // Fast is a speed tier, and byte-plane children are already
+            // transformed: no prefilter trial in either case.
             vec![Filter::None]
         } else {
             match self.content {
@@ -1809,7 +1958,28 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     // buffer by value, so identity hands it straight back instead of copying the output a
     // second time. The call site is already correct for a pipeline that is not identity.
     let opts2 = CompressOptions { level: 0, ..Default::default() };
-    let out = generic_pipeline_for(header.content_type, opts2.level).postprocess(out)?;
+    let mut out = generic_pipeline_for(header.content_type, opts2.level).postprocess(out)?;
+
+    if header.tlv(tlv::BYTE_PLANE4).is_some() {
+        let total = header.original_size as usize;
+        let words = total / 4;
+        let tail = total % 4;
+        if out.len() != total {
+            return Err(format_err(format!(
+                "byte-plane output is {} bytes, header says {total}",
+                out.len()
+            )));
+        }
+        let mut restored = Vec::with_capacity(total);
+        for i in 0..words {
+            restored.push(out[i]);
+            restored.push(out[words + i]);
+            restored.push(out[2 * words + i]);
+            restored.push(out[3 * words + i]);
+        }
+        restored.extend_from_slice(&out[4 * words..4 * words + tail]);
+        out = restored;
+    }
 
     if opts.verify_checksum {
         let got = xxh64(&out);
@@ -1838,6 +2008,32 @@ mod tests {
         }
         v.truncate(n);
         v
+    }
+
+    #[test]
+    fn byte_plane_roundtrips() {
+        let mut data = Vec::new();
+        for i in 0..50_000u32 {
+            data.extend_from_slice(&i.to_le_bytes());
+            data.extend_from_slice(&[0, 0, 0, (i % 7) as u8]);
+        }
+        data.extend_from_slice(b"tail");
+        let opts = CompressOptions {
+            mode: Mode::BytePlane4,
+            threads: 1,
+            verify: true,
+            ..Default::default()
+        };
+        let (encoded, report) = compress(&data, &opts).unwrap();
+        assert!(report.verified);
+        let (_, header_len) = Header::from_bytes(&encoded).unwrap();
+        let (decoded, _) = decompress_with(
+            &encoded[header_len..],
+            &encoded[..header_len],
+            &DecompressOptions { verify_checksum: true, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(decoded, data);
     }
 
     #[test]

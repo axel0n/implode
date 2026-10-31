@@ -93,6 +93,8 @@ pub mod tlv {
     /// Dictionary SHA-free fingerprint (`u64` xxh64 of the dictionary body) so a decoder
     /// can verify it loaded the right dictionary without shipping a full digest.
     pub const DICT_FINGERPRINT: u16 = 0x0005;
+    /// Body is four concatenated stride-4 byte planes; decode must interleave them.
+    pub const BYTE_PLANE4: u16 = 0x0006;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -177,17 +179,20 @@ pub enum Mode {
     PhotonStreaming = 4,
     /// Photon browsing profile: independently decodable chunks for seeking.
     PhotonBrowsing = 5,
+    /// Binary byte-plane split: four independently compressed stride-4 planes.
+    BytePlane4 = 6,
 }
 
 impl Mode {
     /// All modes, in increasing order of effort (Photon modes are separate profiles).
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
         Mode::Fast,
         Mode::Balanced,
         Mode::Neutron,
         Mode::Hadron,
         Mode::PhotonStreaming,
         Mode::PhotonBrowsing,
+        Mode::BytePlane4,
     ];
 
     /// Decode from the on-disk byte.
@@ -199,6 +204,7 @@ impl Mode {
             3 => Mode::Hadron,
             4 => Mode::PhotonStreaming,
             5 => Mode::PhotonBrowsing,
+            6 => Mode::BytePlane4,
             other => return Err(format_err(format!("unknown mode tag {other}"))),
         })
     }
@@ -212,6 +218,7 @@ impl Mode {
             Mode::Hadron => "hadron",
             Mode::PhotonStreaming => "photon-stream",
             Mode::PhotonBrowsing => "photon-browse",
+            Mode::BytePlane4 => "byteplane",
         }
     }
 
@@ -224,8 +231,9 @@ impl Mode {
             "hadron" | "max" | "extreme" | "3" => Ok(Mode::Hadron),
             "photon-stream" | "photon_streaming" | "stream" | "4" => Ok(Mode::PhotonStreaming),
             "photon-browse" | "photon_browsing" | "browse" | "5" => Ok(Mode::PhotonBrowsing),
+            "byteplane" | "byte-plane" | "plane4" | "6" => Ok(Mode::BytePlane4),
             other => Err(format_err(format!(
-                "unknown mode {other:?} (want fast|balanced|neutron|hadron|photon-stream|photon-browse)"
+                "unknown mode {other:?} (want fast|balanced|neutron|hadron|photon-stream|photon-browse|byteplane)"
             ))),
         }
     }
@@ -239,6 +247,7 @@ impl Mode {
             Mode::Hadron => "max-ratio",
             Mode::PhotonStreaming => "streaming",
             Mode::PhotonBrowsing => "browsing",
+            Mode::BytePlane4 => "byte-plane",
         }
     }
 
