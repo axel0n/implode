@@ -683,6 +683,90 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
 /// Four stride-4 byte planes, each compressed as its own chunk. The planes are
 /// concatenated plane-major in the body; the [`tlv::BYTE_PLANE4`] record tells
 /// decode to interleave them back into the original byte order.
+fn zero_rle(data: &[u8], min_run: usize) -> Vec<u8> {
+    fn varint(mut value: usize, out: &mut Vec<u8>) {
+        while value >= 128 {
+            out.push((value as u8 & 0x7f) | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] == 0 {
+            let mut run = i;
+            while run < data.len() && data[run] == 0 {
+                run += 1;
+            }
+            if run - i >= min_run {
+                out.push(0);
+                varint(run - i, &mut out);
+                i = run;
+                continue;
+            }
+        }
+        let start = i;
+        while i < data.len() {
+            if data[i] == 0 {
+                let mut run = i;
+                while run < data.len() && data[run] == 0 {
+                    run += 1;
+                }
+                if run - i >= min_run {
+                    break;
+                }
+                i = run;
+            } else {
+                i += 1;
+            }
+        }
+        out.push(1);
+        varint(i - start, &mut out);
+        out.extend_from_slice(&data[start..i]);
+    }
+    out
+}
+
+fn zero_unrle(data: &[u8], expected: usize) -> Option<Vec<u8>> {
+    fn varint(data: &[u8], at: &mut usize) -> Option<usize> {
+        let mut value = 0usize;
+        let mut shift = 0;
+        loop {
+            let byte = *data.get(*at)?;
+            *at += 1;
+            value |= ((byte & 0x7f) as usize) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+            shift += 7;
+            if shift > usize::BITS as usize {
+                return None;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(expected);
+    let mut at = 0;
+    while at < data.len() && out.len() < expected {
+        match data[at] {
+            0 => {
+                at += 1;
+                let run = varint(data, &mut at)?;
+                out.resize(out.len().checked_add(run)?, 0);
+            }
+            1 => {
+                at += 1;
+                let count = varint(data, &mut at)?;
+                let end = at.checked_add(count)?;
+                out.extend_from_slice(data.get(at..end)?);
+                at = end;
+            }
+            _ => return None,
+        }
+    }
+    (out.len() == expected).then_some(out)
+}
+
 fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
     let t0 = std::time::Instant::now();
     let total = data.len();
@@ -697,6 +781,16 @@ fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, 
     }
     if let Some(last) = planes.last_mut() {
         last.extend_from_slice(tail);
+    }
+    let mut plane4_rle = false;
+    let mut plane2_len = words;
+    if let Some(plane) = planes.get_mut(2) {
+        let rle = zero_rle(plane, 8);
+        if rle.len() < plane.len() {
+            plane2_len = rle.len();
+            *plane = rle;
+            plane4_rle = true;
+        }
     }
 
     let modes = [Mode::Neutron, Mode::Neutron, Mode::Balanced, Mode::Balanced];
@@ -744,9 +838,14 @@ fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, 
         if let Err(e) = decode_chunk_with(&payload, &Dictionary::default(), false) {
             return Err(Error::Internal(format!("plane {plane_index} payload: {e}")));
         }
+        let plane_size = match plane_index {
+            2 if plane4_rle => plane2_len,
+            3 => words + total % 4,
+            _ => words,
+        };
         chunks.push(ChunkEntry {
             original_offset: offset,
-            original_size: (if chunks.len() == 3 { words + total % 4 } else { words }) as u32,
+            original_size: plane_size as u32,
             compressed_size: payload.len() as u32,
         });
         offset += chunks.last().unwrap().original_size as u64;
@@ -776,7 +875,7 @@ fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, 
         checksum,
         dict_id: 0,
         chunks,
-        extra: vec![(tlv::BYTE_PLANE4, vec![4])],
+        extra: vec![(tlv::BYTE_PLANE4, vec![4, u8::from(plane4_rle)])],
     };
     let head = header_bytes(&header)?;
     let mut verify_us = 0;
@@ -1851,7 +1950,9 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     //    file (1 KiB of body claiming 87 TB); `max_output_bytes` is the absolute ceiling an
     //    application should set when it knows its own budget.
     let declared_total: u64 = header.chunks.iter().map(|c| c.original_size as u64).sum();
-    if declared_total != header.original_size {
+    if declared_total != header.original_size
+        && header.tlv(tlv::BYTE_PLANE4).is_none()
+    {
         return Err(format_err(format!(
             "chunk table covers {declared_total} original bytes but the header declares {}",
             header.original_size
@@ -1960,24 +2061,41 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     let opts2 = CompressOptions { level: 0, ..Default::default() };
     let mut out = generic_pipeline_for(header.content_type, opts2.level).postprocess(out)?;
 
-    if header.tlv(tlv::BYTE_PLANE4).is_some() {
+    if let Some(spec) = header.tlv(tlv::BYTE_PLANE4) {
         let total = header.original_size as usize;
         let words = total / 4;
         let tail = total % 4;
-        if out.len() != total {
-            return Err(format_err(format!(
-                "byte-plane output is {} bytes, header says {total}",
-                out.len()
-            )));
+        let rle_plane2 = spec.get(1).copied().unwrap_or(0) != 0;
+        let mut planes = Vec::with_capacity(4);
+        let mut cursor = 0usize;
+        for (index, chunk) in header.chunks.iter().enumerate() {
+            let len = chunk.original_size as usize;
+            let bytes = out
+                .get(cursor..cursor + len)
+                .ok_or_else(|| format_err("byte-plane chunk does not fit its body"))?;
+            cursor += len;
+            let expected = if index == 3 { words + tail } else { words };
+            let plane = if index == 2 && rle_plane2 {
+                zero_unrle(bytes, expected)
+                    .ok_or_else(|| format_err("invalid byte-plane zero-run stream"))?
+            } else {
+                if bytes.len() != expected {
+                    return Err(format_err("byte-plane chunk has the wrong size"));
+                }
+                bytes.to_vec()
+            };
+            planes.push(plane);
+        }
+        if cursor != out.len() || planes.len() != 4 {
+            return Err(format_err("byte-plane chunk table is incomplete"));
         }
         let mut restored = Vec::with_capacity(total);
         for i in 0..words {
-            restored.push(out[i]);
-            restored.push(out[words + i]);
-            restored.push(out[2 * words + i]);
-            restored.push(out[3 * words + i]);
+            for plane in &planes {
+                restored.push(plane[i]);
+            }
         }
-        restored.extend_from_slice(&out[4 * words..4 * words + tail]);
+        restored.extend_from_slice(&planes[3][words..words + tail]);
         out = restored;
     }
 
