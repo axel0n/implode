@@ -40,6 +40,11 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+mod bench_suite;
+mod bundle;
+mod explorer;
+mod interactive;
+
 use implode_core::bench::{self, BenchConfig, Tools};
 use implode_core::dict::{self, Dictionary, TrainConfig, NO_DICT};
 use implode_core::format::LossyParams;
@@ -64,12 +69,16 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.cmd {
-        Cmd::Compress(a) => cmd_compress(a),
-        Cmd::Decompress(a) => cmd_decompress(a),
-        Cmd::Info(a) => cmd_info(a),
-        Cmd::Verify(a) => cmd_verify(a),
-        Cmd::Bench(a) => cmd_bench(a),
-        Cmd::DictTrain(a) => cmd_dict_train(a),
+        Some(Cmd::Compress(a)) => cmd_compress(a),
+        Some(Cmd::Cmprs(a)) => cmd_cmprs(a),
+        Some(Cmd::Decompress(a)) => cmd_decompress(a),
+        Some(Cmd::Open(a)) => explorer::open(&a.input),
+        Some(Cmd::Info(a)) => cmd_info(a),
+        Some(Cmd::Verify(a)) => cmd_verify(a),
+        Some(Cmd::Run(a)) => cmd_run(a),
+        Some(Cmd::Bench(a)) => cmd_bench(a),
+        Some(Cmd::DictTrain(a)) => cmd_dict_train(a),
+        None => interactive::run(),
     }
 }
 
@@ -84,21 +93,29 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     about = "Implode Engine: a general purpose data compressor (.vdx)",
     long_about = "Implode Engine — compress, decompress and benchmark data using the .vdx container.\n\n\
                   Modes: fast, balanced, neutron (default), hadron (max ratio, no time budget), \
-                  photon-stream, photon-browse."
+                  byteplane (binary stride-4 planes), photon-stream, photon-browse.\n\n\
+                  Run `implode` with no arguments for the interactive console."
 )]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
     /// Compress a file into a .vdx container.
     Compress(CompressArgs),
+    /// Compress one or more paths into a bundle.
+    Cmprs(CmprsArgs),
     /// Decompress a .vdx container.
+    #[command(visible_alias = "dc")]
     Decompress(DecompressArgs),
+    /// Browse an archive with a keyboard explorer.
+    Open(OpenArgs),
     /// Inspect a .vdx container without decompressing it.
     Info(InfoArgs),
+    /// Run the built-in benchmark.
+    Run(RunArgs),
     /// Verify a .vdx container by fully decompressing and checking its hash.
     Verify(VerifyArgs),
     /// Compare the engine against zstd and xz on a corpus.
@@ -188,6 +205,47 @@ struct CompressArgs {
     /// Print the routing decision, statistics and timings.
     #[arg(short, long)]
     verbose: bool,
+}
+
+#[derive(Args)]
+struct CmprsArgs {
+    /// Files or folders to compress. Multiple paths become one bundle.
+    #[arg(required = true, num_args = 1..)]
+    inputs: Vec<PathBuf>,
+    /// Output archive. Defaults to <name>.vdx.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Encoder mode.
+    #[arg(short, long, value_enum, default_value_t = ModeArg::Neutron)]
+    mode: ModeArg,
+    /// Effort within the mode, 0..=9.
+    #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
+    level: u8,
+    /// Worker threads. 0 (the default) means "decide for me".
+    #[arg(short = 'j', long, default_value_t = 0)]
+    threads: usize,
+    /// Skip the round-trip verification pass.
+    #[arg(long)]
+    no_verify: bool,
+    /// Print progress on stderr.
+    #[arg(long)]
+    progress: bool,
+}
+
+#[derive(Args)]
+struct OpenArgs {
+    /// Archive to browse.
+    input: PathBuf,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Run the benchmark.
+    #[arg(long = "benchmrk", alias = "benchmark")]
+    benchmrk: bool,
+    /// Use the full 100-case suite instead of the terminal 22-case suite.
+    #[arg(long)]
+    full: bool,
 }
 
 #[derive(Args)]
@@ -477,8 +535,128 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
+    if a.inputs.len() == 1 && a.inputs[0].is_file() {
+        return cmd_compress(CompressArgs {
+            input: a.inputs[0].to_string_lossy().to_string(),
+            output: a.output,
+            mode: a.mode,
+            level: a.level,
+            lossy: false,
+            quality: None,
+            dict: "none".into(),
+            threads: a.threads,
+            no_verify: a.no_verify,
+            progress: a.progress,
+            max_speed: false,
+            fast_decode: false,
+            verbose: false,
+        });
+    }
+
+    let mode = Mode::from(a.mode);
+    let level = match (mode, a.level) {
+        (Mode::Fast, 0) => 0,
+        (Mode::Balanced, 0) => 2,
+        (Mode::Neutron, 0) => 4,
+        (Mode::Hadron, 0) => 2,
+        (Mode::BytePlane4, 0) => 0,
+        _ => a.level,
+    };
+    let payload = bundle::pack(&a.inputs)?;
+    let output = a.output.unwrap_or_else(|| {
+        let name = if a.inputs.len() == 1 {
+            a.inputs[0]
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "archive".into())
+        } else {
+            "archive".into()
+        };
+        PathBuf::from(format!("{name}.vdx"))
+    });
+    let mut opts = CompressOptions::new(mode, level);
+    opts.threads = a.threads;
+    opts.verify = !a.no_verify;
+    opts.name = output
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive.vdx".into());
+    let started = std::time::Instant::now();
+    let (archive, report) = implode_core::parallel::compress(&payload, &opts)?;
+    std::fs::write(&output, archive)?;
+    println!(
+        "{} -> {}  ({} items, {:.1}% of bundle, {} saved, {:.2}s)",
+        a.inputs
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        output.display(),
+        bundle::list(&payload)?.len(),
+        report.ratio() * 100.0,
+        report.saved(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn cmd_run(a: RunArgs) -> anyhow::Result<()> {
+    if !a.benchmrk {
+        anyhow::bail!("nothing to run; use `run --benchmrk`");
+    }
+    bench_suite::run(if a.full { 100 } else { 22 }, true)
+}
+
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+
+    // File-based archives use the buffer decoder so bundles can be detected and
+    // extracted directly. Streaming remains for stdin and Photon range reads.
+    if a.input != "-" && a.offset.is_none() && a.length.is_none() {
+        let bytes = std::fs::read(&a.input).map_err(|e| io(&a.input, e))?;
+        let options = implode_core::parallel::DecompressOptions {
+            threads: a.threads,
+            verify_checksum: true,
+            max_output_bytes: a.max_output,
+            max_expansion_ratio: a.max_ratio,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
+        if bundle::is_bundle(&payload) {
+            let destination = a.output.clone().unwrap_or_else(|| {
+                PathBuf::from(
+                    a.input
+                        .trim_end_matches(".vdx")
+                        .trim_end_matches(".vdxa"),
+                )
+            });
+            let written = bundle::unpack(&payload, &destination)?;
+            println!(
+                "{} -> {}  ({} items, {:.2}s)",
+                a.input,
+                destination.display(),
+                written.len(),
+                started.elapsed().as_secs_f64()
+            );
+        } else {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+                }
+            }
+            std::fs::write(&out_path, &payload).map_err(|e| io(out_path.display(), e))?;
+            println!(
+                "{} -> {}  ({} bytes, {:.2}s)",
+                a.input,
+                out_path.display(),
+                payload.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        return Ok(());
+    }
 
     // Byte-plane containers need the chunk buffer to interleave the four planes;
     // the streaming decoder intentionally emits chunks in table order.

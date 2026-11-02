@@ -101,12 +101,30 @@ powershell -ExecutionPolicy Bypass -File scripts/package-cli.ps1
 Everyday commands:
 
 ```bash
-implode compress file.bin -o file.vdx          # Neutron, default
-implode decompress file.vdx -o file.bin
-implode info file.vdx                          # container/mode/sizes/chunks
-implode verify file.vdx                        # full decode + checksum
-implode compress file.bin --mode byteplane -o file.vdx
+implode compress file.bin -o file.vdx          # single file
+implode cmprs file.bin folder/ -o bundle.vdx   # multi-file bundle
+implode decompress bundle.vdx                  # extracts a bundle
+implode open bundle.vdx                        # interactive archive explorer
+implode info bundle.vdx                        # container/mode/sizes/chunks
+implode verify bundle.vdx                      # full decode + checksum
+implode run --benchmrk                         # 22-case terminal benchmark
+implode run --benchmrk --full                  # 100-case benchmark
 ```
+
+Interactive console:
+
+```bash
+implode
+```
+
+```text
+implode ▸ cmprs holiday-photos/ --neutron
+implode ▸ dc holiday.vdx
+implode ▸ open holiday.vdx
+implode ▸ run --benchmrk
+```
+
+The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB1` entry table.
 
 ## Quick start
 

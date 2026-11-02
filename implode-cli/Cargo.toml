@@ -10,6 +10,8 @@ description = "Implode Engine command line interface"
 implode-core = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
+crossterm = "0.27"
+walkdir = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
