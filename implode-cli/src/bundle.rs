@@ -19,6 +19,52 @@ use anyhow::{bail, Context, Result};
 
 pub const MAGIC: &[u8; 5] = b"IDXB1";
 
+/// Default path for a compressed archive.
+///
+/// The archive is written beside its input, never in whatever directory the
+/// process happened to be started from. A single file loses its old extension
+/// (`notes.txt` -> `notes.vdx`); a folder keeps its name (`3D test` ->
+/// `3D test.vdx`). Several inputs become `archive.vdx` beside the first one.
+pub fn default_archive_path(inputs: &[PathBuf]) -> PathBuf {
+    let first = match inputs.first() {
+        Some(path) => path,
+        None => return PathBuf::from("archive.vdx"),
+    };
+    let parent = first.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let stem = if inputs.len() > 1 {
+        "archive".to_string()
+    } else if first.is_dir() {
+        first
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "archive".to_string())
+    } else {
+        first
+            .file_stem()
+            .or_else(|| first.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "archive".to_string())
+    };
+    let filename = format!("{stem}.vdx");
+    let candidate = match parent {
+        Some(parent) => parent.join(&filename),
+        None => PathBuf::from(&filename),
+    };
+    // Do not make `foo.vdx` a request to overwrite itself when the user
+    // compresses an already-compressed container.
+    if candidate == *first {
+        let filename = format!("{}.vdx", first.file_name().unwrap_or_default().to_string_lossy());
+        match parent {
+            Some(parent) => parent.join(filename),
+            None => PathBuf::from(filename),
+        }
+    } else {
+        candidate
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: String,

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::execute;
+use crossterm::queue;
 use crossterm::style::{
     Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor,
 };
@@ -19,7 +20,7 @@ use crate::bundle;
 
 const LOGO: &str = include_str!("../assets/implode-logo.ans");
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Snapshot {
     bytes_in: u64,
     bytes_out: u64,
@@ -174,24 +175,35 @@ Terminal mode
 
 fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
     let started = Instant::now();
+    if paths.is_empty() {
+        anyhow::bail!("nothing to compress");
+    }
+    let output = bundle::default_archive_path(paths);
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
     let payload = if paths.len() == 1 && paths[0].is_file() {
         std::fs::read(&paths[0]).with_context(|| format!("read {}", paths[0].display()))?
     } else {
         bundle::pack(paths)?
     };
-    let name = if paths.len() == 1 && paths[0].is_file() {
-        paths[0].to_string_lossy().to_string()
-    } else {
+    let source_name = if paths.len() == 1 {
         paths[0]
             .file_name()
-            .map(|name| name.to_string_lossy().to_string())
+            .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "archive".into())
-    };
-    let output = if paths.len() == 1 && paths[0].is_file() {
-        PathBuf::from(format!("{name}.vdx"))
     } else {
-        PathBuf::from(format!("{name}.vdx"))
+        "archive".into()
     };
+    let name = if paths.len() == 1 {
+        paths[0].display().to_string()
+    } else {
+        format!("{} items", paths.len())
+    };
+
     let level = match mode {
         Mode::Neutron => 4,
         Mode::Balanced => 2,
@@ -199,16 +211,15 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
         _ => 0,
     };
     let mut options = CompressOptions::new(mode, level);
-    options.name = name.clone();
+    options.name = source_name;
     options.verify = true;
+    // The stream encoder reports once per worker window. Two workers keeps
+    // the dashboard updating in readable steps without turning a large folder
+    // into a single-threaded run. The terminal command still uses every core.
+    options.threads = 2;
 
-    let entropy = entropy_map(&payload, 64);
-    let shared = Arc::new(Mutex::new(Snapshot {
-        bytes_in: 0,
-        bytes_out: 0,
-        chunks_done: 0,
-        chunks_total: 0,
-    }));
+    let entropy = entropy_map(&payload, 128);
+    let shared = Arc::new(Mutex::new(Snapshot::default()));
     let progress_state = Arc::clone(&shared);
     let (tx, rx) = mpsc::channel();
     let input_len = payload.len() as u64;
@@ -230,27 +241,71 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
         let _ = tx.send(result);
     });
 
+    // Start the clock after packing/reading: that work has no progress events,
+    // and counting it would make the dashboard jump immediately on large folders.
+    let ui_started = Instant::now();
+    let min_visible = Duration::from_millis(900);
+    let frame_time = Duration::from_millis(110);
     let mut stdout = io::stdout();
     terminal::enable_raw_mode()?;
     execute!(stdout, Hide)?;
+    clear_screen(&mut stdout)?;
+    let output_label = output.display().to_string();
+    let mode_label = mode.as_str();
     let mut tick = 0usize;
-    let result = loop {
-        if let Ok(value) = rx.try_recv() {
-            break value;
+    let mut outcome = None;
+    loop {
+        if outcome.is_none() {
+            if let Ok(value) = rx.try_recv() {
+                outcome = Some(value);
+            }
         }
-        if let Ok(state) = shared.lock() {
-            draw_progress(&mut stdout, &name, &entropy, *state, input_len, started.elapsed(), tick)?;
-        }
+        let elapsed = ui_started.elapsed();
+        let state = shared.lock().map(|state| *state).unwrap_or_default();
+        let finished = outcome.is_some();
+        let failed = matches!(&outcome, Some(Err(_)));
+        let real = if input_len == 0 {
+            0.0
+        } else {
+            (state.bytes_in as f64 / input_len as f64).clamp(0.0, 1.0)
+        };
+        // The encoder reports once per worker window, which can be the whole
+        // run for a small file. Let the display move while it works, but keep
+        // the synthetic part below the finish line for genuinely long jobs.
+        let creep = 0.88 * (1.0 - (-elapsed.as_secs_f64() / 9.0).exp());
+        let progress = if finished {
+            (elapsed.as_secs_f64() / min_visible.as_secs_f64()).clamp(0.0, 1.0)
+        } else {
+            real.max(creep)
+        };
+        draw_progress(
+            &mut stdout,
+            &name,
+            &entropy,
+            state,
+            input_len,
+            elapsed,
+            progress,
+            finished,
+            failed,
+            tick,
+            mode_label,
+            &output_label,
+        )?;
         tick = tick.wrapping_add(1);
-        std::thread::sleep(Duration::from_millis(55));
-    };
+        if finished && (failed || elapsed >= min_visible) {
+            break;
+        }
+        std::thread::sleep(frame_time);
+    }
     let _ = execute!(stdout, Show, ResetColor);
     let _ = terminal::disable_raw_mode();
 
-    let (file, report) = result?;
+    let (file, report) = outcome.expect("compression loop ended without a result")?;
     let tmp = output.with_extension("vdx.tmp");
-    std::fs::write(&tmp, &file)?;
-    std::fs::rename(&tmp, &output)?;
+    std::fs::write(&tmp, &file).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &output)
+        .with_context(|| format!("move {} into place", output.display()))?;
     println!(
         "\r\n{}  {:.1}% of original · {} saved · {:.2}s",
         output.display(),
@@ -287,6 +342,7 @@ fn entropy_map(data: &[u8], blocks: usize) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_progress(
     stdout: &mut io::Stdout,
     name: &str,
@@ -294,92 +350,289 @@ fn draw_progress(
     state: Snapshot,
     input_len: u64,
     elapsed: Duration,
+    progress: f64,
+    finished: bool,
+    failed: bool,
     tick: usize,
+    mode: &str,
+    output: &str,
 ) -> Result<()> {
-    let (width, height) = terminal::size().unwrap_or((100, 28));
-    let width = width as usize;
+    let (term_width, term_height) = terminal::size().unwrap_or((100, 30));
+    let width = usize::from(term_width).max(24);
+    let height = usize::from(term_height).max(12);
+    let cols = width.saturating_sub(2).max(12);
+    let bar_width = width.saturating_sub(10).max(10);
+    let percent = progress.clamp(0.0, 1.0);
+    let filled = (percent * bar_width as f64).round() as usize;
     let ratio = if state.bytes_in == 0 {
         0.0
     } else {
         state.bytes_out as f64 / state.bytes_in as f64 * 100.0
     };
-    let percent = if input_len == 0 {
-        0.0
+    let elapsed_s = elapsed.as_secs_f64().max(0.001);
+    let speed = (state.bytes_in as f64 / (1 << 20) as f64) / elapsed_s;
+    let chunks = if state.chunks_total == 0 {
+        format!("{}/?", state.chunks_done)
     } else {
-        (state.bytes_in as f64 / input_len as f64).clamp(0.0, 1.0)
+        format!("{}/{}", state.chunks_done, state.chunks_total)
     };
-    let bars = width.saturating_sub(4).max(10);
-    let filled = (percent * bars as f64) as usize;
-    execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
-    execute!(
+    let river_rows = if height >= 24 { 3 } else if height >= 20 { 2 } else { 1 };
+    let heat_rows = if height >= 24 { 4 } else if height >= 20 { 3 } else { 1 };
+    let gap = usize::from(height >= 18);
+    let status_color = if failed {
+        Color::Rgb { r: 255, g: 100, b: 100 }
+    } else if finished {
+        Color::Rgb { r: 126, g: 231, b: 170 }
+    } else {
+        Color::Rgb { r: 170, g: 180, b: 198 }
+    };
+    let mut row = 0usize;
+
+    line_clear(stdout, row)?;
+    queue!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
         SetAttribute(Attribute::Bold),
-        Print(format!(" IMPLODE  //  {name}\r\n")),
-        ResetColor,
+        SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+        Print(" IMPLODE "),
+        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        Print("// "),
+        Print(clip(name, width.saturating_sub(12))),
         SetAttribute(Attribute::Reset),
-        SetForegroundColor(Color::DarkGrey),
-        Print(format!(
-            " {} {:>6.1}%   {:.1}% ratio   {:.1} MB/s   {:.1}s\r\n\r\n",
-            spinner(tick),
-            percent * 100.0,
-            ratio,
-            (state.bytes_in as f64 / (1 << 20) as f64) / elapsed.as_secs_f64().max(0.001),
-            elapsed.as_secs_f64()
-        )),
         ResetColor
     )?;
-    execute!(
+    row += 1;
+
+    line_clear(stdout, row)?;
+    let phase = if failed {
+        "failed"
+    } else if finished {
+        "finalizing"
+    } else {
+        "compressing"
+    };
+    let status = format!(
+        " {} mode {:<9} phase {:<11} {:>6.1} MB/s  chunks {:<7} {:>5.1}s",
+        spinner(tick),
+        mode,
+        phase,
+        speed,
+        chunks,
+        elapsed_s
+    );
+    queue!(
+        stdout,
+        SetForegroundColor(status_color),
+        Print(clip(&status, width)),
+        ResetColor
+    )?;
+    row += 1;
+
+    line_clear(stdout, row)?;
+    queue!(stdout, Print(" "))?;
+    for index in 0..bar_width {
+        let value = (index as f64 / bar_width as f64 * 255.0) as u8;
+        let color = if index < filled {
+            heat(value, true)
+        } else {
+            heat(value, false)
+        };
+        queue!(
+            stdout,
+            SetForegroundColor(color),
+            Print(if index < filled { "█" } else { "░" })
+        )?;
+    }
+    queue!(
+        stdout,
+        ResetColor,
+        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        Print(format!(" {:>5.1}%", percent * 100.0))
+    )?;
+    row += 1;
+
+    row += gap; // spacer
+
+    line_clear(stdout, row)?;
+    queue!(
         stdout,
         SetForegroundColor(Color::Rgb { r: 126, g: 184, b: 255 }),
-        Print(" BYTE RIVER  "),
-        ResetColor
-    )?;
-    for index in 0..bars {
-        let source = index * entropy.len() / bars;
-        let value = entropy.get(source).copied().unwrap_or(0);
-        let done = index < filled;
-        let color = heat(value, done);
-        execute!(stdout, SetForegroundColor(color), Print("█"))?;
-    }
-    execute!(stdout, ResetColor, Print("\r\n"))?;
-    execute!(stdout, SetForegroundColor(Color::DarkGrey), Print(" ENTROPY    "), ResetColor)?;
-    for index in 0..bars {
-        let source = index * entropy.len() / bars;
-        let value = entropy.get(source).copied().unwrap_or(0);
-        execute!(stdout, SetForegroundColor(heat(value, true)), Print("·"))?;
-    }
-    execute!(
-        stdout,
-        ResetColor,
-        Print(format!(
-            "\r\n\r\n {}/{} chunks   in {}   out {}   archive {} bytes\r\n",
-            state.chunks_done,
-            state.chunks_total,
-            human(state.bytes_in),
-            human(state.bytes_out),
-            state.bytes_out
-        )),
+        SetAttribute(Attribute::Bold),
+        Print(" BYTE RIVER"),
+        SetAttribute(Attribute::Reset),
         SetForegroundColor(Color::DarkGrey),
-        Print(format!(
-            " {}",
-            "─".repeat(width.saturating_sub(3))
+        Print("  entropy flow · live"),
+        ResetColor
+    )?;
+    row += 1;
+
+    if !entropy.is_empty() {
+        for band in 0..river_rows {
+            line_clear(stdout, row)?;
+            queue!(stdout, Print(" "))?;
+            for column in 0..cols {
+                let source = (column * entropy.len() / cols + tick * 2 + band * 11) % entropy.len();
+                let wave = ((tick as f64 * 0.23
+                    + column as f64 * 0.19
+                    + band as f64 * 1.4)
+                    .sin()
+                    * 0.5
+                    + 0.5) as f32;
+                let value = (entropy[source] as f32 * (0.35 + 0.65 * wave)) as u8;
+                let active = finished || column as f64 / cols as f64 <= percent;
+                queue!(
+                    stdout,
+                    SetForegroundColor(heat(value, active)),
+                    Print(river_cell(value))
+                )?;
+            }
+            row += 1;
+        }
+    }
+
+    row += gap; // spacer
+
+    line_clear(stdout, row)?;
+    queue!(
+        stdout,
+        SetForegroundColor(Color::Rgb { r: 255, g: 209, b: 102 }),
+        SetAttribute(Attribute::Bold),
+        Print(" ENTROPY HEATMAP"),
+        SetAttribute(Attribute::Reset),
+        SetForegroundColor(Color::DarkGrey),
+        Print("  byte distribution"),
+        ResetColor
+    )?;
+    row += 1;
+
+    if !entropy.is_empty() {
+        let playhead = (percent * cols as f64) as usize;
+        for band in 0..heat_rows {
+            line_clear(stdout, row)?;
+            queue!(stdout, Print(" "))?;
+            for column in 0..cols {
+                let source = (column * entropy.len() / cols + band * 9 + tick / 2) % entropy.len();
+                let pulse = ((tick as f64 * 0.31
+                    + column as f64 * 0.14
+                    + band as f64 * 1.9)
+                    .sin()
+                    * 0.5
+                    + 0.5) as f32;
+                let value = (entropy[source] as f32 * (0.55 + 0.45 * pulse)) as u8;
+                let active = finished || column as f64 / cols as f64 <= percent;
+                if !finished && column == playhead {
+                    queue!(
+                        stdout,
+                        SetForegroundColor(Color::Rgb { r: 255, g: 255, b: 255 }),
+                        Print("│")
+                    )?;
+                } else {
+                    queue!(
+                        stdout,
+                        SetForegroundColor(heat(value, active)),
+                        Print(heat_cell(value))
+                    )?;
+                }
+            }
+            row += 1;
+        }
+    }
+
+    row += gap; // spacer
+
+    line_clear(stdout, row)?;
+    let stats = format!(
+        " input {}/{}   output {}   ratio {:.1}%",
+        human(state.bytes_in),
+        human(input_len),
+        human(state.bytes_out),
+        ratio
+    );
+    queue!(
+        stdout,
+        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        Print(clip(&stats, width)),
+        ResetColor
+    )?;
+    row += 1;
+
+    line_clear(stdout, row)?;
+    queue!(
+        stdout,
+        SetForegroundColor(Color::DarkGrey),
+        Print(" archive "),
+        SetForegroundColor(Color::Rgb { r: 126, g: 184, b: 255 }),
+        Print(clip(output, width.saturating_sub(10))),
+        ResetColor
+    )?;
+    row += 1;
+
+    line_clear(stdout, row)?;
+    queue!(
+        stdout,
+        SetForegroundColor(Color::DarkGrey),
+        Print(clip(
+            " verify on  ·  lossless  ·  Implode .vdx",
+            width
         )),
         ResetColor
     )?;
-    let _ = height;
     stdout.flush()?;
     Ok(())
 }
 
-fn heat(value: u8, bright: bool) -> Color {
-    let base = if bright { 0.0 } else { 0.38 };
-    let value = (value as f32 / 255.0 * (1.0 - base) + base).clamp(0.0, 1.0);
-    Color::Rgb {
-        r: (36.0 + 204.0 * value) as u8,
-        g: (82.0 + 120.0 * value) as u8,
-        b: (120.0 + 40.0 * value) as u8,
+fn line_clear(stdout: &mut io::Stdout, row: usize) -> Result<()> {
+    queue!(
+        stdout,
+        MoveTo(0, row as u16),
+        Clear(ClearType::CurrentLine)
+    )?;
+    Ok(())
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
     }
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut clipped: String = text.chars().take(max.saturating_sub(1)).collect();
+    clipped.push('…');
+    clipped
+}
+
+fn river_cell(value: u8) -> &'static str {
+    const CELLS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    CELLS[((value as usize) * 8 / 255).min(8)]
+}
+
+fn heat_cell(value: u8) -> &'static str {
+    const CELLS: [&str; 5] = [" ", "░", "▒", "▓", "█"];
+    CELLS[((value as usize) * 4 / 255).min(4)]
+}
+
+fn mix(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
+    let amount = amount.clamp(0.0, 1.0);
+    (
+        (from.0 as f32 + (to.0 as f32 - from.0 as f32) * amount) as u8,
+        (from.1 as f32 + (to.1 as f32 - from.1 as f32) * amount) as u8,
+        (from.2 as f32 + (to.2 as f32 - from.2 as f32) * amount) as u8,
+    )
+}
+
+fn heat(value: u8, bright: bool) -> Color {
+    let mut amount = value as f32 / 255.0;
+    if !bright {
+        amount *= 0.34;
+    }
+    let (r, g, b) = if amount < 0.33 {
+        mix((20, 52, 96), (46, 196, 182), amount / 0.33)
+    } else if amount < 0.66 {
+        mix((46, 196, 182), (255, 209, 102), (amount - 0.33) / 0.33)
+    } else {
+        mix((255, 209, 102), (255, 93, 115), (amount - 0.66) / 0.34)
+    };
+    Color::Rgb { r, g, b }
 }
 
 fn spinner(tick: usize) -> &'static str {

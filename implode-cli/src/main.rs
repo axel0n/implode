@@ -165,7 +165,7 @@ impl From<ModeArg> for Mode {
 struct CompressArgs {
     /// Input file. `-` means stdin.
     input: String,
-    /// Output file. Defaults to <input>.vdx.
+    /// Output file. Defaults to <input-stem>.vdx beside the input.
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Encoder mode.
@@ -212,7 +212,7 @@ struct CmprsArgs {
     /// Files or folders to compress. Multiple paths become one bundle.
     #[arg(required = true, num_args = 1..)]
     inputs: Vec<PathBuf>,
-    /// Output archive. Defaults to <name>.vdx.
+    /// Output archive. Defaults to <name>.vdx beside the input.
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Encoder mode.
@@ -430,10 +430,13 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         None
     };
 
-    let out_path = a
-        .output
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(format!("{input_name}.vdx")));
+    let out_path = a.output.clone().unwrap_or_else(|| {
+        if a.input == "-" {
+            PathBuf::from("<stdin>.vdx")
+        } else {
+            bundle::default_archive_path(&[PathBuf::from(&a.input)])
+        }
+    });
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
@@ -564,17 +567,9 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         _ => a.level,
     };
     let payload = bundle::pack(&a.inputs)?;
-    let output = a.output.unwrap_or_else(|| {
-        let name = if a.inputs.len() == 1 {
-            a.inputs[0]
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "archive".into())
-        } else {
-            "archive".into()
-        };
-        PathBuf::from(format!("{name}.vdx"))
-    });
+    let output = a
+        .output
+        .unwrap_or_else(|| bundle::default_archive_path(&a.inputs));
     let mut opts = CompressOptions::new(mode, level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
@@ -609,7 +604,7 @@ fn cmd_run(a: RunArgs) -> anyhow::Result<()> {
 }
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
-    let out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+    let mut out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
 
     // File-based archives use the buffer decoder so bundles can be detected and
     // extracted directly. Streaming remains for stdin and Photon range reads.
@@ -641,6 +636,11 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 started.elapsed().as_secs_f64()
             );
         } else {
+            if a.output.is_none() {
+                if let Some(extension) = source_extension(&bytes) {
+                    out_path.set_extension(extension);
+                }
+            }
             if let Some(parent) = out_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
@@ -1115,6 +1115,20 @@ fn default_out_name(input: &str) -> PathBuf {
     match p.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.join(stem),
         _ => PathBuf::from(stem),
+    }
+}
+
+/// The original extension recorded in the container's `SOURCE_FORMAT` TLV.
+/// Compressing `notes.txt` now writes `notes.vdx`, so decompression uses this
+/// to put the `.txt` back instead of producing an extension-less `notes`.
+fn source_extension(bytes: &[u8]) -> Option<String> {
+    let (header, _) = implode_core::format::Header::from_bytes(bytes).ok()?;
+    let raw = header.tlv(implode_core::format::tlv::SOURCE_FORMAT)?;
+    let extension = std::str::from_utf8(raw).ok()?.trim();
+    if extension.is_empty() || extension.len() > 16 {
+        None
+    } else {
+        Some(extension.to_ascii_lowercase())
     }
 }
 
