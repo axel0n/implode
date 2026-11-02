@@ -18,12 +18,11 @@ use implode_core::Mode;
 use crate::bundle;
 
 const LOGO: &str = r#"
- ██╗███╗   ███╗██████╗ ██╗      ██████╗ ██████╗ ███████╗
- ██║████╗ ████║██╔══██╗██║     ██╔═══██╗██╔══██╗██╔════╝
- ██║██╔████╔██║██████╔╝██║     ██║   ██║██║  ██║█████╗
- ██║██║╚██╔╝██║██╔═══╝ ██║     ██║   ██║██║  ██║██╔══╝
- ██║██║ ╚═╝ ██║██║     ███████╗╚██████╔╝██████╔╝███████╗
- ╚═╝╚═╝     ╚═╝╚═╝     ╚══════╝ ╚═════╝ ╚═════╝ ╚══════╝
+  _                 _         _
+ (_)_ __  _ __ ___ | | ___   __| | ___
+ | | '_ \| '_ ` _ \| |/ _ \ / _` |/ _ \
+ | | | | | | | | | | | (_) | (_| |  __/
+ |_|_| |_|_| |_| |_|_|\___/ \__,_|\___|
 "#;
 
 #[derive(Clone, Copy)]
@@ -50,11 +49,7 @@ pub fn run() -> Result<()> {
         SetAttribute(Attribute::Reset),
         Print("\r\n"),
         SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
-        Print("axel0n · Paul, the developer of Implode\r\n"),
-        ResetColor,
-        SetForegroundColor(Color::DarkGrey),
-        Print("One engine. Your files. No cloud, no telemetry, no surprises.\r\n"),
-        Print("Compression should be small, reversible, and yours.\r\n\r\n"),
+        Print("axel0n · Paul, the developer of Implode\r\n\r\n"),
         ResetColor,
         SetForegroundColor(Color::DarkGrey),
         Print("Type `help` for commands. `cmprs <file>` starts compressing.\r\n\r\n"),
