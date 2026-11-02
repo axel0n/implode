@@ -70,3 +70,6 @@ corpus-pinned/slices/*
 # Bench caches: the rival cache is a committed artifact (measured once, reused forever);
 # per-machine run results are local.
 bench-cache/results.csv
+
+# Standalone release packages
+/dist/
