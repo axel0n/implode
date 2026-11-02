@@ -73,3 +73,7 @@ bench-cache/results.csv
 
 # Standalone release packages
 /dist/
+
+# npm package staging
+/npm/implode-cli/implode.exe
+/npm/implode-cli/*.tgz

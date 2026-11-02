@@ -1,0 +1,19 @@
+{
+  "name": "implode-cli",
+  "version": "0.4.1",
+  "description": "Implode Engine standalone CLI: lossless .vdx compression, archive explorer, and benchmark",
+  "license": "MIT OR Apache-2.0",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "bin": {
+    "implode": "bin/implode.js"
+  },
+  "files": [
+    "bin/implode.js",
+    "implode.exe",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

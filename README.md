@@ -98,6 +98,19 @@ Or build a portable release zip:
 powershell -ExecutionPolicy Bypass -File scripts/package-cli.ps1
 ```
 
+The available npm package is **`implode-cli`** (the bare `implode` npm name is occupied). It installs the command as `implode`:
+
+```bash
+npm install -g implode-cli
+implode --help
+```
+
+Build a local npm tarball with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-npm.ps1
+```
+
 Everyday commands:
 
 ```bash

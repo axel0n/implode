@@ -1,0 +1,26 @@
+# implode-cli
+
+Standalone CLI for the Implode Engine. The npm package installs a global `implode`
+command on Windows x64.
+
+```bash
+npm install -g implode-cli
+implode --help
+implode
+```
+
+Bare `implode` opens the interactive console. Quick terminal examples:
+
+```bash
+implode cmprs file.txt
+implode cmprs folder/ other.bin -o bundle.vdx
+implode dc bundle.vdx
+implode open bundle.vdx
+implode info bundle.vdx
+implode verify bundle.vdx
+implode run --benchmrk
+implode run --benchmrk --full
+```
+
+The bundled binary is the same standalone `implode.exe` from the project release.
+No Voidex installation is required.
