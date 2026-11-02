@@ -71,12 +71,51 @@ implode decompress big.vdx --offset 1048576 --length 65536 -o preview.bin
   decode and a ready-made seek index for Photon; batch mode still uses one large chunk
   for better ratio.
 
+## Standalone CLI
+
+The CLI does not need Voidex, a DLL, a daemon, or an installation directory.
+
+```bash
+cargo build --release -p implode-cli
+target/release/implode --help
+```
+
+Install it on your user PATH:
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File scripts/install-cli.ps1
+```
+
+```sh
+# Linux/macOS
+sh scripts/install-cli.sh
+```
+
+Or build a portable release zip:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-cli.ps1
+```
+
+Everyday commands:
+
+```bash
+implode compress file.bin -o file.vdx          # Neutron, default
+implode decompress file.vdx -o file.bin
+implode info file.vdx                          # container/mode/sizes/chunks
+implode verify file.vdx                        # full decode + checksum
+implode compress file.bin --mode byteplane -o file.vdx
+```
+
 ## Quick start
 
 ```bash
 cargo build --release
 target/release/implode compress file.bin -o file.vdx          # Neutron, default
 target/release/implode decompress file.vdx -o file.bin
+target/release/implode info file.vdx
+target/release/implode verify file.vdx
 ```
 
 ## Measurement notes

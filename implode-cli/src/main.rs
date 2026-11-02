@@ -3,11 +3,13 @@
 //! Four subcommands, one flag vocabulary:
 //!
 //! ```text
-//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|photon-stream|photon-browse]
+//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|byteplane|photon-stream|photon-browse]
 //!                    [--level N] [--progress] [--lossy] [--quality Q]
 //!                    [--dict text|prose|path.dict] [--threads N] [-v]
 //! implode decompress <in.vdx> [-o out] [--threads N] [--progress] [--max-output N] [--max-ratio R] [-v]
-//! implode bench     [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
+//! implode info       <in.vdx>
+//! implode verify     <in.vdx> [--threads N]
+//! implode bench      [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
 //! implode dict-train <corpus...> -o out.dict [--size N] [--max-ngram N] [--min-docs N]
 //! ```
 //!
@@ -64,6 +66,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Compress(a) => cmd_compress(a),
         Cmd::Decompress(a) => cmd_decompress(a),
+        Cmd::Info(a) => cmd_info(a),
+        Cmd::Verify(a) => cmd_verify(a),
         Cmd::Bench(a) => cmd_bench(a),
         Cmd::DictTrain(a) => cmd_dict_train(a),
     }
@@ -93,6 +97,10 @@ enum Cmd {
     Compress(CompressArgs),
     /// Decompress a .vdx container.
     Decompress(DecompressArgs),
+    /// Inspect a .vdx container without decompressing it.
+    Info(InfoArgs),
+    /// Verify a .vdx container by fully decompressing and checking its hash.
+    Verify(VerifyArgs),
     /// Compare the engine against zstd and xz on a corpus.
     Bench(BenchArgs),
     /// Train a dictionary from a corpus.
@@ -212,6 +220,21 @@ struct DecompressArgs {
     /// Print timings and statistics.
     #[arg(short, long)]
     verbose: bool,
+}
+
+#[derive(Args)]
+struct InfoArgs {
+    /// Input .vdx file.
+    input: PathBuf,
+}
+
+#[derive(Args)]
+struct VerifyArgs {
+    /// Input .vdx file.
+    input: PathBuf,
+    /// Worker threads. 0 (the default) means "decide for me".
+    #[arg(short = 'j', long, default_value_t = 0)]
+    threads: usize,
 }
 
 #[derive(Args)]
@@ -625,6 +648,52 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         println!("  checksum  : {}", if rep.checksum_verified { "verified" } else { "not checked" });
         println!("  decode    : {}", fmt_us(us));
     }
+    Ok(())
+}
+
+fn cmd_info(a: InfoArgs) -> anyhow::Result<()> {
+    let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let (header, header_len) = implode_core::format::Header::from_bytes(&bytes)?;
+    let ratio = if header.original_size == 0 {
+        100.0
+    } else {
+        header.compressed_size as f64 / header.original_size as f64 * 100.0
+    };
+    println!("file          {}", a.input.display());
+    println!("format        .vdx / version {}", header.version);
+    println!("mode          {}", header.mode.as_str());
+    println!("content       {:?}", header.content_type);
+    println!("original      {} bytes", header.original_size);
+    println!("compressed    {} bytes ({ratio:.2}% of original)", header.compressed_size);
+    println!("container     {} bytes (header {header_len}, body {})", bytes.len(), bytes.len() - header_len);
+    println!("chunks        {}", header.chunks.len());
+    println!("checksum      {:016x}", header.checksum);
+    println!("dictionary    {}", header.dict_id);
+    if let Some(lossy) = header.lossy {
+        println!("lossy         quality {}", lossy.quality);
+    } else {
+        println!("lossless      yes");
+    }
+    Ok(())
+}
+
+fn cmd_verify(a: VerifyArgs) -> anyhow::Result<()> {
+    let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let started = std::time::Instant::now();
+    let options = implode_core::parallel::DecompressOptions {
+        threads: a.threads,
+        verify_checksum: true,
+        ..Default::default()
+    };
+    let (decoded, _) = implode_core::parallel::decompress(&bytes, &options)?;
+    let elapsed = started.elapsed().as_secs_f64().max(1e-9);
+    println!(
+        "{}: OK - {} bytes restored in {:.2}s ({:.1} MB/s)",
+        a.input.display(),
+        decoded.len(),
+        elapsed,
+        (decoded.len() as f64 / (1 << 20) as f64) / elapsed
+    );
     Ok(())
 }
 
