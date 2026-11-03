@@ -6,132 +6,171 @@ use anyhow::{Context, Result};
 use implode_core::parallel::{self, CompressOptions};
 use implode_core::Mode;
 
-pub fn run(count: usize, interactive: bool, mode: Mode) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Entry {
+    Implode(Mode),
+    Zstd(u8),
+    Rar,
+}
+
+impl Entry {
+    fn label(self) -> String {
+        match self {
+            Entry::Implode(mode) => format!("Implode {}", mode.as_str()),
+            Entry::Zstd(level) => format!("zstd -{level}"),
+            Entry::Rar => "WinRAR -m5".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Total {
+    bytes: u64,
+    micros: u128,
+    ok: bool,
+}
+
+pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
     let root = std::env::temp_dir().join(format!("implode-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
     let files = generate(&root, count)?;
     let tools = discover_tools(&root);
-    let mut implode_total = 0u64;
-    let mut zstd_total = 0u64;
-    let mut rar_total = 0u64;
-    let mut implode_ms = 0u128;
-    let mut zstd_ms = 0u128;
-    let mut rar_ms = 0u128;
-    let mut wins = 0usize;
-    let mut rar_wins = 0usize;
-    let mut rar_cases = 0usize;
-    let level = match mode {
-        Mode::Fast => 0,
-        Mode::Balanced => 2,
-        Mode::Neutron => 4,
-        Mode::Hadron => 2,
-        _ => 0,
-    };
+
+    let mut entries = Vec::new();
+    for &mode in modes {
+        entries.push(Entry::Implode(mode));
+    }
+    // Three reference points, not a single cherry-picked zstd level. zstd and
+    // WinRAR times include process startup and file output; Implode is called
+    // in-process. The table says what each point costs.
+    for level in [9u8, 15, 19] {
+        if tools.zstd.is_some() {
+            entries.push(Entry::Zstd(level));
+        }
+    }
+    if tools.rar.is_some() {
+        entries.push(Entry::Rar);
+    }
+    let mut totals = vec![Total::default(); entries.len()];
+    let mut input_total = 0u64;
 
     if interactive {
         println!("IMPLODE // BENCHMRK");
-        println!("{count} deterministic files on this PC");
-        println!("implode tier: {}\n", mode.as_str());
+        println!("{count} deterministic mixed-size files on this PC");
+        println!(
+            "implode: {}\n",
+            modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>().join(", ")
+        );
     }
+
     for (index, file) in files.iter().enumerate() {
         let data = std::fs::read(file)?;
-        let started = Instant::now();
-        let mut options = CompressOptions::new(mode, level);
-        options.verify = false;
-        let (archive, _) = parallel::compress(&data, &options)?;
-        let implode_time = started.elapsed();
-        implode_total += archive.len() as u64;
-        implode_ms += implode_time.as_millis();
+        input_total += data.len() as u64;
 
-        let zstd = if let Some(tool) = tools.zstd.as_ref() {
-            let target = root.join(format!("case-{index}.zst"));
+        for (slot, entry) in entries.iter().copied().enumerate() {
             let started = Instant::now();
-            let status = Command::new(tool)
-                .args(["-19", "-q", "-f", "-o"])
-                .arg(&target)
-                .arg(file)
-                .status();
+            let result = match entry {
+                Entry::Implode(mode) => {
+                    let level = match mode {
+                        Mode::Fast => 0,
+                        Mode::Balanced => 2,
+                        Mode::Neutron => 4,
+                        Mode::Hadron => 2,
+                        _ => 0,
+                    };
+                    let mut options = CompressOptions::new(mode, level);
+                    options.verify = false;
+                    parallel::compress(&data, &options).map(|(archive, _)| archive.len() as u64)
+                }
+                Entry::Zstd(level) => {
+                    let target = root.join(format!("case-{index:03}-z{level}.zst"));
+                    let _ = std::fs::remove_file(&target);
+                    let status = Command::new(tools.zstd.as_ref().expect("zstd checked above"))
+                        .arg(format!("-{level}"))
+                        .args(["-T0", "-q", "-f", "-o"])
+                        .arg(&target)
+                        .arg(file)
+                        .status();
+                    let size = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+                    let _ = std::fs::remove_file(&target);
+                    if status.map(|status| status.success()).unwrap_or(false) {
+                        Ok(size)
+                    } else {
+                        anyhow::bail!("zstd failed on {}", file.display())
+                    }
+                }
+                Entry::Rar => {
+                    let target = root.join(format!("case-{index:03}.rar"));
+                    let _ = std::fs::remove_file(&target);
+                    let status = Command::new(tools.rar.as_ref().expect("rar checked above"))
+                        .args(["a", "-idq", "-m5", "-ep1"])
+                        .arg(&target)
+                        .arg(file)
+                        .status();
+                    let size = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+                    let _ = std::fs::remove_file(&target);
+                    if status.map(|status| status.success()).unwrap_or(false) {
+                        Ok(size)
+                    } else {
+                        anyhow::bail!("WinRAR failed on {}", file.display())
+                    }
+                }
+            };
             let elapsed = started.elapsed();
-            let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-            let _ = std::fs::remove_file(&target);
-            if status.map(|s| s.success()).unwrap_or(false) {
-                zstd_total += size;
-                zstd_ms += elapsed.as_millis();
-                Some(size)
-            } else {
-                None
+            if let Ok(bytes) = result {
+                totals[slot].bytes += bytes;
+                totals[slot].micros += elapsed.as_micros();
+                totals[slot].ok = true;
             }
-        } else {
-            None
-        };
-
-        let rar = if let Some(tool) = tools.rar.as_ref() {
-            let target = root.join(format!("case-{index}.rar"));
-            let started = Instant::now();
-            let status = Command::new(tool)
-                .args(["a", "-idq", "-m5", "-ep1"])
-                .arg(&target)
-                .arg(file)
-                .status();
-            let elapsed = started.elapsed();
-            let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-            let _ = std::fs::remove_file(&target);
-            if status.map(|s| s.success()).unwrap_or(false) {
-                rar_cases += 1;
-                rar_total += size;
-                rar_ms += elapsed.as_millis();
-                Some(size)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if zstd.map(|size| archive.len() as u64 <= size).unwrap_or(true) {
-            wins += 1;
-        }
-        if rar.map(|size| archive.len() as u64 <= size).unwrap_or(false) {
-            rar_wins += 1;
         }
 
         if interactive && (index + 1) % 10 == 0 {
-            println!(
-                "  {:>3}/{}  implode {:>8} B  zstd {:>8} B  rar {:>8} B",
-                index + 1,
-                files.len(),
-                implode_total,
-                if tools.zstd.is_some() { zstd_total.to_string() } else { "-".into() },
-                if tools.rar.is_some() { rar_total.to_string() } else { "-".into() },
-            );
+            println!("  {:>3}/{}", index + 1, files.len());
         }
     }
 
+    // Pareto frontier: a point is useful unless another point is both smaller
+    // and faster. This avoids declaring one fixed zstd level the "winner".
+    let dominated: Vec<bool> = (0..entries.len())
+        .map(|i| {
+            (0..entries.len()).any(|j| {
+                i != j
+                    && totals[j].ok
+                    && totals[i].ok
+                    && totals[j].micros <= totals[i].micros
+                    && totals[j].bytes <= totals[i].bytes
+                    && (totals[j].micros < totals[i].micros || totals[j].bytes < totals[i].bytes)
+            })
+        })
+        .collect();
+
     println!("\nRESULT");
+    println!("  input {:>12} B", input_total);
     println!(
-        "  Implode {:<8} {:>10} B  {:>8.2}s  wins {wins}/{}",
-        mode.as_str(),
-        implode_total,
-        implode_ms as f64 / 1000.0,
-        files.len()
+        "  {:<18} {:>12} {:>10} {:>8}",
+        "configuration", "bytes", "time", "ratio"
     );
-    if tools.zstd.is_some() {
-        println!("  zstd -19 {:>10} B  {:>8.2}s  wins {}/{}", zstd_total, zstd_ms as f64 / 1000.0, files.len() - wins, files.len());
-    } else {
-        println!("  zstd     not found");
-    }
-    if tools.rar.is_some() {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&index| totals[index].micros);
+    for index in order {
+        let total = totals[index];
+        let ratio = if input_total == 0 {
+            0.0
+        } else {
+            total.bytes as f64 / input_total as f64 * 100.0
+        };
         println!(
-            "  WinRAR   {:>10} B  {:>8.2}s  wins {}/{}",
-            rar_total,
-            rar_ms as f64 / 1000.0,
-            rar_cases.saturating_sub(rar_wins),
-            rar_cases
+            "{:<20} {:>12} B {:>8.2}s {:>7.1}% {}",
+            entries[index].label(),
+            total.bytes,
+            total.micros as f64 / 1_000_000.0,
+            ratio,
+            if dominated[index] { "" } else { "*" }
         );
-    } else {
-        println!("  WinRAR   not found");
     }
+    println!("\n  * = not dominated on both size and time");
+    println!("  Implode -j0 in-process; zstd -T0 and WinRAR include process startup.");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -152,7 +191,16 @@ fn generate(root: &Path, count: usize) -> Result<Vec<PathBuf>> {
     let mut files = Vec::with_capacity(count);
     let mut state = 0x1234_5678_9abc_def0u64;
     for index in 0..count {
-        let size = 8_192 + (index % 13) * 3_071;
+        // Mixed sizes: small enough to keep the suite quick, large enough that
+        // per-file setup is not the whole measurement.
+        let size = match index % 6 {
+            0 => 16 * 1024,
+            1 => 32 * 1024,
+            2 => 64 * 1024,
+            3 => 128 * 1024,
+            4 => 256 * 1024,
+            _ => 512 * 1024,
+        };
         let mut data = Vec::with_capacity(size);
         match index % 10 {
             0 | 1 | 2 => {
@@ -160,7 +208,7 @@ fn generate(root: &Path, count: usize) -> Result<Vec<PathBuf>> {
                 while data.len() < size {
                     data.extend_from_slice(
                         format!(
-                            "2026-11-02T12:{:02}:{:02}Z INFO worker={} request={} status=ok latency={}ms\n",
+                            "2026-11-03T12:{:02}:{:02}Z INFO worker={} request={} status=ok latency={}ms\n",
                             line % 60,
                             line % 60,
                             index % 8,

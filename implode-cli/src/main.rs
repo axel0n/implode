@@ -251,7 +251,7 @@ struct RunArgs {
     /// Use the full 100-case suite instead of the terminal 22-case suite.
     #[arg(long)]
     full: bool,
-    /// Implode tier to measure. Defaults to Balanced; use `--mode neutron` for the ratio tier.
+    /// Implode tier to measure. Defaults to Fast + Balanced; use `--mode neutron` for ratio.
     #[arg(long, value_enum)]
     mode: Option<ModeArg>,
 }
@@ -619,8 +619,11 @@ fn cmd_run(a: RunArgs) -> anyhow::Result<()> {
     if !a.benchmrk {
         anyhow::bail!("nothing to run; use `run --benchmrk`");
     }
-    let mode = a.mode.map(Mode::from).unwrap_or(Mode::Balanced);
-    bench_suite::run(if a.full { 100 } else { 22 }, true, mode)
+    let modes = match a.mode {
+        Some(mode) => vec![Mode::from(mode)],
+        None => vec![Mode::Fast, Mode::Balanced],
+    };
+    bench_suite::run(if a.full { 100 } else { 22 }, true, &modes)
 }
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {

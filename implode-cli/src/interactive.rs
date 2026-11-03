@@ -159,18 +159,22 @@ fn dispatch(line: &str) -> Result<bool> {
         }
         "run" => {
             let full = !parts.iter().any(|part| part == "--quick");
-            let mut mode = Mode::Balanced;
+            let mut selected = None;
             for part in &parts {
                 match part.as_str() {
-                    "--fast" => mode = Mode::Fast,
-                    "--balanced" => mode = Mode::Balanced,
-                    "--neutron" => mode = Mode::Neutron,
-                    "--hadron" => mode = Mode::Hadron,
-                    "--byteplane" | "--planes" => mode = Mode::BytePlane4,
+                    "--fast" => selected = Some(Mode::Fast),
+                    "--balanced" => selected = Some(Mode::Balanced),
+                    "--neutron" => selected = Some(Mode::Neutron),
+                    "--hadron" => selected = Some(Mode::Hadron),
+                    "--byteplane" | "--planes" => selected = Some(Mode::BytePlane4),
                     _ => {}
                 }
             }
-            crate::bench_suite::run(if full { 100 } else { 22 }, true, mode)?;
+            let modes = match selected {
+                Some(mode) => vec![mode],
+                None => vec![Mode::Fast, Mode::Balanced],
+            };
+            crate::bench_suite::run(if full { 100 } else { 22 }, true, &modes)?;
             return Ok(false);
         }
         "tools" => {
