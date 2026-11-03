@@ -44,6 +44,7 @@ mod bench_suite;
 mod bundle;
 mod explorer;
 mod interactive;
+mod mode_choice;
 
 use implode_core::bench::{self, BenchConfig, Tools};
 use implode_core::dict::{self, Dictionary, TrainConfig, NO_DICT};
@@ -215,9 +216,9 @@ struct CmprsArgs {
     /// Output archive. Defaults to <name>.vdx beside the input.
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// Encoder mode.
-    #[arg(short, long, value_enum, default_value_t = ModeArg::Neutron)]
-    mode: ModeArg,
+    /// Encoder mode. Defaults to an automatic trial of neutron/balanced/byteplane.
+    #[arg(short, long, value_enum)]
+    mode: Option<ModeArg>,
     /// Effort within the mode, 0..=9.
     #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
     level: u8,
@@ -502,6 +503,11 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     }
     drop(sink);
     // Windows refuses a rename over a path held open by this process, hence the drop above.
+    // It also refuses to replace an existing archive; the new one is complete, so an
+    // explicit rerun after changing modes should replace the old file.
+    if out_path.exists() {
+        std::fs::remove_file(&out_path).map_err(|e| io(out_path.display(), e))?;
+    }
     if let Err(e) = std::fs::rename(&tmp, &out_path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(io(out_path.display(), e));
@@ -543,7 +549,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         return cmd_compress(CompressArgs {
             input: a.inputs[0].to_string_lossy().to_string(),
             output: a.output,
-            mode: a.mode,
+            mode: a.mode.unwrap_or(ModeArg::Neutron),
             level: a.level,
             lossy: false,
             quality: None,
@@ -557,7 +563,13 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         });
     }
 
-    let mode = Mode::from(a.mode);
+    let payload = bundle::pack(&a.inputs)?;
+    let requested_mode = a.mode.map(Mode::from).unwrap_or(Mode::Neutron);
+    let mode = if a.mode.is_none() {
+        mode_choice::choose_bundle_mode(&payload, requested_mode)
+    } else {
+        requested_mode
+    };
     let level = match (mode, a.level) {
         (Mode::Fast, 0) => 0,
         (Mode::Balanced, 0) => 2,
@@ -566,7 +578,6 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         (Mode::BytePlane4, 0) => 0,
         _ => a.level,
     };
-    let payload = bundle::pack(&a.inputs)?;
     let output = a
         .output
         .unwrap_or_else(|| bundle::default_archive_path(&a.inputs));
@@ -581,13 +592,14 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let (archive, report) = implode_core::parallel::compress(&payload, &opts)?;
     std::fs::write(&output, archive)?;
     println!(
-        "{} -> {}  ({} items, {:.1}% of bundle, {} saved, {:.2}s)",
+        "{} -> {}  ({} mode, {} items, {:.1}% of bundle, {} saved, {:.2}s)",
         a.inputs
             .iter()
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
             .join(", "),
         output.display(),
+        mode.as_str(),
         bundle::list(&payload)?.len(),
         report.ratio() * 100.0,
         report.saved(),

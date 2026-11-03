@@ -103,14 +103,30 @@ fn dispatch(line: &str) -> Result<bool> {
         }
         "cmprs" | "compress" => {
             let mut mode = Mode::Neutron;
+            let mut mode_explicit = false;
             let mut paths = Vec::new();
             for part in parts {
                 match part.as_str() {
-                    "--fast" => mode = Mode::Fast,
-                    "--balanced" => mode = Mode::Balanced,
-                    "--neutron" => mode = Mode::Neutron,
-                    "--hadron" => mode = Mode::Hadron,
-                    "--byteplane" | "--planes" => mode = Mode::BytePlane4,
+                    "--fast" => {
+                        mode = Mode::Fast;
+                        mode_explicit = true;
+                    }
+                    "--balanced" => {
+                        mode = Mode::Balanced;
+                        mode_explicit = true;
+                    }
+                    "--neutron" => {
+                        mode = Mode::Neutron;
+                        mode_explicit = true;
+                    }
+                    "--hadron" => {
+                        mode = Mode::Hadron;
+                        mode_explicit = true;
+                    }
+                    "--byteplane" | "--planes" => {
+                        mode = Mode::BytePlane4;
+                        mode_explicit = true;
+                    }
                     _ if part.starts_with('-') => {}
                     _ => paths.push(PathBuf::from(part)),
                 }
@@ -118,7 +134,7 @@ fn dispatch(line: &str) -> Result<bool> {
             if paths.is_empty() {
                 anyhow::bail!("cmprs needs at least one file or folder");
             }
-            compress_interactive(&paths, mode)?;
+            compress_interactive(&paths, mode, !mode_explicit)?;
             return Ok(false);
         }
         "dc" | "decompress" => {
@@ -158,6 +174,7 @@ fn print_help() {
         "\
 Commands
   cmprs <path...> [--fast|--balanced|--neutron|--hadron|--byteplane]
+                              no mode = automatic trial (recommended for folders)
   dc <archive.vdx> [destination]
   open <archive.vdx>          keyboard archive explorer
   run --benchmrk [--full]     benchmark (100 cases here, 22 in terminal)
@@ -173,7 +190,7 @@ Terminal mode
     );
 }
 
-fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
+fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Result<()> {
     let started = Instant::now();
     if paths.is_empty() {
         anyhow::bail!("nothing to compress");
@@ -190,6 +207,10 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
     } else {
         bundle::pack(paths)?
     };
+    let mut mode = mode;
+    if auto_mode {
+        mode = crate::mode_choice::choose_bundle_mode(&payload, mode);
+    }
     let source_name = if paths.len() == 1 {
         paths[0]
             .file_name()
@@ -304,6 +325,13 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
     let (file, report) = outcome.expect("compression loop ended without a result")?;
     let tmp = output.with_extension("vdx.tmp");
     std::fs::write(&tmp, &file).with_context(|| format!("write {}", tmp.display()))?;
+    // Windows rename does not replace an existing file. The new archive is
+    // already complete at this point, so replacing the previous archive is
+    // safe and makes a rerun after changing modes behave as expected.
+    if output.exists() {
+        std::fs::remove_file(&output)
+            .with_context(|| format!("replace existing {}", output.display()))?;
+    }
     std::fs::rename(&tmp, &output)
         .with_context(|| format!("move {} into place", output.display()))?;
     println!(
