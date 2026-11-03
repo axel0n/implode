@@ -5,7 +5,7 @@ members = ["implode-core", "implode-cli"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT OR Apache-2.0"

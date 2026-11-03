@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use implode_core::parallel::{self, CompressOptions};
 use implode_core::Mode;
 
-pub fn run(count: usize, interactive: bool) -> Result<()> {
+pub fn run(count: usize, interactive: bool, mode: Mode) -> Result<()> {
     let root = std::env::temp_dir().join(format!("implode-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
@@ -21,15 +21,23 @@ pub fn run(count: usize, interactive: bool) -> Result<()> {
     let mut wins = 0usize;
     let mut rar_wins = 0usize;
     let mut rar_cases = 0usize;
+    let level = match mode {
+        Mode::Fast => 0,
+        Mode::Balanced => 2,
+        Mode::Neutron => 4,
+        Mode::Hadron => 2,
+        _ => 0,
+    };
 
     if interactive {
         println!("IMPLODE // BENCHMRK");
-        println!("{count} deterministic files on this PC\n");
+        println!("{count} deterministic files on this PC");
+        println!("implode tier: {}\n", mode.as_str());
     }
     for (index, file) in files.iter().enumerate() {
         let data = std::fs::read(file)?;
         let started = Instant::now();
-        let mut options = CompressOptions::new(Mode::Neutron, 4);
+        let mut options = CompressOptions::new(mode, level);
         options.verify = false;
         let (archive, _) = parallel::compress(&data, &options)?;
         let implode_time = started.elapsed();
@@ -101,7 +109,13 @@ pub fn run(count: usize, interactive: bool) -> Result<()> {
     }
 
     println!("\nRESULT");
-    println!("  Implode  {:>10} B  {:>8.2}s  wins {wins}/{}", implode_total, implode_ms as f64 / 1000.0, files.len());
+    println!(
+        "  Implode {:<8} {:>10} B  {:>8.2}s  wins {wins}/{}",
+        mode.as_str(),
+        implode_total,
+        implode_ms as f64 / 1000.0,
+        files.len()
+    );
     if tools.zstd.is_some() {
         println!("  zstd -19 {:>10} B  {:>8.2}s  wins {}/{}", zstd_total, zstd_ms as f64 / 1000.0, files.len() - wins, files.len());
     } else {
