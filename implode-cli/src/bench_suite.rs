@@ -1,8 +1,14 @@
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::execute;
+use crossterm::queue;
+use crossterm::style::{Color, Print, ResetColor, SetForegroundColor};
+use crossterm::terminal::{self, Clear, ClearType};
 use implode_core::parallel::{self, CompressOptions};
 use implode_core::Mode;
 
@@ -30,6 +36,248 @@ struct Total {
     ok: bool,
 }
 
+/// Animated live table shown when stdout is a real terminal.
+struct BenchUi {
+    stdout: io::Stdout,
+    width: usize,
+}
+
+impl BenchUi {
+    fn new() -> Result<Option<BenchUi>> {
+        let stdout = io::stdout();
+        if !stdout.is_terminal() {
+            return Ok(None);
+        }
+        let mut stdout = stdout;
+        execute!(stdout, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
+        let width = usize::from(terminal::size().unwrap_or((100, 30)).0);
+        Ok(Some(BenchUi { stdout, width }))
+    }
+
+    fn draw(
+        &mut self,
+        case: usize,
+        total_cases: usize,
+        current: &str,
+        entries: &[Entry],
+        totals: &[Total],
+        input_total: u64,
+        case_winners: &[u8],
+        tick: usize,
+    ) -> Result<()> {
+        self.width = usize::from(terminal::size().unwrap_or((100, 30)).0).max(48);
+        let width = self.width;
+        let max_time = totals.iter().filter(|t| t.ok).map(|t| t.micros).max().unwrap_or(1);
+        let max_size = totals.iter().filter(|t| t.ok).map(|t| t.bytes).max().unwrap_or(1);
+        let bars_width = width.saturating_sub(52).max(16);
+        let size_bar = (bars_width / 2).max(8);
+        let time_bar = (bars_width - size_bar).max(8);
+        let mut row = 0usize;
+
+        line_clear(&mut self.stdout, row)?;
+        queue!(
+            self.stdout,
+            SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+            Print(" IMPLODE // BENCHMRK"),
+            ResetColor,
+            SetForegroundColor(Color::DarkGrey),
+            Print(format!(
+                "  {} {:>3}/{:<3}   input {}",
+                spinner(tick),
+                case,
+                total_cases,
+                human(input_total)
+            )),
+            ResetColor
+        )?;
+        row += 1;
+
+        line_clear(&mut self.stdout, row)?;
+        queue!(self.stdout, Print(" "))?;
+        let progress_width = width.saturating_sub(12).max(10);
+        let filled = (case as f64 / total_cases.max(1) as f64 * progress_width as f64) as usize;
+        for index in 0..progress_width {
+            let color = if index < filled {
+                Color::Rgb { r: 46, g: 196, b: 182 }
+            } else {
+                Color::Rgb { r: 48, g: 54, b: 68 }
+            };
+            queue!(
+                self.stdout,
+                SetForegroundColor(color),
+                Print(if index < filled { "█" } else { "░" })
+            )?;
+        }
+        queue!(
+            self.stdout,
+            ResetColor,
+            Print(format!(" {:>5.1}%", case as f64 / total_cases.max(1) as f64 * 100.0))
+        )?;
+        row += 1;
+
+        line_clear(&mut self.stdout, row)?;
+        queue!(
+            self.stdout,
+            SetForegroundColor(Color::DarkGrey),
+            Print(" case  "),
+            SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+            Print(clip(current, width.saturating_sub(8))),
+            ResetColor
+        )?;
+        row += 1;
+        row += 1;
+
+        line_clear(&mut self.stdout, row)?;
+        queue!(
+            self.stdout,
+            SetForegroundColor(Color::DarkGrey),
+            Print(" configuration       size               time"),
+            ResetColor
+        )?;
+        row += 1;
+
+        for (index, entry) in entries.iter().enumerate() {
+            let total = totals[index];
+            let ratio = if input_total == 0 {
+                0.0
+            } else {
+                total.bytes as f64 / input_total as f64
+            };
+            let size_fill = if max_size == 0 {
+                0
+            } else {
+                (total.bytes as f64 / max_size as f64 * size_bar as f64) as usize
+            };
+            let time_fill = if max_time == 0 {
+                0
+            } else {
+                (total.micros as f64 / max_time as f64 * time_bar as f64) as usize
+            };
+            let color = entry_color(*entry);
+            line_clear(&mut self.stdout, row)?;
+            queue!(
+                self.stdout,
+                SetForegroundColor(color),
+                Print(format!(" {:<18}", entry.label())),
+                SetForegroundColor(Color::DarkGrey),
+                Print(" size ")
+            )?;
+            let size_color = if total.ok { color } else { Color::DarkGrey };
+            for cell in 0..size_bar {
+                queue!(
+                    self.stdout,
+                    SetForegroundColor(if cell < size_fill { size_color } else { Color::Rgb { r: 48, g: 54, b: 68 } }),
+                    Print(if cell < size_fill { "█" } else { "░" })
+                )?;
+            }
+            queue!(
+                self.stdout,
+                SetForegroundColor(Color::DarkGrey),
+                Print(format!(" {:>5.1}%  time ", ratio * 100.0))
+            )?;
+            for cell in 0..time_bar {
+                queue!(
+                    self.stdout,
+                    SetForegroundColor(if cell < time_fill { color } else { Color::Rgb { r: 48, g: 54, b: 68 } }),
+                    Print(if cell < time_fill { "█" } else { "░" })
+                )?;
+            }
+            queue!(
+                self.stdout,
+                ResetColor,
+                Print(format!(" {:>6.2}s", total.micros as f64 / 1_000_000.0))
+            )?;
+            row += 1;
+        }
+
+        row += 1;
+        line_clear(&mut self.stdout, row)?;
+        queue!(
+            self.stdout,
+            SetForegroundColor(Color::DarkGrey),
+            Print(" case winners  "),
+            ResetColor
+        )?;
+        let start = case_winners.len().saturating_sub(width.saturating_sub(18));
+        for &winner in &case_winners[start..] {
+            let color = entries
+                .get(winner as usize)
+                .copied()
+                .map(entry_color)
+                .unwrap_or(Color::DarkGrey);
+            queue!(self.stdout, SetForegroundColor(color), Print("█"))?;
+        }
+        for _ in case_winners.len().saturating_sub(width.saturating_sub(18))..width.saturating_sub(18) {
+            queue!(
+                self.stdout,
+                SetForegroundColor(Color::Rgb { r: 48, g: 54, b: 68 }),
+                Print("░")
+            )?;
+        }
+        row += 1;
+        line_clear(&mut self.stdout, row)?;
+        queue!(
+            self.stdout,
+            SetForegroundColor(Color::DarkGrey),
+            Print(" live · shorter size/time bars are better · 22 cases"),
+            ResetColor
+        )?;
+        self.stdout.flush()?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        execute!(
+            self.stdout,
+            Show,
+            ResetColor,
+            MoveTo(0, 0),
+            Clear(ClearType::All)
+        )?;
+        self.stdout.flush()?;
+        Ok(())
+    }
+}
+
+fn line_clear(stdout: &mut io::Stdout, row: usize) -> Result<()> {
+    queue!(stdout, MoveTo(0, row as u16), Clear(ClearType::CurrentLine))?;
+    Ok(())
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn spinner(tick: usize) -> &'static str {
+    const FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+    FRAMES[tick % FRAMES.len()]
+}
+
+fn human(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn entry_color(entry: Entry) -> Color {
+    match entry {
+        Entry::Implode(_) => Color::Rgb { r: 96, g: 165, b: 250 },
+        Entry::Zstd(_) => Color::Rgb { r: 255, g: 209, b: 102 },
+        Entry::Rar => Color::Rgb { r: 255, g: 140, b: 90 },
+    }
+}
+
 pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
     let root = std::env::temp_dir().join(format!("implode-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -54,8 +302,11 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
     }
     let mut totals = vec![Total::default(); entries.len()];
     let mut input_total = 0u64;
+    let mut case_winners = Vec::with_capacity(files.len());
+    let mut tick = 0usize;
+    let mut ui = if interactive { BenchUi::new()? } else { None };
 
-    if interactive {
+    if interactive && ui.is_none() {
         println!("IMPLODE // BENCHMRK");
         println!("{count} deterministic mixed-size files on this PC");
         println!(
@@ -67,6 +318,7 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
     for (index, file) in files.iter().enumerate() {
         let data = std::fs::read(file)?;
         input_total += data.len() as u64;
+        let mut case_sizes = Vec::with_capacity(entries.len());
 
         for (slot, entry) in entries.iter().copied().enumerate() {
             let started = Instant::now();
@@ -118,16 +370,39 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
                 }
             };
             let elapsed = started.elapsed();
-            if let Ok(bytes) = result {
-                totals[slot].bytes += bytes;
-                totals[slot].micros += elapsed.as_micros();
-                totals[slot].ok = true;
-            }
+            let bytes = result?;
+            totals[slot].bytes += bytes;
+            totals[slot].micros += elapsed.as_micros();
+            totals[slot].ok = true;
+            case_sizes.push(bytes);
         }
 
-        if interactive && (index + 1) % 10 == 0 {
+        let winner = case_sizes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, bytes)| *bytes)
+            .map(|(index, _)| index as u8)
+            .unwrap_or(0);
+        case_winners.push(winner);
+
+        if let Some(ui) = ui.as_mut() {
+            ui.draw(
+                index + 1,
+                files.len(),
+                &file.display().to_string(),
+                &entries,
+                &totals,
+                input_total,
+                &case_winners,
+                tick,
+            )?;
+            tick += 1;
+        } else if interactive && (index + 1) % 10 == 0 {
             println!("  {:>3}/{}", index + 1, files.len());
         }
+    }
+    if let Some(ui) = ui {
+        ui.finish()?;
     }
 
     // Pareto frontier: a point is useful unless another point is both smaller
