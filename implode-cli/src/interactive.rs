@@ -213,10 +213,10 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode) -> Result<()> {
     let mut options = CompressOptions::new(mode, level);
     options.name = source_name;
     options.verify = true;
-    // The stream encoder reports once per worker window. Two workers keeps
-    // the dashboard updating in readable steps without turning a large folder
-    // into a single-threaded run. The terminal command still uses every core.
-    options.threads = 2;
+    // Let the engine use its normal automatic worker count. The dashboard has
+    // its own time-based motion, so it must not trade compression speed for a
+    // progress tick per chunk.
+    options.threads = 0;
 
     let entropy = entropy_map(&payload, 128);
     let shared = Arc::new(Mutex::new(Snapshot::default()));
