@@ -252,8 +252,11 @@ struct RunArgs {
     #[arg(long)]
     full: bool,
     /// Implode tier to measure. Defaults to Fast + Balanced; use `--mode neutron` for ratio.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, conflicts_with = "all")]
     mode: Option<ModeArg>,
+    /// Measure every production tier: Fast, Balanced, and Neutron.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Args)]
@@ -619,9 +622,13 @@ fn cmd_run(a: RunArgs) -> anyhow::Result<()> {
     if !a.benchmrk {
         anyhow::bail!("nothing to run; use `run --benchmrk`");
     }
-    let modes = match a.mode {
-        Some(mode) => vec![Mode::from(mode)],
-        None => vec![Mode::Fast, Mode::Balanced],
+    let modes = if a.all {
+        vec![Mode::Fast, Mode::Balanced, Mode::Neutron]
+    } else {
+        match a.mode {
+            Some(mode) => vec![Mode::from(mode)],
+            None => vec![Mode::Fast, Mode::Balanced],
+        }
     };
     bench_suite::run(if a.full { 100 } else { 22 }, true, &modes)
 }
