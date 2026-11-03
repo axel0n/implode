@@ -41,10 +41,12 @@ pub mod lz;
 pub mod parallel;
 pub mod photon;
 pub mod pipeline;
+pub mod progress;
 pub mod routing;
 pub mod stream;
 
 pub use format::{ChunkEntry, ContentType, Header, LossyParams, Mode, Precision};
+pub use progress::ChunkProgress;
 pub use stream::{
     compress_stream, compress_stream_seek, compress_stream_to_vec, decompress_stream, Control,
     DecompressReport, Progress, WriteSeek, DEFAULT_MAX_BUFFERED_BODY,

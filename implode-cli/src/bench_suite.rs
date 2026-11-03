@@ -128,23 +128,10 @@ struct Tools {
 }
 
 fn discover_tools(_root: &Path) -> Tools {
-    let zstd = implode_core::bench::Tools::discover(&std::env::current_dir().unwrap_or_default())
-        .zstd;
-    let rar = [
-        PathBuf::from(r"C:\Program Files\WinRAR\Rar.exe"),
-        PathBuf::from(r"C:\Program Files (x86)\WinRAR\Rar.exe"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
-    .or_else(|| {
-        Command::new("rar")
-            .arg("-?")
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|_| PathBuf::from("rar"))
-    });
-    Tools { zstd, rar }
+    Tools {
+        zstd: crate::tools::discover_zstd(),
+        rar: crate::tools::discover_rar(),
+    }
 }
 
 fn generate(root: &Path, count: usize) -> Result<Vec<PathBuf>> {

@@ -12,8 +12,8 @@ use crossterm::style::{
     Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor,
 };
 use crossterm::terminal::{self, Clear, ClearType};
-use implode_core::parallel::CompressOptions;
-use implode_core::stream::{self, Control};
+use implode_core::parallel::{self, CompressOptions};
+use implode_core::progress::ChunkProgress;
 use implode_core::Mode;
 
 use crate::bundle;
@@ -162,6 +162,13 @@ fn dispatch(line: &str) -> Result<bool> {
             crate::bench_suite::run(if full { 100 } else { 22 }, true)?;
             return Ok(false);
         }
+        "tools" => {
+            crate::tools::run(crate::tools::ToolsArgs {
+                download: parts.iter().any(|part| part == "--download"),
+                verify: true,
+            })?;
+            return Ok(false);
+        }
         _ => {
             println!("unknown command: {command} (type `help`)");
         }
@@ -178,6 +185,7 @@ Commands
   dc <archive.vdx> [destination]
   open <archive.vdx>          keyboard archive explorer
   run --benchmrk [--full]     benchmark (100 cases here, 22 in terminal)
+  tools [--download]          check or download zstd + WinRAR
   clear / cls                 clear screen
   exit / quit                 leave interactive mode
 
@@ -241,24 +249,26 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
 
     let entropy = entropy_map(&payload, 128);
     let shared = Arc::new(Mutex::new(Snapshot::default()));
+    let chunk_history = Arc::new(Mutex::new(Vec::<ChunkProgress>::with_capacity(256)));
     let progress_state = Arc::clone(&shared);
+    let chunk_state = Arc::clone(&chunk_history);
+    let observer: Arc<dyn Fn(ChunkProgress) + Send + Sync> = Arc::new(move |chunk| {
+        if let Ok(mut history) = chunk_state.lock() {
+            if history.len() < 512 {
+                history.push(chunk);
+            }
+        }
+        if let Ok(mut state) = progress_state.lock() {
+            state.bytes_in = state.bytes_in.saturating_add(chunk.input_bytes);
+            state.bytes_out = state.bytes_out.saturating_add(chunk.output_bytes);
+            state.chunks_done = state.chunks_done.saturating_add(1);
+            state.chunks_total = state.chunks_total.max(chunk.chunks_total);
+        }
+    });
     let (tx, rx) = mpsc::channel();
     let input_len = payload.len() as u64;
     std::thread::spawn(move || {
-        let mut ctl = Control::new()
-            .with_threads(options.threads)
-            .with_input_len(input_len)
-            .with_progress(move |progress| {
-                if let Ok(mut state) = progress_state.lock() {
-                    *state = Snapshot {
-                        bytes_in: progress.bytes_in,
-                        bytes_out: progress.bytes_out,
-                        chunks_done: progress.chunks_done,
-                        chunks_total: progress.chunks_total,
-                    };
-                }
-            });
-        let result = stream::compress_stream_to_vec(&payload, &options, &mut ctl);
+        let result = parallel::compress_with_observer(&payload, &options, Some(observer));
         let _ = tx.send(result);
     });
 
@@ -285,24 +295,23 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
         let state = shared.lock().map(|state| *state).unwrap_or_default();
         let finished = outcome.is_some();
         let failed = matches!(&outcome, Some(Err(_)));
-        let real = if input_len == 0 {
+        let progress = if finished {
+            1.0
+        } else if input_len == 0 {
             0.0
         } else {
             (state.bytes_in as f64 / input_len as f64).clamp(0.0, 1.0)
         };
-        // The encoder reports once per worker window, which can be the whole
-        // run for a small file. Let the display move while it works, but keep
-        // the synthetic part below the finish line for genuinely long jobs.
-        let creep = 0.88 * (1.0 - (-elapsed.as_secs_f64() / 9.0).exp());
-        let progress = if finished {
-            (elapsed.as_secs_f64() / min_visible.as_secs_f64()).clamp(0.0, 1.0)
-        } else {
-            real.max(creep)
-        };
+        let mut chunks = chunk_history
+            .lock()
+            .map(|history| history.clone())
+            .unwrap_or_default();
+        chunks.sort_by_key(|chunk| chunk.index);
         draw_progress(
             &mut stdout,
             &name,
             &entropy,
+            &chunks,
             state,
             input_len,
             elapsed,
@@ -375,6 +384,7 @@ fn draw_progress(
     stdout: &mut io::Stdout,
     name: &str,
     entropy: &[u8],
+    chunk_events: &[ChunkProgress],
     state: Snapshot,
     input_len: u64,
     elapsed: Duration,
@@ -517,6 +527,44 @@ fn draw_progress(
         }
     }
 
+    line_clear(stdout, row)?;
+    queue!(
+        stdout,
+        SetForegroundColor(Color::Rgb { r: 126, g: 231, b: 170 }),
+        SetAttribute(Attribute::Bold),
+        Print(" CHUNK SAVINGS"),
+        SetAttribute(Attribute::Reset),
+        SetForegroundColor(Color::DarkGrey),
+        Print("  green saved · red grew"),
+        ResetColor
+    )?;
+    row += 1;
+
+    line_clear(stdout, row)?;
+    queue!(stdout, Print(" "))?;
+    let first_chunk = chunk_events.len().saturating_sub(cols);
+    let visible = &chunk_events[first_chunk..];
+    for chunk in visible {
+        let saved = if chunk.input_bytes == 0 {
+            0.0
+        } else {
+            1.0 - chunk.output_bytes as f64 / chunk.input_bytes as f64
+        };
+        queue!(
+            stdout,
+            SetForegroundColor(savings_color(saved)),
+            Print("█")
+        )?;
+    }
+    for _ in visible.len()..cols {
+        queue!(
+            stdout,
+            SetForegroundColor(Color::Rgb { r: 48, g: 54, b: 68 }),
+            Print("░")
+        )?;
+    }
+    row += 1;
+
     row += gap; // spacer
 
     line_clear(stdout, row)?;
@@ -646,6 +694,17 @@ fn mix(from: (u8, u8, u8), to: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
         (from.1 as f32 + (to.1 as f32 - from.1 as f32) * amount) as u8,
         (from.2 as f32 + (to.2 as f32 - from.2 as f32) * amount) as u8,
     )
+}
+
+fn savings_color(saved: f64) -> Color {
+    let saved = saved.clamp(-1.0, 1.0) as f32;
+    let amount = ((saved + 1.0) / 2.0).clamp(0.0, 1.0);
+    let (r, g, b) = if amount < 0.5 {
+        mix((255, 93, 115), (255, 209, 102), amount * 2.0)
+    } else {
+        mix((255, 209, 102), (46, 196, 182), (amount - 0.5) * 2.0)
+    };
+    Color::Rgb { r, g, b }
 }
 
 fn heat(value: u8, bright: bool) -> Color {

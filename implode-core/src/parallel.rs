@@ -27,6 +27,8 @@
 //! is always at least the thread count, so pinning `--threads 16` on a 5 MB file actually
 //! gets 16 workers rather than one chunk on one core.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use crate::checksum::xxh64;
@@ -35,6 +37,7 @@ use crate::filters::Filter;
 use crate::format::{flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, FORMAT_VERSION};
 use crate::pipeline::generic::{decode_chunk_with, GenericTextBinaryPipeline, Stats};
 use crate::pipeline::{ContentPipeline, ImagePipeline, ModelPipeline, VideoPipeline};
+use crate::progress::ChunkProgress;
 use crate::routing::{self, Route};
 use crate::{format_err, Error, Result};
 
@@ -516,8 +519,20 @@ pub fn select_dict(data: &[u8], base: &CompressOptions) -> Dictionary {
 /// This is the whole engine in one call: route, chunk, compress in parallel, assemble the
 /// header, and (unless disabled) prove the result round-trips before handing it back.
 pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
+    compress_with_observer(data, opts, None)
+}
+
+/// Compress while reporting real per-chunk input/output sizes from worker threads.
+///
+/// The callback runs as each chunk finishes encoding, before container assembly and
+/// verification. It is what lets the CLI show a live, non-fabricated progress view.
+pub fn compress_with_observer(
+    data: &[u8],
+    opts: &CompressOptions,
+    observer: Option<Arc<dyn Fn(ChunkProgress) + Send + Sync>>,
+) -> Result<(Vec<u8>, CompressReport)> {
     if opts.mode == Mode::BytePlane4 {
-        return compress_byte_plane(data, opts);
+        return compress_byte_plane(data, opts, observer);
     }
     let t0 = std::time::Instant::now();
     let route = routing::route(&opts.name, data);
@@ -550,6 +565,14 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
         // informational TLVs; decode never reads them).
         let head = header.to_compact_bytes().unwrap_or_else(|| header.to_bytes());
         let file_size = head.len() + body.len();
+        if let Some(observer) = observer.as_ref() {
+            observer(ChunkProgress {
+                index: 0,
+                chunks_total: 1,
+                input_bytes: total as u64,
+                output_bytes: total as u64,
+            });
+        }
         let report = CompressReport {
             route,
             original_size: total,
@@ -594,14 +617,29 @@ pub fn compress(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, Compres
     let total_for_ldm = prepared.len();
     let enc = ChunkEncoder::new(route.content, opts, dict, plan.len() == 1, nthreads, total_for_ldm);
 
+    let chunks_total = plan.len() as u64;
+    let encode_one = |(index, c): (usize, &Chunk)| {
+        let (payload, stats, flags) = enc.encode(&prepared[c.offset..c.offset + c.len])?;
+        if let Some(observer) = observer.as_ref() {
+            observer(ChunkProgress {
+                index: index as u64,
+                chunks_total,
+                input_bytes: c.len as u64,
+                output_bytes: payload.len() as u64,
+            });
+        }
+        Ok((payload, stats, flags))
+    };
     let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && plan.len() > 1 {
         install_pool(nthreads);
         plan.par_iter()
-            .map(|c| enc.encode(&prepared[c.offset..c.offset + c.len]))
+            .enumerate()
+            .map(|(index, c)| encode_one((index, c)))
             .collect()
     } else {
         plan.iter()
-            .map(|c| enc.encode(&prepared[c.offset..c.offset + c.len]))
+            .enumerate()
+            .map(|(index, c)| encode_one((index, c)))
             .collect()
     };
 
@@ -767,7 +805,11 @@ fn zero_unrle(data: &[u8], expected: usize) -> Option<Vec<u8>> {
     (out.len() == expected).then_some(out)
 }
 
-fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
+fn compress_byte_plane(
+    data: &[u8],
+    opts: &CompressOptions,
+    observer: Option<Arc<dyn Fn(ChunkProgress) + Send + Sync>>,
+) -> Result<(Vec<u8>, CompressReport)> {
     let t0 = std::time::Instant::now();
     let total = data.len();
     let checksum = xxh64(data);
@@ -811,6 +853,8 @@ fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, 
                 plane_opts.fast_decode = false;
                 plane_opts.no_prefilter = index < 2;
                 plane_opts.lit_ctx_bits = Some(6);
+                let observer = observer.clone();
+                let plane_len = plane.len() as u64;
                 scope.spawn(move || {
                     let (vdx, report) = compress(&plane, &plane_opts)?;
                     let (header, header_len) = Header::from_bytes(&vdx)?;
@@ -819,7 +863,16 @@ fn compress_byte_plane(data: &[u8], opts: &CompressOptions) -> Result<(Vec<u8>, 
                             "byte-plane child did not produce one coded chunk".into(),
                         ));
                     }
-                    Ok((vdx[header_len..].to_vec(), report.stats))
+                    let payload = vdx[header_len..].to_vec();
+                    if let Some(observer) = observer.as_ref() {
+                        observer(ChunkProgress {
+                            index: index as u64,
+                            chunks_total: 4,
+                            input_bytes: plane_len,
+                            output_bytes: payload.len() as u64,
+                        });
+                    }
+                    Ok((payload, report.stats))
                 })
             })
             .collect();

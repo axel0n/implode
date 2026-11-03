@@ -45,6 +45,7 @@ mod bundle;
 mod explorer;
 mod interactive;
 mod mode_choice;
+mod tools;
 
 use implode_core::bench::{self, BenchConfig, Tools};
 use implode_core::dict::{self, Dictionary, TrainConfig, NO_DICT};
@@ -78,6 +79,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Cmd::Verify(a)) => cmd_verify(a),
         Some(Cmd::Run(a)) => cmd_run(a),
         Some(Cmd::Bench(a)) => cmd_bench(a),
+        Some(Cmd::Tools(a)) => tools::run(a),
         Some(Cmd::DictTrain(a)) => cmd_dict_train(a),
         None => interactive::run(),
     }
@@ -121,6 +123,8 @@ enum Cmd {
     Verify(VerifyArgs),
     /// Compare the engine against zstd and xz on a corpus.
     Bench(BenchArgs),
+    /// Check or download the external benchmark tools (zstd, WinRAR).
+    Tools(tools::ToolsArgs),
     /// Train a dictionary from a corpus.
     DictTrain(DictTrainArgs),
 }

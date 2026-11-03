@@ -57,6 +57,7 @@ use crate::parallel::{
     CompressOptions, CompressReport, DEFAULT_MAX_EXPANSION_RATIO,
 };
 use crate::pipeline::generic::{decode_chunk_with, Stats};
+use crate::progress::ChunkProgress;
 use crate::routing::{self, Route};
 use crate::{Error, Mode, Result};
 
@@ -141,6 +142,7 @@ pub struct Progress {
 /// buffer API defaults to.
 pub struct Control {
     progress: Option<Box<dyn FnMut(Progress) + Send>>,
+    chunk_observer: Option<Arc<dyn Fn(ChunkProgress) + Send + Sync>>,
     cancel: Option<Arc<AtomicBool>>,
     /// Worker threads; `0` means automatic (the rayon pool's size).
     pub threads: usize,
@@ -168,6 +170,7 @@ impl Default for Control {
     fn default() -> Self {
         Control {
             progress: None,
+            chunk_observer: None,
             cancel: None,
             threads: 0,
             input_len: None,
@@ -185,6 +188,7 @@ impl std::fmt::Debug for Control {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Control")
             .field("progress", &self.progress.is_some())
+            .field("chunk_observer", &self.chunk_observer.is_some())
             .field("cancel", &self.cancel.is_some())
             .field("threads", &self.threads)
             .field("input_len", &self.input_len)
@@ -206,6 +210,19 @@ impl Control {
     /// Report progress after every chunk.
     pub fn with_progress(mut self, f: impl FnMut(Progress) + Send + 'static) -> Control {
         self.progress = Some(Box::new(f));
+        self
+    }
+
+    /// Observe each chunk as its worker finishes encoding it.
+    ///
+    /// The callback is called from worker threads, so it must be `Send + Sync`.
+    /// It runs before verification and writing, which is what makes a live
+    /// dashboard possible without serialising the encoder.
+    pub fn with_chunk_observer(
+        mut self,
+        f: impl Fn(ChunkProgress) + Send + Sync + 'static,
+    ) -> Control {
+        self.chunk_observer = Some(Arc::new(f));
         self
     }
 
@@ -701,16 +718,40 @@ fn compress_body<R: Read>(
         // alive for a minute. The parse returns what it has and `encode` turns that into
         // `Error::Cancelled`.
         let token = ctl.cancel.clone();
-        let encode_one = |b: &Vec<u8>| {
+        let observer = ctl.chunk_observer.clone();
+        let chunk_base = chunks.len() as u64;
+        let chunk_total = if plan_len == usize::MAX {
+            0
+        } else {
+            plan_len as u64
+        };
+        let encode_one = |(index, b): (usize, &Vec<u8>)| {
             let _guard = cancel::Guard::install(token.as_ref());
-            enc.encode(b)
+            let (payload, stats, flags) = enc.encode(b)?;
+            if let Some(observer) = observer.as_ref() {
+                observer(ChunkProgress {
+                    index: chunk_base + index as u64,
+                    chunks_total: chunk_total,
+                    input_bytes: b.len() as u64,
+                    output_bytes: payload.len() as u64,
+                });
+            }
+            Ok((payload, stats, flags))
         };
         let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && n_in > 1 {
             install_pool(nthreads);
             use rayon::prelude::*;
-            inputs.par_iter().map(encode_one).collect()
+            inputs
+                .par_iter()
+                .enumerate()
+                .map(|(index, b)| encode_one((index, b)))
+                .collect()
         } else {
-            inputs.iter().map(encode_one).collect()
+            inputs
+                .iter()
+                .enumerate()
+                .map(|(index, b)| encode_one((index, b)))
+                .collect()
         };
         // --- verify and write in order ---
         for (j, r) in encoded.into_iter().enumerate() {

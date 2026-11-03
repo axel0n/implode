@@ -18,9 +18,14 @@ implode dc bundle.vdx
 implode open bundle.vdx
 implode info bundle.vdx
 implode verify bundle.vdx
+implode tools
+implode tools --download
 implode run --benchmrk
 implode run --benchmrk --full
 ```
+
+`implode tools` checks for zstd and WinRAR. `--download` fetches the pinned
+zstd build and the official WinRAR installer into `%LOCALAPPDATA%\Implode\tools`.
 
 The bundled binary is the same standalone `implode.exe` from the project release.
 No Voidex installation is required.
