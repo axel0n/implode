@@ -21,7 +21,6 @@ implode verify bundle.vdx
 implode tools
 implode tools --download
 implode run --benchmrk
-implode run --benchmrk --full
 ```
 
 `implode tools` checks for zstd and WinRAR. `--download` fetches the pinned

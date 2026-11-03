@@ -158,7 +158,6 @@ fn dispatch(line: &str) -> Result<bool> {
             return Ok(false);
         }
         "run" => {
-            let full = !parts.iter().any(|part| part == "--quick");
             let all = parts.iter().any(|part| part == "--all");
             let mut selected = None;
             for part in &parts {
@@ -179,7 +178,7 @@ fn dispatch(line: &str) -> Result<bool> {
                     None => vec![Mode::Fast, Mode::Balanced],
                 }
             };
-            crate::bench_suite::run(if full { 100 } else { 22 }, true, &modes)?;
+            crate::bench_suite::run(22, true, &modes)?;
             return Ok(false);
         }
         "tools" => {
@@ -204,8 +203,8 @@ Commands
                               no mode = automatic trial (recommended for folders)
   dc <archive.vdx> [destination]
   open <archive.vdx>          keyboard archive explorer
-  run --benchmrk [--full] [--all|--fast|--balanced|--neutron|--hadron|--byteplane]
-                              benchmark tiers (100 cases here, 22 in terminal)
+  run --benchmrk [--all|--fast|--balanced|--neutron|--hadron|--byteplane]
+                              benchmark tiers (22 cases)
   tools [--download]          check or download zstd + WinRAR
   clear / cls                 clear screen
   exit / quit                 leave interactive mode

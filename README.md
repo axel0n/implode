@@ -120,8 +120,7 @@ implode decompress bundle.vdx                  # extracts a bundle
 implode open bundle.vdx                        # interactive archive explorer
 implode info bundle.vdx                        # container/mode/sizes/chunks
 implode verify bundle.vdx                      # full decode + checksum
-implode run --benchmrk                         # 22-case terminal benchmark
-implode run --benchmrk --full                  # 100-case benchmark
+implode run --benchmrk                         # 22-case benchmark
 ```
 
 Interactive console:
