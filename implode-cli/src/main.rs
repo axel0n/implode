@@ -32,7 +32,7 @@
 //! * `-v` always prints the routing decision *and its reason*, because "compressed
 //!   0.2%" on a JPEG needs an explanation attached to it.
 
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +74,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Cmd::Compress(a)) => cmd_compress(a),
         Some(Cmd::Cmprs(a)) => cmd_cmprs(a),
         Some(Cmd::Decompress(a)) => cmd_decompress(a),
+        Some(Cmd::Recompress(a)) => cmd_recompress(a),
         Some(Cmd::Open(a)) => explorer::open(&a.input),
         Some(Cmd::Info(a)) => cmd_info(a),
         Some(Cmd::Verify(a)) => cmd_verify(a),
@@ -113,6 +114,9 @@ enum Cmd {
     /// Decompress a .vdx container.
     #[command(visible_alias = "dc")]
     Decompress(DecompressArgs),
+    /// Recompress a gzip/bzip2/xz/zstd/brotli/ZIP archive through RAM (SEC).
+    #[command(visible_alias = "sec", alias = "recompress-archive")]
+    Recompress(RecompressArgs),
     /// Browse an archive with a keyboard explorer.
     Open(OpenArgs),
     /// Inspect a .vdx container without decompressing it.
@@ -286,6 +290,48 @@ struct DecompressArgs {
     /// Print timings and statistics.
     #[arg(short, long)]
     verbose: bool,
+}
+
+#[derive(Args)]
+struct RecompressArgs {
+    /// Archive to read (.tar.gz, .zip, .zst, .xz, .bz2, .br).
+    input: PathBuf,
+    /// New archive to write.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Output codec: auto, keep, store, deflate, gzip, bzip2, xz, lzma, zstd, brotli.
+    #[arg(short = 'c', long, default_value = "auto")]
+    codec: String,
+    /// Codec-specific compression level.
+    #[arg(short = 'l', long)]
+    level: Option<i32>,
+    /// RAM budget for the buffer pool, in MiB.
+    #[arg(long, default_value_t = 64.0)]
+    pool_mb: f64,
+    /// Size of each RAM buffer, in KiB.
+    #[arg(long, default_value_t = 1024)]
+    chunk_kb: usize,
+    /// Compress to a counting sink and write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Read the output back and verify CRCs.
+    #[arg(long)]
+    verify: bool,
+    /// Overwrite an existing output.
+    #[arg(short = 'f', long)]
+    force: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+    /// Only print errors.
+    #[arg(short = 'q', long)]
+    quiet: bool,
+    /// Force the progress line on.
+    #[arg(long, conflicts_with = "no_progress")]
+    progress: bool,
+    /// Disable the progress line.
+    #[arg(long, conflicts_with = "progress")]
+    no_progress: bool,
 }
 
 #[derive(Args)]
@@ -852,6 +898,39 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         print_stats(&rep.stats);
         println!("  checksum  : {}", if rep.checksum_verified { "verified" } else { "not checked" });
         println!("  decode    : {}", fmt_us(us));
+    }
+    Ok(())
+}
+
+fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
+    let progress = if a.quiet || a.json {
+        false
+    } else if a.progress {
+        true
+    } else if a.no_progress {
+        false
+    } else {
+        std::io::stderr().is_terminal()
+    };
+    let opts = sec::archive::RecompressOptions {
+        codec: a.codec,
+        level: a.level,
+        pool_mb: a.pool_mb,
+        chunk_kb: a.chunk_kb,
+        dry_run: a.dry_run,
+        verify: a.verify,
+        force: a.force,
+        progress,
+    };
+    let stats = sec::archive::recompress(&a.input, &a.output, &opts)?;
+    if a.json {
+        let mut value = stats.to_json();
+        if let Some(object) = value.as_object_mut() {
+            object.insert("ok".into(), serde_json::json!(true));
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else if !a.quiet {
+        println!("{}", stats.summary());
     }
     Ok(())
 }

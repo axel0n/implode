@@ -6,7 +6,7 @@ $profile = Join-Path $root "pgo\merged.profdata"
 $oldFlags = $env:RUSTFLAGS
 try {
     if (Test-Path $profile) {
-        $env:RUSTFLAGS = "-Cprofile-use=$profile -Cllvm-args=-pgo-warn-missing-function"
+        $env:RUSTFLAGS = "-Cprofile-use=$profile"
     }
     Push-Location $root
     try {

@@ -73,7 +73,7 @@ if ($good.Count -eq 0) { throw "no usable profiles" }
 Remove-Item $good -ErrorAction SilentlyContinue
 Write-Output ("[pgo] merged {0} profiles -> {1} ({2} bytes)" -f $good.Count, $merged, (Get-Item $merged).Length)
 
-$env:RUSTFLAGS = "-Cprofile-use=$merged -Cllvm-args=-pgo-warn-missing-function"
+$env:RUSTFLAGS = "-Cprofile-use=$merged"
 Write-Output "[pgo] optimized build..."
 cargo build --release --workspace 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "optimized build failed" }
