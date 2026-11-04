@@ -296,9 +296,9 @@ struct DecompressArgs {
 struct RecompressArgs {
     /// Archive to read (.tar.gz, .zip, .zst, .xz, .bz2, .br).
     input: PathBuf,
-    /// New archive to write.
+    /// New archive to write. Derived from the input when omitted.
     #[arg(short, long)]
-    output: PathBuf,
+    output: Option<PathBuf>,
     /// Output codec: auto, keep, store, deflate, gzip, bzip2, xz, lzma, zstd, brotli.
     #[arg(short = 'c', long, default_value = "auto")]
     codec: String,
@@ -902,7 +902,52 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn default_recompress_output(input: &Path) -> PathBuf {
+    let parent = input.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let name = input
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let lower = name.to_ascii_lowercase();
+    let stem = input
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let output_name = if lower.ends_with(".zip") || lower.ends_with(".zipx") {
+        format!("{stem}.sec.zip")
+    } else if let Some(base) = lower
+        .strip_suffix(".tar.gz")
+        .or_else(|| lower.strip_suffix(".tar.bz2"))
+        .or_else(|| lower.strip_suffix(".tar.xz"))
+    {
+        // Keep the archive name, replace only the outer compression codec.
+        format!("{}.zst", &name[..base.len()])
+    } else if lower.ends_with(".tgz") || lower.ends_with(".tbz2") || lower.ends_with(".txz") {
+        format!("{stem}.tar.zst")
+    } else if lower.ends_with(".gz")
+        || lower.ends_with(".bz2")
+        || lower.ends_with(".xz")
+        || lower.ends_with(".lzma")
+        || lower.ends_with(".br")
+        || lower.ends_with(".brotli")
+    {
+        format!("{stem}.zst")
+    } else if lower.ends_with(".zst") || lower.ends_with(".zstd") {
+        format!("{stem}.sec.zst")
+    } else {
+        format!("{stem}.sec.zst")
+    };
+    match parent {
+        Some(parent) => parent.join(output_name),
+        None => PathBuf::from(output_name),
+    }
+}
+
 fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
+    let output = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_recompress_output(&a.input));
     let progress = if a.quiet || a.json {
         false
     } else if a.progress {
@@ -922,7 +967,7 @@ fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
         force: a.force,
         progress,
     };
-    let stats = sec::archive::recompress(&a.input, &a.output, &opts)?;
+    let stats = sec::archive::recompress(&a.input, &output, &opts)?;
     if a.json {
         let mut value = stats.to_json();
         if let Some(object) = value.as_object_mut() {
