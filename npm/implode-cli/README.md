@@ -18,9 +18,10 @@ implode dc bundle.vdx
 implode open bundle.vdx
 implode info bundle.vdx
 implode verify bundle.vdx
-implode recompress old.tar.gz                  # auto output + codec
-implode sec old.zip --verify                   # auto output for ZIP
-implode sec old.tar.gz -o new.tar.zst -c zstd --verify
+implode sec old.zip --verify                   # old.zip -> old.vdx (bundle)
+implode compress old.zip                       # same automatic SEC import
+implode sec old.tar.gz --verify                # old.tar.gz -> old.tar.vdx
+implode recompress old.tar.gz -o new.tar.zst -c zstd --verify  # archive -> archive
 implode tools
 implode tools --download
 implode run --benchmrk

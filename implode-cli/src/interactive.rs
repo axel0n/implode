@@ -230,6 +230,25 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
         }
     }
 
+    if paths.len() == 1 && paths[0].is_file() && crate::is_archive_input(&paths[0]) {
+        let args = crate::RecompressArgs {
+            input: paths[0].clone(),
+            output: Some(output.clone()),
+            codec: "auto".into(),
+            level: None,
+            pool_mb: 64.0,
+            chunk_kb: 1024,
+            dry_run: false,
+            verify: true,
+            force: false,
+            json: false,
+            quiet: false,
+            progress: false,
+            no_progress: true,
+        };
+        return crate::convert_archive_to_vdx(&args, &output);
+    }
+
     let payload = if paths.len() == 1 && paths[0].is_file() {
         std::fs::read(&paths[0]).with_context(|| format!("read {}", paths[0].display()))?
     } else {

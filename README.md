@@ -120,9 +120,10 @@ implode decompress bundle.vdx                  # extracts a bundle
 implode open bundle.vdx                        # interactive archive explorer
 implode info bundle.vdx                        # container/mode/sizes/chunks
 implode verify bundle.vdx                      # full decode + checksum
-implode recompress old.tar.gz                  # auto output + codec
-implode sec old.zip --verify                   # auto output; keeps entry methods
-implode sec old.tar.gz -o new.tar.zst -c zstd --verify
+implode sec old.zip --verify                   # old.zip -> old.vdx (bundle)
+implode compress old.zip                       # same automatic SEC import
+implode sec old.tar.gz --verify                # old.tar.gz -> old.tar.vdx
+implode recompress old.tar.gz -o new.tar.zst -c zstd --verify  # archive -> archive
 implode run --benchmrk                         # 22-case benchmark
 ```
 

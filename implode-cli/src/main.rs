@@ -32,12 +32,13 @@
 //! * `-v` always prints the routing decision *and its reason*, because "compressed
 //!   0.2%" on a JPEG needs an explanation attached to it.
 
-use std::io::{BufWriter, IsTerminal, Read, Write};
+use std::io::{BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod bench_suite;
@@ -114,7 +115,7 @@ enum Cmd {
     /// Decompress a .vdx container.
     #[command(visible_alias = "dc")]
     Decompress(DecompressArgs),
-    /// Recompress a gzip/bzip2/xz/zstd/brotli/ZIP archive through RAM (SEC).
+    /// Import any supported archive into a .vdx through RAM (SEC).
     #[command(visible_alias = "sec", alias = "recompress-archive")]
     Recompress(RecompressArgs),
     /// Browse an archive with a keyboard explorer.
@@ -296,10 +297,11 @@ struct DecompressArgs {
 struct RecompressArgs {
     /// Archive to read (.tar.gz, .zip, .zst, .xz, .bz2, .br).
     input: PathBuf,
-    /// New archive to write. Derived from the input when omitted.
+    /// New .vdx archive. Derived from the input when omitted; a non-.vdx path
+    /// switches to archive-to-archive SEC mode.
     #[arg(short, long)]
     output: Option<PathBuf>,
-    /// Output codec: auto, keep, store, deflate, gzip, bzip2, xz, lzma, zstd, brotli.
+    /// Codec for an explicit non-.vdx output; ignored when importing into .vdx.
     #[arg(short = 'c', long, default_value = "auto")]
     codec: String,
     /// Codec-specific compression level.
@@ -421,8 +423,67 @@ struct DictTrainArgs {
 // commands
 // ---------------------------------------------------------------------------------------
 
+fn is_archive_input(path: &Path) -> bool {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
+    {
+        return false;
+    }
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if [
+        ".zip", ".zipx", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz",
+        ".lzma", ".zst", ".zstd", ".br", ".brotli", ".tar",
+    ]
+    .iter()
+    .any(|suffix| lower.ends_with(suffix))
+    {
+        return true;
+    }
+    let mut head = [0u8; 8];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .map(|n| {
+            let head = &head[..n];
+            head.starts_with(b"PK\x03\x04")
+                || head.starts_with(b"PK\x05\x06")
+                || head.starts_with(b"PK\x07\x08")
+                || sec::codec::StreamCodec::from_magic(head).is_some()
+        })
+        .unwrap_or(false)
+}
+
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let input_name = if a.input == "-" { "<stdin>".to_string() } else { a.input.clone() };
+    if a.input != "-" {
+        let input = PathBuf::from(&a.input);
+        let output = a
+            .output
+            .clone()
+            .unwrap_or_else(|| bundle::default_archive_path(&[input.clone()]));
+        if is_archive_input(&input)
+            && output
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
+        {
+            let args = RecompressArgs {
+                input,
+                output: Some(output.clone()),
+                codec: "auto".into(),
+                level: None,
+                pool_mb: 64.0,
+                chunk_kb: 1024,
+                dry_run: false,
+                verify: true,
+                force: false,
+                json: false,
+                quiet: false,
+                progress: false,
+                no_progress: true,
+            };
+            return convert_archive_to_vdx(&args, &output);
+        }
+    }
 
     // Product modes: Fast, Balanced, Neutron (default), Hadron, and the two Photon
     // profiles. Each mode is a complete encoder configuration; the level dials effort.
@@ -904,38 +965,17 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
 
 fn default_recompress_output(input: &Path) -> PathBuf {
     let parent = input.parent().filter(|parent| !parent.as_os_str().is_empty());
-    let name = input
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "archive".into());
-    let lower = name.to_ascii_lowercase();
     let stem = input
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".into());
-    let output_name = if lower.ends_with(".zip") || lower.ends_with(".zipx") {
-        format!("{stem}.sec.zip")
-    } else if let Some(base) = lower
-        .strip_suffix(".tar.gz")
-        .or_else(|| lower.strip_suffix(".tar.bz2"))
-        .or_else(|| lower.strip_suffix(".tar.xz"))
+    let output_name = if input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
     {
-        // Keep the archive name, replace only the outer compression codec.
-        format!("{}.zst", &name[..base.len()])
-    } else if lower.ends_with(".tgz") || lower.ends_with(".tbz2") || lower.ends_with(".txz") {
-        format!("{stem}.tar.zst")
-    } else if lower.ends_with(".gz")
-        || lower.ends_with(".bz2")
-        || lower.ends_with(".xz")
-        || lower.ends_with(".lzma")
-        || lower.ends_with(".br")
-        || lower.ends_with(".brotli")
-    {
-        format!("{stem}.zst")
-    } else if lower.ends_with(".zst") || lower.ends_with(".zstd") {
-        format!("{stem}.sec.zst")
+        format!("{stem}.implode.vdx")
     } else {
-        format!("{stem}.sec.zst")
+        format!("{stem}.vdx")
     };
     match parent {
         Some(parent) => parent.join(output_name),
@@ -943,11 +983,125 @@ fn default_recompress_output(input: &Path) -> PathBuf {
     }
 }
 
+/// Decompress a supported archive into one Implode `.vdx` payload.
+///
+/// Stream archives become one compressed payload (for a tarball, the tar
+/// bytes). ZIPs become an `IDXB1` bundle so entry names survive.
+fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<()> {
+    if output.exists() && !a.force {
+        anyhow::bail!(
+            "output already exists (use --force to overwrite): {}",
+            output.display()
+        );
+    }
+    let mut head = [0u8; 8];
+    let read = std::fs::File::open(&a.input)?.read(&mut head)?;
+    let head = &head[..read];
+
+    let payload = if head.starts_with(b"PK\x03\x04")
+        || head.starts_with(b"PK\x05\x06")
+        || head.starts_with(b"PK\x07\x08")
+    {
+        let file = std::fs::File::open(&a.input)?;
+        let mut zip = zip::ZipArchive::new(file)?;
+        let mut entries = Vec::with_capacity(zip.len());
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry
+                .name()
+                .context("invalid ZIP entry name")?
+                .to_string();
+            let mut data = Vec::with_capacity(entry.size() as usize);
+            entry
+                .read_to_end(&mut data)
+                .with_context(|| format!("read ZIP entry {name}"))?;
+            entries.push((name, data));
+        }
+        if entries.is_empty() {
+            anyhow::bail!("archive contains no files");
+        }
+        bundle::pack_files(entries)?
+    } else {
+        let codec = sec::codec::StreamCodec::from_magic(head)
+            .or_else(|| sec::codec::StreamCodec::from_extension(&a.input))
+            .with_context(|| format!("unsupported archive format: {}", a.input.display()))?;
+        let file = std::fs::File::open(&a.input)?;
+        let mut decoder = sec::codec::Decoder::new(
+            codec,
+            BufReader::with_capacity(1 << 20, file),
+        )?;
+        let mut data = Vec::new();
+        decoder.read_to_end(&mut data)?;
+        data
+    };
+
+    let mut options = CompressOptions::new(Mode::Neutron, 2);
+    options.threads = 0;
+    options.verify = true;
+    // The payload is decoded archive data, not the original archive. Name it
+    // after the .vdx output so routing does not classify it as precompressed
+    // and bypass compression.
+    options.name = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive.vdx".into());
+    let (archive, report) = parallel::compress(&payload, &options)?;
+
+    if !a.dry_run {
+        if let Some(parent) = output.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        if output.exists() {
+            std::fs::remove_file(output)?;
+        }
+        let tmp = output.with_extension("vdx.tmp");
+        std::fs::write(&tmp, &archive)?;
+        std::fs::rename(&tmp, output)?;
+    }
+
+    if a.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "mode": if a.dry_run { "implode-vdx-dry-run" } else { "implode-vdx" },
+                "input": a.input.display().to_string(),
+                "output": output.display().to_string(),
+                "input_bytes": payload.len(),
+                "output_bytes": archive.len(),
+                "ratio": report.ratio(),
+            }))?
+        );
+    } else if !a.quiet {
+        println!(
+            "{} -> {}  ({} B -> {} B, {:.2}s{})",
+            a.input.display(),
+            output.display(),
+            payload.len(),
+            archive.len(),
+            report.compress_us as f64 / 1_000_000.0,
+            if a.dry_run { ", dry run" } else { "" }
+        );
+    }
+    Ok(())
+}
+
 fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
     let output = a
         .output
         .clone()
         .unwrap_or_else(|| default_recompress_output(&a.input));
+    if output
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
+    {
+        return convert_archive_to_vdx(&a, &output);
+    }
     let progress = if a.quiet || a.json {
         false
     } else if a.progress {
