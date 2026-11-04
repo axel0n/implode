@@ -177,7 +177,7 @@ struct CompressArgs {
     #[arg(short, long, value_enum, default_value_t = ModeArg::Neutron)]
     mode: ModeArg,
     /// Effort within the mode, 0..=9. 0 means the mode default:
-    /// Fast 0, Balanced 2, Neutron 4, Hadron 2, Photon 2.
+    /// Fast 0, Balanced 2, Neutron 2, Hadron 2, Photon 2.
     #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
     level: u8,
     /// Allow lossy compression. v0.1 stores the parameters but is lossless end to end.
@@ -382,11 +382,11 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     // profiles. Each mode is a complete encoder configuration; the level dials effort.
     let mode = Mode::from(a.mode);
     // Level 0 means "the mode's default effort":
-    // Fast 0, Balanced 2, Neutron 4, Hadron 2, Photon 2.
+    // Fast 0, Balanced 2, Neutron 2, Hadron 2, Photon 2.
     let level = match (mode, a.level) {
         (Mode::Fast, 0) => 0,
         (Mode::Balanced, 0) => 2,
-        (Mode::Neutron, 0) => 4,
+        (Mode::Neutron, 0) => 2,
         (Mode::Hadron, 0) => 2,
         (Mode::PhotonStreaming | Mode::PhotonBrowsing, 0) => 2,
         (Mode::BytePlane4, 0) => 0,
@@ -580,7 +580,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let level = match (mode, a.level) {
         (Mode::Fast, 0) => 0,
         (Mode::Balanced, 0) => 2,
-        (Mode::Neutron, 0) => 4,
+        (Mode::Neutron, 0) => 2,
         (Mode::Hadron, 0) => 2,
         (Mode::BytePlane4, 0) => 0,
         _ => a.level,

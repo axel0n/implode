@@ -9,8 +9,7 @@ $package = Join-Path $root "npm\implode-cli"
 
 Push-Location $root
 try {
-    cargo build --release -p implode-cli
-    if ($LASTEXITCODE -ne 0) { throw "implode-cli build failed" }
+    & (Join-Path $PSScriptRoot "build-release.ps1")
     Copy-Item -LiteralPath (Join-Path $root "target\release\implode.exe") `
         -Destination (Join-Path $package "implode.exe") -Force
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null

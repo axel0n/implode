@@ -23,7 +23,7 @@ pub fn choose_bundle_mode(payload: &[u8], requested: Mode) -> Mode {
     let mut best_size = usize::MAX;
     for mode in [Mode::Neutron, Mode::Balanced, Mode::BytePlane4] {
         let level = match mode {
-            Mode::Neutron => 4,
+            Mode::Neutron => 2,
             Mode::Balanced => 2,
             _ => 0,
         };

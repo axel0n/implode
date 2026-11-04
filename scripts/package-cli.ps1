@@ -11,8 +11,7 @@ try {
         Select-Object -First 1
     if (-not $versionLine) { throw "workspace version not found" }
     $version = $versionLine.Matches[0].Groups[1].Value
-    cargo build --release -p implode-cli
-    if ($LASTEXITCODE -ne 0) { throw "implode-cli build failed" }
+    & (Join-Path $PSScriptRoot "build-release.ps1")
 
     $stage = Join-Path ([IO.Path]::GetTempPath()) ("implode-cli-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null

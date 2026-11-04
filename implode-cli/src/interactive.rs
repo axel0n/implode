@@ -254,7 +254,7 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
     };
 
     let level = match mode {
-        Mode::Neutron => 4,
+        Mode::Neutron => 2,
         Mode::Balanced => 2,
         Mode::Hadron => 2,
         _ => 0,

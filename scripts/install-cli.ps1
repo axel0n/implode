@@ -7,8 +7,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
-    cargo build --release -p implode-cli
-    if ($LASTEXITCODE -ne 0) { throw "implode-cli build failed" }
+    & (Join-Path $PSScriptRoot "build-release.ps1")
     $bin = Join-Path $InstallDir "bin"
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root "target\release\implode.exe") `

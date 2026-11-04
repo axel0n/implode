@@ -327,7 +327,7 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
                     let level = match mode {
                         Mode::Fast => 0,
                         Mode::Balanced => 2,
-                        Mode::Neutron => 4,
+                        Mode::Neutron => 2,
                         Mode::Hadron => 2,
                         _ => 0,
                     };
