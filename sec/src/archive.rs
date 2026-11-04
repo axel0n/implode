@@ -78,6 +78,27 @@ fn detect_input(path: &Path) -> SecResult<InputFormat> {
     )))
 }
 
+/// Open the decoded payload of a stream archive (gzip, bzip2, xz, zstd,
+/// brotli, or a plain tar) without writing an intermediate file.
+///
+/// ZIPs need entry-by-entry handling and are rejected here; use
+/// [`inspect_archive`] or the ZIP APIs for those.
+pub fn open_decoded_stream(path: impl AsRef<Path>) -> SecResult<Box<dyn Read>> {
+    let path = path.as_ref();
+    match detect_input(path)? {
+        InputFormat::Zip => Err(SecError::UnsupportedFormat(
+            "ZIP archives need entry-by-entry import; open_decoded_stream is stream-only".into(),
+        )),
+        InputFormat::Stream(codec) => {
+            let file = fs::File::open(path)?;
+            Ok(Box::new(Decoder::new(
+                codec,
+                std::io::BufReader::with_capacity(1 << 20, file),
+            )?))
+        }
+    }
+}
+
 fn resolve_stream_output(
     dst: &Path,
     requested: &str,

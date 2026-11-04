@@ -32,7 +32,7 @@
 //! * `-v` always prints the routing decision *and its reason*, because "compressed
 //!   0.2%" on a JPEG needs an explanation attached to it.
 
-use std::io::{BufReader, BufWriter, IsTerminal, Read, Write};
+use std::io::{BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -983,10 +983,153 @@ fn default_recompress_output(input: &Path) -> PathBuf {
     }
 }
 
-/// Decompress a supported archive into one Implode `.vdx` payload.
+/// A streaming `IDXB1` reader over the non-directory entries of a ZIP.
+///
+/// Only one entry is materialised at a time, so memory is bounded by the
+/// largest entry rather than by the whole archive.
+struct ZipBundleReader {
+    archive: zip::ZipArchive<std::fs::File>,
+    indices: Vec<usize>,
+    prefix: Vec<u8>,
+    prefix_pos: usize,
+    next: usize,
+    current: Vec<u8>,
+    current_pos: usize,
+    total_len: u64,
+}
+
+impl ZipBundleReader {
+    fn new(path: &Path) -> anyhow::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let mut indices = Vec::new();
+        let mut total_len = 13u64; // magic + entry count
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry
+                .name()
+                .context("invalid ZIP entry name")?
+                .to_string();
+            indices.push(index);
+            total_len += 1 + 4 + name.len() as u64 + 8 + entry.size();
+        }
+        if indices.is_empty() {
+            anyhow::bail!("archive contains no files");
+        }
+        let mut prefix = Vec::with_capacity(13);
+        prefix.extend_from_slice(bundle::MAGIC);
+        prefix.extend_from_slice(&(indices.len() as u64).to_le_bytes());
+        Ok(Self {
+            archive,
+            indices,
+            prefix,
+            prefix_pos: 0,
+            next: 0,
+            current: Vec::new(),
+            current_pos: 0,
+            total_len,
+        })
+    }
+}
+
+impl Read for ZipBundleReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.prefix_pos < self.prefix.len() {
+                let count = (self.prefix.len() - self.prefix_pos).min(out.len());
+                out[..count].copy_from_slice(
+                    &self.prefix[self.prefix_pos..self.prefix_pos + count],
+                );
+                self.prefix_pos += count;
+                return Ok(count);
+            }
+            if self.current_pos < self.current.len() {
+                let count = (self.current.len() - self.current_pos).min(out.len());
+                out[..count].copy_from_slice(
+                    &self.current[self.current_pos..self.current_pos + count],
+                );
+                self.current_pos += count;
+                return Ok(count);
+            }
+            if self.next >= self.indices.len() {
+                return Ok(0);
+            }
+            let index = self.indices[self.next];
+            self.next += 1;
+            let mut entry = self
+                .archive
+                .by_index(index)
+                .map_err(std::io::Error::other)?;
+            let name = entry
+                .name()
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .to_string();
+            let size = entry.size();
+            self.current.clear();
+            self.current_pos = 0;
+            self.current.push(1);
+            self.current
+                .extend_from_slice(&(name.len() as u32).to_le_bytes());
+            self.current.extend_from_slice(name.as_bytes());
+            self.current.extend_from_slice(&size.to_le_bytes());
+            entry
+                .read_to_end(&mut self.current)
+                .map_err(std::io::Error::other)?;
+        }
+    }
+}
+
+fn compress_archive_reader<R: Read>(
+    reader: R,
+    input_len: Option<u64>,
+    output: &Path,
+    dry_run: bool,
+    name: &str,
+) -> anyhow::Result<implode_core::parallel::CompressReport> {
+    let mut options = CompressOptions::new(Mode::Neutron, 2);
+    options.threads = 0;
+    options.name = name.to_string();
+    let mut ctl = Control::new().with_threads(0);
+    ctl.input_len = input_len;
+    ctl.verify = true;
+
+    if dry_run {
+        let mut sink = std::io::Cursor::new(Vec::<u8>::new());
+        let report = implode_core::stream::compress_stream_seek(
+            reader,
+            &mut sink,
+            &options,
+            &mut ctl,
+        )?;
+        return Ok(report);
+    }
+
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = output.with_extension("vdx.tmp");
+    let sink = std::fs::File::create(&tmp)?;
+    let report = implode_core::stream::compress_stream_seek(reader, sink, &options, &mut ctl)?;
+    if output.exists() {
+        std::fs::remove_file(output)?;
+    }
+    std::fs::rename(&tmp, output)?;
+    Ok(report)
+}
+
+/// Decompress a supported archive into one Implode `.vdx` payload without
+/// materialising the whole decompressed archive in RAM.
 ///
 /// Stream archives become one compressed payload (for a tarball, the tar
-/// bytes). ZIPs become an `IDXB1` bundle so entry names survive.
+/// bytes). ZIPs become an `IDXB1` bundle; only one ZIP entry is held at a time.
 fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<()> {
     if output.exists() && !a.force {
         anyhow::bail!(
@@ -997,72 +1140,22 @@ fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<(
     let mut head = [0u8; 8];
     let read = std::fs::File::open(&a.input)?.read(&mut head)?;
     let head = &head[..read];
-
-    let payload = if head.starts_with(b"PK\x03\x04")
+    let is_zip = head.starts_with(b"PK\x03\x04")
         || head.starts_with(b"PK\x05\x06")
-        || head.starts_with(b"PK\x07\x08")
-    {
-        let file = std::fs::File::open(&a.input)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        let mut entries = Vec::with_capacity(zip.len());
-        for index in 0..zip.len() {
-            let mut entry = zip.by_index(index)?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry
-                .name()
-                .context("invalid ZIP entry name")?
-                .to_string();
-            let mut data = Vec::with_capacity(entry.size() as usize);
-            entry
-                .read_to_end(&mut data)
-                .with_context(|| format!("read ZIP entry {name}"))?;
-            entries.push((name, data));
-        }
-        if entries.is_empty() {
-            anyhow::bail!("archive contains no files");
-        }
-        bundle::pack_files(entries)?
-    } else {
-        let codec = sec::codec::StreamCodec::from_magic(head)
-            .or_else(|| sec::codec::StreamCodec::from_extension(&a.input))
-            .with_context(|| format!("unsupported archive format: {}", a.input.display()))?;
-        let file = std::fs::File::open(&a.input)?;
-        let mut decoder = sec::codec::Decoder::new(
-            codec,
-            BufReader::with_capacity(1 << 20, file),
-        )?;
-        let mut data = Vec::new();
-        decoder.read_to_end(&mut data)?;
-        data
-    };
+        || head.starts_with(b"PK\x07\x08");
 
-    let mut options = CompressOptions::new(Mode::Neutron, 2);
-    options.threads = 0;
-    options.verify = true;
-    // The payload is decoded archive data, not the original archive. Name it
-    // after the .vdx output so routing does not classify it as precompressed
-    // and bypass compression.
-    options.name = output
+    let name = output
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive.vdx".into());
-    let (archive, report) = parallel::compress(&payload, &options)?;
-
-    if !a.dry_run {
-        if let Some(parent) = output.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        if output.exists() {
-            std::fs::remove_file(output)?;
-        }
-        let tmp = output.with_extension("vdx.tmp");
-        std::fs::write(&tmp, &archive)?;
-        std::fs::rename(&tmp, output)?;
-    }
+    let report = if is_zip {
+        let reader = ZipBundleReader::new(&a.input)?;
+        let input_len = reader.total_len;
+        compress_archive_reader(reader, Some(input_len), output, a.dry_run, &name)?
+    } else {
+        let reader = sec::archive::open_decoded_stream(&a.input)?;
+        compress_archive_reader(reader, None, output, a.dry_run, &name)?
+    };
 
     if a.json {
         println!(
@@ -1072,8 +1165,8 @@ fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<(
                 "mode": if a.dry_run { "implode-vdx-dry-run" } else { "implode-vdx" },
                 "input": a.input.display().to_string(),
                 "output": output.display().to_string(),
-                "input_bytes": payload.len(),
-                "output_bytes": archive.len(),
+                "input_bytes": report.original_size,
+                "output_bytes": report.file_size,
                 "ratio": report.ratio(),
             }))?
         );
@@ -1082,8 +1175,8 @@ fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<(
             "{} -> {}  ({} B -> {} B, {:.2}s{})",
             a.input.display(),
             output.display(),
-            payload.len(),
-            archive.len(),
+            report.original_size,
+            report.file_size,
             report.compress_us as f64 / 1_000_000.0,
             if a.dry_run { ", dry run" } else { "" }
         );

@@ -1651,14 +1651,14 @@ pub fn word_dict_gate(data: &[u8]) -> Option<Filter> {
     let mut scored: Vec<(u64, &[u8])> = counts
         .into_iter()
         .filter_map(|(w, n)| {
-            let saving = (w.len() as u64).saturating_sub(2) * n;
+            let saving = (w.len() as u64).saturating_sub(2).saturating_mul(n);
             let cost = w.len() as u64 + 1;
-            (saving > cost + 1 && n >= 2).then_some((saving - cost, w))
+            (saving > cost.saturating_add(1) && n >= 2).then_some((saving.saturating_sub(cost), w))
         })
         .collect();
     scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     let projected: u64 = scored.iter().take(255).map(|(s, _)| *s).sum();
-    if projected * 50 < sample.len() as u64 {
+    if projected.saturating_mul(50) < sample.len() as u64 {
         return None;
     }
     let words: Vec<Vec<u8>> = scored
