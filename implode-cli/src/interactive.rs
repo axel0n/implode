@@ -141,12 +141,17 @@ fn dispatch(line: &str) -> Result<bool> {
             if parts.is_empty() {
                 anyhow::bail!("dc needs a .vdx file");
             }
-            let input = PathBuf::from(&parts[0]);
-            let destination = parts
+            let force = parts.iter().any(|part| part == "--force");
+            let positional: Vec<&String> = parts
+                .iter()
+                .filter(|part| part.as_str() != "--force")
+                .collect();
+            let input = PathBuf::from(positional[0]);
+            let destination = positional
                 .get(1)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| crate::default_extract_destination(&input));
-            let written = crate::explorer::extract_to(&input, &destination)?;
+            let written = crate::explorer::extract_to(&input, &destination, force)?;
             println!("restored {} item(s) to {}", written.len(), destination.display());
             return Ok(false);
         }
@@ -202,7 +207,7 @@ fn print_help() {
 Commands
   cmprs <path...> [--fast|--balanced|--neutron|--hadron|--byteplane]
                               no mode = automatic trial (recommended for folders)
-  dc <archive.vdx> [destination]
+  dc <archive.vdx> [destination] [--force]
   open <archive.vdx>          keyboard archive explorer
   run --benchmrk [--all|--fast|--balanced|--neutron|--hadron|--byteplane]
                               benchmark tiers (22 cases)
@@ -247,7 +252,13 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
             progress: false,
             no_progress: true,
         };
-        return crate::convert_archive_to_vdx(&args, &output);
+        return crate::convert_archive_to_vdx(&args, &output, mode, 0);
+    }
+    if output.exists() {
+        anyhow::bail!(
+            "output already exists (remove it or choose another path): {}",
+            output.display()
+        );
     }
 
     let payload = if paths.len() == 1 && paths[0].is_file() {
@@ -374,6 +385,9 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
     let (file, report) = outcome.expect("compression loop ended without a result")?;
     let tmp = output.with_extension("vdx.tmp");
     std::fs::write(&tmp, &file).with_context(|| format!("write {}", tmp.display()))?;
+    if let Some(input) = paths.first() {
+        crate::preserve_compact_source_extension(&tmp, input)?;
+    }
     // Windows rename does not replace an existing file. The new archive is
     // already complete at this point, so replacing the previous archive is
     // safe and makes a rerun after changing modes behave as expected.

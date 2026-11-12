@@ -168,6 +168,14 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
 }
 
 pub fn unpack(bytes: &[u8], destination: &Path) -> Result<Vec<String>> {
+    unpack_with(bytes, destination, true)
+}
+
+pub fn unpack_with(
+    bytes: &[u8],
+    destination: &Path,
+    overwrite: bool,
+) -> Result<Vec<String>> {
     let mut cursor = Cursor::new(bytes);
     let mut magic = [0u8; 5];
     cursor.read_exact(&mut magic)?;
@@ -196,6 +204,12 @@ pub fn unpack(bytes: &[u8], destination: &Path) -> Result<Vec<String>> {
             let start = cursor.position() as usize;
             let end = start.checked_add(size).context("bundle entry too large")?;
             let data = bytes.get(start..end).context("truncated bundle entry")?;
+            if target.exists() && !overwrite {
+                bail!(
+                    "extraction target already exists (use --force to overwrite): {}",
+                    target.display()
+                );
+            }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -209,6 +223,10 @@ pub fn unpack(bytes: &[u8], destination: &Path) -> Result<Vec<String>> {
 
 pub fn is_bundle(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
+}
+
+pub(crate) fn validate_relative_path(name: &str) -> Result<()> {
+    safe_relative_path(name).map(|_| ())
 }
 
 fn safe_relative_path(name: &str) -> Result<PathBuf> {

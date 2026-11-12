@@ -200,6 +200,9 @@ struct CompressArgs {
     /// Skip the round-trip verification pass.
     #[arg(long)]
     no_verify: bool,
+    /// Overwrite an existing output archive.
+    #[arg(short = 'f', long)]
+    force: bool,
     /// Print progress on stderr as chunks complete.
     #[arg(long)]
     progress: bool,
@@ -222,6 +225,9 @@ struct CmprsArgs {
     /// Files or folders to compress. Multiple paths become one bundle.
     #[arg(required = true, num_args = 1..)]
     inputs: Vec<PathBuf>,
+    /// Overwrite an existing output archive.
+    #[arg(short = 'f', long)]
+    force: bool,
     /// Output archive. Defaults to <name>.vdx beside the input.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -268,6 +274,9 @@ struct DecompressArgs {
     /// Output file. Defaults to the input with `.vdx` removed.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Overwrite existing files when extracting.
+    #[arg(short = 'f', long)]
+    force: bool,
     /// Worker threads. 0 (the default) means "decide for me".
     #[arg(short = 'j', long, default_value_t = 0)]
     threads: usize,
@@ -455,6 +464,15 @@ fn is_archive_input(path: &Path) -> bool {
 
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     let input_name = if a.input == "-" { "<stdin>".to_string() } else { a.input.clone() };
+    if a.input != "-"
+        && Path::new(&a.input)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
+    {
+        anyhow::bail!(
+            "input is already a .vdx archive; use `implode dc`, `open`, or `info`"
+        );
+    }
     if a.input != "-" {
         let input = PathBuf::from(&a.input);
         let output = a
@@ -475,13 +493,13 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
                 chunk_kb: 1024,
                 dry_run: false,
                 verify: true,
-                force: false,
+                force: a.force,
                 json: false,
                 quiet: false,
                 progress: false,
                 no_progress: true,
             };
-            return convert_archive_to_vdx(&args, &output);
+            return convert_archive_to_vdx(&args, &output, Mode::from(a.mode), a.level);
         }
     }
 
@@ -560,6 +578,12 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
 
     // Write to a sibling `.tmp` and rename on success: a failed or cancelled run must not
     // leave a file at the output path, and a rename on one volume is atomic.
+    if out_path.exists() && !a.force {
+        anyhow::bail!(
+            "output already exists (use --force to overwrite): {}",
+            out_path.display()
+        );
+    }
     let tmp = tmp_path(&out_path);
     let sink_file = std::fs::File::create(&tmp).map_err(|e| io(tmp.display(), e))?;
     let mut sink = BufWriter::with_capacity(1 << 20, sink_file);
@@ -619,6 +643,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     // Windows refuses a rename over a path held open by this process, hence the drop above.
     // It also refuses to replace an existing archive; the new one is complete, so an
     // explicit rerun after changing modes should replace the old file.
+    preserve_compact_source_extension(&tmp, Path::new(&a.input))?;
     if out_path.exists() {
         std::fs::remove_file(&out_path).map_err(|e| io(out_path.display(), e))?;
     }
@@ -670,6 +695,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
             dict: "none".into(),
             threads: a.threads,
             no_verify: a.no_verify,
+            force: a.force,
             progress: a.progress,
             max_speed: false,
             fast_decode: false,
@@ -677,6 +703,12 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         });
     }
 
+    if a.inputs.len() > 1 && a.inputs.iter().any(|path| is_archive_input(path)) {
+        anyhow::bail!(
+            "multiple inputs with archives are ambiguous; import archives one at a time \
+             with `implode sec <archive>` or bundle them explicitly"
+        );
+    }
     let payload = bundle::pack(&a.inputs)?;
     let requested_mode = a.mode.map(Mode::from).unwrap_or(Mode::Neutron);
     let mode = if a.mode.is_none() {
@@ -695,6 +727,12 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let output = a
         .output
         .unwrap_or_else(|| bundle::default_archive_path(&a.inputs));
+    if output.exists() && !a.force {
+        anyhow::bail!(
+            "output already exists (use --force to overwrite): {}",
+            output.display()
+        );
+    }
     let mut opts = CompressOptions::new(mode, level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
@@ -757,7 +795,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             let destination = a.output.clone().unwrap_or_else(|| {
                 default_extract_destination(Path::new(&a.input))
             });
-            let written = bundle::unpack(&payload, &destination)?;
+            let written = bundle::unpack_with(&payload, &destination, a.force)?;
             println!(
                 "{} -> {}  ({} items, {:.2}s)",
                 a.input,
@@ -770,6 +808,12 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 if let Some(extension) = source_extension(&bytes) {
                     out_path.set_extension(extension);
                 }
+            }
+            if out_path.exists() && !a.force {
+                anyhow::bail!(
+                    "output already exists (use --force to overwrite): {}",
+                    out_path.display()
+                );
             }
             if let Some(parent) = out_path.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -1009,6 +1053,7 @@ impl ZipBundleReader {
                 .name()
                 .context("invalid ZIP entry name")?
                 .to_string();
+            bundle::validate_relative_path(&name)?;
             indices.push(index);
             total_len += 1 + 4 + name.len() as u64 + 8 + entry.size();
         }
@@ -1087,8 +1132,10 @@ fn compress_archive_reader<R: Read>(
     output: &Path,
     dry_run: bool,
     name: &str,
+    mode: Mode,
+    level: u8,
 ) -> anyhow::Result<implode_core::parallel::CompressReport> {
-    let mut options = CompressOptions::new(Mode::Neutron, 2);
+    let mut options = CompressOptions::new(mode, level);
     options.threads = 0;
     options.name = name.to_string();
     let mut ctl = Control::new().with_threads(0);
@@ -1126,8 +1173,29 @@ fn compress_archive_reader<R: Read>(
 ///
 /// Stream archives become one compressed payload (for a tarball, the tar
 /// bytes). ZIPs become an `IDXB1` bundle; only one ZIP entry is held at a time.
-fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<()> {
-    if output.exists() && !a.force {
+fn convert_archive_to_vdx(
+    a: &RecompressArgs,
+    output: &Path,
+    mode: Mode,
+    requested_level: u8,
+) -> anyhow::Result<()> {
+    let level = match (mode, requested_level) {
+        (Mode::Fast, 0) => 0,
+        (Mode::Balanced, 0) => 2,
+        (Mode::Neutron, 0) => 2,
+        (Mode::Hadron, 0) => 2,
+        (Mode::BytePlane4, 0) => 0,
+        _ => requested_level,
+    };
+    if a.input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
+    {
+        anyhow::bail!(
+            "input is already a .vdx archive; use `implode dc`, `open`, or `info`"
+        );
+    }
+    if !a.dry_run && output.exists() && !a.force {
         anyhow::bail!(
             "output already exists (use --force to overwrite): {}",
             output.display()
@@ -1139,6 +1207,13 @@ fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<(
     let is_zip = head.starts_with(b"PK\x03\x04")
         || head.starts_with(b"PK\x05\x06")
         || head.starts_with(b"PK\x07\x08");
+    let lower = a.input.to_string_lossy().to_ascii_lowercase();
+    if !is_zip && (lower.ends_with(".zip") || lower.ends_with(".zipx")) {
+        anyhow::bail!(
+            "{} has a ZIP extension but is not a valid ZIP archive",
+            a.input.display()
+        );
+    }
 
     let name = output
         .file_name()
@@ -1147,10 +1222,18 @@ fn convert_archive_to_vdx(a: &RecompressArgs, output: &Path) -> anyhow::Result<(
     let report = if is_zip {
         let reader = ZipBundleReader::new(&a.input)?;
         let input_len = reader.total_len;
-        compress_archive_reader(reader, Some(input_len), output, a.dry_run, &name)?
+        compress_archive_reader(
+            reader,
+            Some(input_len),
+            output,
+            a.dry_run,
+            &name,
+            mode,
+            level,
+        )?
     } else {
         let reader = sec::archive::open_decoded_stream(&a.input)?;
-        compress_archive_reader(reader, None, output, a.dry_run, &name)?
+        compress_archive_reader(reader, None, output, a.dry_run, &name, mode, level)?
     };
 
     if a.json {
@@ -1189,7 +1272,7 @@ fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
     {
-        return convert_archive_to_vdx(&a, &output);
+        return convert_archive_to_vdx(&a, &output, Mode::Neutron, 2);
     }
     let progress = if a.quiet || a.json {
         false
@@ -1510,6 +1593,38 @@ fn default_out_name(input: &str) -> PathBuf {
         Some(d) if !d.as_os_str().is_empty() => d.join(stem),
         _ => PathBuf::from(stem),
     }
+}
+
+/// The compact `vx` header omits informational TLVs, including
+/// `SOURCE_FORMAT`. For tiny files that would make `dc` drop the original
+/// extension. Expand just those archives to the full header before publishing.
+fn preserve_compact_source_extension(path: &Path, input: &Path) -> anyhow::Result<()> {
+    let Some(extension) = input.extension() else {
+        return Ok(());
+    };
+    let extension = extension.to_string_lossy().to_ascii_lowercase();
+    if extension.is_empty() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)?;
+    if !bytes.starts_with(b"vx") {
+        return Ok(());
+    }
+    let (mut header, header_len) = implode_core::format::Header::from_bytes(&bytes)?;
+    if header
+        .tlv(implode_core::format::tlv::SOURCE_FORMAT)
+        .is_some()
+    {
+        return Ok(());
+    }
+    header.extra.push((
+        implode_core::format::tlv::SOURCE_FORMAT,
+        extension.into_bytes(),
+    ));
+    let mut expanded = header.to_bytes();
+    expanded.extend_from_slice(&bytes[header_len..]);
+    std::fs::write(path, expanded)?;
+    Ok(())
 }
 
 /// Default extraction directory for a `.vdx` bundle: the directory that

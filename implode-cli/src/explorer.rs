@@ -170,7 +170,7 @@ fn draw(
     Ok(())
 }
 
-pub fn extract_to(path: &Path, destination: &Path) -> Result<Vec<String>> {
+pub fn extract_to(path: &Path, destination: &Path, overwrite: bool) -> Result<Vec<String>> {
     let bytes = std::fs::read(path)?;
     let options = implode_core::parallel::DecompressOptions {
         verify_checksum: true,
@@ -178,14 +178,21 @@ pub fn extract_to(path: &Path, destination: &Path) -> Result<Vec<String>> {
     };
     let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
     if bundle::is_bundle(&payload) {
-        bundle::unpack(&payload, destination)
+        bundle::unpack_with(&payload, destination, overwrite)
     } else {
         std::fs::create_dir_all(destination)?;
         let name = path
             .file_stem()
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_else(|| "output".into());
-        std::fs::write(destination.join(&name), payload)?;
+        let target = destination.join(&name);
+        if target.exists() && !overwrite {
+            anyhow::bail!(
+                "extraction target already exists (use --force to overwrite): {}",
+                target.display()
+            );
+        }
+        std::fs::write(target, payload)?;
         Ok(vec![name])
     }
 }
