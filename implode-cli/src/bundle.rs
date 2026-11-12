@@ -7,7 +7,20 @@
 //! "IDXB1" | entry_count:u64 | repeated {
 //!   kind:u8 (0 dir, 1 file) | name_len:u32 | name | size:u64 | bytes
 //! }
+//!
+//! "IDXB2" uses the same layout but inserts a metadata blob before each
+//! entry's bytes:
+//!
+//! ```text
+//! "IDXB2" | entry_count:u64 | repeated {
+//!   kind:u8 | name_len:u32 | name | size:u64 | meta_len:u32 | metadata | bytes
+//! }
 //! ```
+//!
+//! Metadata is `modified:i64 | unix_mode:u32 | comment_len:u32 | comment |
+//! extra_len:u32 | extra`. It is produced by ZIP import and used when
+//! extracting (timestamps and read-only mode); comments/extra fields remain
+//! recorded for future use.
 //!
 //! Paths use `/`, are relative, and are rejected on extraction if they escape
 //! the destination directory.
@@ -18,6 +31,48 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 pub const MAGIC: &[u8; 5] = b"IDXB1";
+/// Extended bundle with per-entry metadata (timestamps and unix mode).
+pub const MAGIC_V2: &[u8; 5] = b"IDXB2";
+
+fn is_v2(magic: &[u8; 5]) -> bool {
+    magic == MAGIC_V2
+}
+
+fn read_meta(cursor: &mut Cursor<&[u8]>) -> Result<Vec<u8>> {
+    let len = read_u32(cursor)? as usize;
+    if len > 1024 * 1024 {
+        bail!("bundle metadata too large");
+    }
+    let mut metadata = vec![0u8; len];
+    cursor.read_exact(&mut metadata)?;
+    Ok(metadata)
+}
+
+fn apply_metadata(path: &Path, metadata: &[u8]) -> Result<()> {
+    if metadata.len() < 12 {
+        return Ok(());
+    }
+    let modified = i64::from_le_bytes(metadata[0..8].try_into().unwrap());
+    let mode = u32::from_le_bytes(metadata[8..12].try_into().unwrap());
+    if modified > 0 {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified as u64);
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(time);
+        }
+    }
+    #[cfg(windows)]
+    if mode != 0 {
+        let readonly = mode & 0o200 == 0;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() != readonly {
+                permissions.set_readonly(readonly);
+                let _ = std::fs::set_permissions(path, permissions);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Default path for a compressed archive.
 ///
@@ -144,7 +199,8 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
     let mut cursor = Cursor::new(bytes);
     let mut magic = [0u8; 5];
     cursor.read_exact(&mut magic)?;
-    if &magic != MAGIC {
+    let v2 = is_v2(&magic);
+    if &magic != MAGIC && !v2 {
         bail!("not an Implode bundle");
     }
     let count = read_u64(&mut cursor)?;
@@ -161,6 +217,9 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
         let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
         safe_relative_path(&path)?;
         let size = read_u64(&mut cursor)?;
+        if v2 {
+            let _ = read_meta(&mut cursor)?;
+        }
         entries.push(Entry { path, size, is_dir: kind[0] == 0 });
         cursor.set_position(cursor.position().saturating_add(size));
     }
@@ -179,7 +238,8 @@ pub fn unpack_with(
     let mut cursor = Cursor::new(bytes);
     let mut magic = [0u8; 5];
     cursor.read_exact(&mut magic)?;
-    if &magic != MAGIC {
+    let v2 = is_v2(&magic);
+    if &magic != MAGIC && !v2 {
         bail!("not an Implode bundle");
     }
     let count = read_u64(&mut cursor)?;
@@ -197,9 +257,11 @@ pub fn unpack_with(
         let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
         let relative = safe_relative_path(&path)?;
         let size = read_u64(&mut cursor)? as usize;
+        let metadata = if v2 { read_meta(&mut cursor)? } else { Vec::new() };
         let target = destination.join(&relative);
         if kind[0] == 0 {
             std::fs::create_dir_all(&target)?;
+            apply_metadata(&target, &metadata)?;
         } else {
             let start = cursor.position() as usize;
             let end = start.checked_add(size).context("bundle entry too large")?;
@@ -214,6 +276,7 @@ pub fn unpack_with(
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&target, data)?;
+            apply_metadata(&target, &metadata)?;
             cursor.set_position(end as u64);
             written.push(path);
         }
@@ -222,7 +285,7 @@ pub fn unpack_with(
 }
 
 pub fn is_bundle(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC)
+    bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2)
 }
 
 pub(crate) fn validate_relative_path(name: &str) -> Result<()> {

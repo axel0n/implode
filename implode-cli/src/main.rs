@@ -1003,6 +1003,23 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn zip_datetime_unix(time: zip::DateTime) -> i64 {
+    let y = i64::from(time.year());
+    let m = i64::from(time.month());
+    let d = i64::from(time.day());
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400
+        + i64::from(time.hour()) * 3_600
+        + i64::from(time.minute()) * 60
+        + i64::from(time.second())
+}
+
 fn default_recompress_output(input: &Path) -> PathBuf {
     let parent = input.parent().filter(|parent| !parent.as_os_str().is_empty());
     let stem = input
@@ -1023,13 +1040,19 @@ fn default_recompress_output(input: &Path) -> PathBuf {
     }
 }
 
-/// A streaming `IDXB1` reader over the non-directory entries of a ZIP.
-///
-/// Only one entry is materialised at a time, so memory is bounded by the
-/// largest entry rather than by the whole archive.
+struct ZipEntryMeta {
+    index: usize,
+    name: String,
+    size: u64,
+    is_dir: bool,
+    metadata: Vec<u8>,
+}
+
+/// A streaming `IDXB2` reader over ZIP entries, including metadata and empty
+/// directories. Only one entry is materialised at a time.
 struct ZipBundleReader {
     archive: zip::ZipArchive<std::fs::File>,
-    indices: Vec<usize>,
+    entries: Vec<ZipEntryMeta>,
     prefix: Vec<u8>,
     prefix_pos: usize,
     next: usize,
@@ -1042,30 +1065,52 @@ impl ZipBundleReader {
     fn new(path: &Path) -> anyhow::Result<Self> {
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file)?;
-        let mut indices = Vec::new();
+        let mut entries = Vec::new();
         let mut total_len = 13u64; // magic + entry count
         for index in 0..archive.len() {
             let entry = archive.by_index(index)?;
-            if entry.is_dir() {
-                continue;
-            }
             let name = entry
                 .name()
                 .context("invalid ZIP entry name")?
                 .to_string();
             bundle::validate_relative_path(&name)?;
-            indices.push(index);
-            total_len += 1 + 4 + name.len() as u64 + 8 + entry.size();
+            let is_dir = entry.is_dir();
+            let size = if is_dir { 0 } else { entry.size() };
+            let modified = entry.last_modified().map(zip_datetime_unix).unwrap_or(0);
+            let mode = entry.unix_mode().unwrap_or(0);
+            let comment = entry.comment().as_bytes();
+            let extra = entry.extra_data().unwrap_or_default();
+            let mut metadata = Vec::with_capacity(12 + 8 + comment.len() + extra.len());
+            metadata.extend_from_slice(&modified.to_le_bytes());
+            metadata.extend_from_slice(&mode.to_le_bytes());
+            metadata.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            metadata.extend_from_slice(comment);
+            metadata.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+            metadata.extend_from_slice(&extra);
+            total_len += 1
+                + 4
+                + name.len() as u64
+                + 8
+                + 4
+                + metadata.len() as u64
+                + size;
+            entries.push(ZipEntryMeta {
+                index,
+                name,
+                size,
+                is_dir,
+                metadata,
+            });
         }
-        if indices.is_empty() {
+        if entries.is_empty() {
             anyhow::bail!("archive contains no files");
         }
         let mut prefix = Vec::with_capacity(13);
-        prefix.extend_from_slice(bundle::MAGIC);
-        prefix.extend_from_slice(&(indices.len() as u64).to_le_bytes());
+        prefix.extend_from_slice(bundle::MAGIC_V2);
+        prefix.extend_from_slice(&(entries.len() as u64).to_le_bytes());
         Ok(Self {
             archive,
-            indices,
+            entries,
             prefix,
             prefix_pos: 0,
             next: 0,
@@ -1098,30 +1143,29 @@ impl Read for ZipBundleReader {
                 self.current_pos += count;
                 return Ok(count);
             }
-            if self.next >= self.indices.len() {
+            if self.next >= self.entries.len() {
                 return Ok(0);
             }
-            let index = self.indices[self.next];
+            let entry = &self.entries[self.next];
             self.next += 1;
-            let mut entry = self
-                .archive
-                .by_index(index)
-                .map_err(std::io::Error::other)?;
-            let name = entry
-                .name()
-                .map_err(|error| std::io::Error::other(error.to_string()))?
-                .to_string();
-            let size = entry.size();
             self.current.clear();
             self.current_pos = 0;
-            self.current.push(1);
+            self.current.push(if entry.is_dir { 0 } else { 1 });
             self.current
-                .extend_from_slice(&(name.len() as u32).to_le_bytes());
-            self.current.extend_from_slice(name.as_bytes());
-            self.current.extend_from_slice(&size.to_le_bytes());
-            entry
-                .read_to_end(&mut self.current)
-                .map_err(std::io::Error::other)?;
+                .extend_from_slice(&(entry.name.len() as u32).to_le_bytes());
+            self.current.extend_from_slice(entry.name.as_bytes());
+            self.current.extend_from_slice(&entry.size.to_le_bytes());
+            self.current
+                .extend_from_slice(&(entry.metadata.len() as u32).to_le_bytes());
+            self.current.extend_from_slice(&entry.metadata);
+            if !entry.is_dir {
+                let mut file = self
+                    .archive
+                    .by_index(entry.index)
+                    .map_err(std::io::Error::other)?;
+                file.read_to_end(&mut self.current)
+                    .map_err(std::io::Error::other)?;
+            }
         }
     }
 }
