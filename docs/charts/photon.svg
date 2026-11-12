@@ -5,8 +5,8 @@
 <text x="28" y="100" font-size="15" font-weight="700" fill="#0f172a">Compressed size (MB)</text>
 <text x="500" y="100" font-size="15" font-weight="700" fill="#0f172a">Range/full-decode time (s)</text>
 <text x="200" y="145" font-size="13" text-anchor="end" fill="#0f172a">photon-browse</text>
-<rect x="214" y="130" width="314.6" height="22" rx="4" fill="#16a34a"/>
-<text x="536.6" y="146" font-size="12" font-weight="600" fill="#0f172a">28.83</text>
+<rect x="214" y="130" width="314.0" height="22" rx="4" fill="#16a34a"/>
+<text x="536.0" y="146" font-size="12" font-weight="600" fill="#0f172a">28.78</text>
 <text x="200" y="191" font-size="13" text-anchor="end" fill="#0f172a">xz -9e</text>
 <rect x="214" y="176" width="315.0" height="22" rx="4" fill="#64748b"/>
 <text x="537.0" y="192" font-size="12" font-weight="600" fill="#0f172a">28.88</text>

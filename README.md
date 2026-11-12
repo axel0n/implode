@@ -8,30 +8,30 @@ used for streaming and seekable browsing.
 
 ## Why it is better
 
-![Full corpus size](https://files.catbox.moe/6448tp.jpg)
+![Full corpus size](docs/charts/full-corpus-size.svg)
 
-On our 22-file, ~190 MB corpus, **Neutron is 27,939,313 B** versus zstd -22's
-31,035,355 B and zstd -19's 31,184,456 B. It is **10.4 % smaller than -19**, **10.0 %
-smaller than -22**, and still **faster than both** (176.8 s verified vs 180.3 s /
-353.0 s).
+On our 22-file, ~190 MB corpus, **Neutron is 27,989,849 B** versus zstd -22's
+31,037,064 B and zstd -19's 31,184,456 B. It is **10.3 % smaller than -19**, **9.8 %
+smaller than -22**, and **faster than both** (109.2 s encode-only vs 110.8 s /
+350.5 s).
 
-![Full corpus time](https://files.catbox.moe/e1fe0k.jpg)
+![Full corpus time](docs/charts/full-corpus-time.svg)
 
 The win is not uniform, but it is concentrated in the data people actually compress:
 logs, CSVs, executables, and SQL.
 
-![Size by class](https://files.catbox.moe/d7o9ko.jpg)
+![Size by class](docs/charts/class-delta.svg)
 
 | mode | compressed | encode | what it is for |
 |---|---:|---:|---|
-| **Fast** | 35,412,292 B | 11.2 s | speed tier |
-| **Balanced** | 30,035,295 B | 26.3 s | middle tier; beats zstd -15 at equal time |
-| **Neutron** | **27,939,313 B** | 176.8 s | default; beats zstd -19/-22 |
-| **Hadron** | **27,934,141 B** | 259.7 s | no-time-budget maximum ratio |
-| **Photon stream** | 29,371,116 B | 286 s | bounded-memory streaming |
-| **Photon browse** | **28,833,933 B** | 407 s | seekable browsing |
+| **Fast** | 35,396,932 B | 10.5 s | speed tier |
+| **Balanced** | 29,924,109 B | 23.7 s | middle tier; beats zstd -15 at equal time |
+| **Neutron** | **27,989,849 B** | 109.2 s | default; beats zstd -19/-22 on size |
+| **Hadron** | **27,879,825 B** | 226.1 s | no-time-budget maximum ratio |
+| **Photon stream** | 29,316,695 B | 374.5 s | bounded-memory streaming |
+| **Photon browse** | **28,778,646 B** | 558.7 s | seekable browsing |
 
-![Mode ladder](https://files.catbox.moe/g1ik50.jpg)
+![Mode ladder](docs/charts/mode-ladder.svg)
 
 ## Photon: browsing without expanding the whole file
 
@@ -39,7 +39,7 @@ Photon keeps the same codec and container. The difference is chunk policy and ac
 **stream** uses 3 MiB chunks; **browse** uses 4 MiB chunks and the header chunk table
 as a seek index. A 64 KiB range only decodes the chunks it overlaps.
 
-![Photon comparison](https://files.catbox.moe/8ow6cw.jpg)
+![Photon comparison](docs/charts/photon.svg)
 
 Photon-browse is the **smallest** result in our competitor set, beating xz -9e and
 Brotli 11 on size. Both Photon profiles also decode the full corpus faster than xz.

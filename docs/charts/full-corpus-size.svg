@@ -15,8 +15,8 @@
 <line x1="850.0" y1="80" x2="850.0" y2="354" stroke="#e2e8f0"/>
 <text x="850.0" y="372" font-size="11" text-anchor="middle" fill="#64748b">33.7</text>
 <text x="210" y="112" font-size="14" text-anchor="end" fill="#0f172a">Hadron</text>
-<rect x="226" y="97" width="517.6" height="22" rx="4" fill="#0f7a37"/>
-<text x="751.6" y="113" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
+<rect x="226" y="97" width="516.6" height="22" rx="4" fill="#0f7a37"/>
+<text x="750.6" y="113" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
 <text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">Neutron</text>
 <rect x="226" y="139" width="518.6" height="22" rx="4" fill="#16a34a"/>
 <text x="752.6" y="155" font-size="13" font-weight="600" fill="#0f172a">28.0</text>
@@ -27,8 +27,8 @@
 <rect x="226" y="223" width="547.7" height="22" rx="4" fill="#2563eb"/>
 <text x="781.7" y="239" font-size="13" font-weight="600" fill="#0f172a">29.6</text>
 <text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">zstd -22</text>
-<rect x="226" y="265" width="575.0" height="22" rx="4" fill="#c27606"/>
-<text x="809.0" y="281" font-size="13" font-weight="600" fill="#0f172a">31.0</text>
+<rect x="226" y="265" width="575.1" height="22" rx="4" fill="#c27606"/>
+<text x="809.1" y="281" font-size="13" font-weight="600" fill="#0f172a">31.0</text>
 <text x="210" y="322" font-size="14" text-anchor="end" fill="#0f172a">zstd -19</text>
 <rect x="226" y="307" width="577.8" height="22" rx="4" fill="#f59e0b"/>
 <text x="811.8" y="323" font-size="13" font-weight="600" fill="#0f172a">31.2</text>

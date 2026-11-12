@@ -14,22 +14,22 @@
 <text x="725.2" y="372" font-size="11" text-anchor="middle" fill="#64748b">30.6</text>
 <line x1="850.0" y1="80" x2="850.0" y2="354" stroke="#e2e8f0"/>
 <text x="850.0" y="372" font-size="11" text-anchor="middle" fill="#64748b">38.2</text>
-<text x="210" y="112" font-size="14" text-anchor="end" fill="#0f172a">Fast (11.2 s)</text>
+<text x="210" y="112" font-size="14" text-anchor="end" fill="#0f172a">Fast (10.5 s)</text>
 <rect x="226" y="97" width="577.8" height="22" rx="4" fill="#64748b"/>
 <text x="811.8" y="113" font-size="13" font-weight="600" fill="#0f172a">35.4</text>
-<text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">Balanced (26.3 s)</text>
-<rect x="226" y="139" width="490.0" height="22" rx="4" fill="#2563eb"/>
-<text x="724.0" y="155" font-size="13" font-weight="600" fill="#0f172a">30.0</text>
-<text x="210" y="196" font-size="14" text-anchor="end" fill="#0f172a">Photon stream (286 s)</text>
-<rect x="226" y="181" width="479.2" height="22" rx="4" fill="#16a34a"/>
-<text x="713.2" y="197" font-size="13" font-weight="600" fill="#0f172a">29.4</text>
-<text x="210" y="238" font-size="14" text-anchor="end" fill="#0f172a">Photon browse (407 s)</text>
-<rect x="226" y="223" width="470.5" height="22" rx="4" fill="#0f7a37"/>
-<text x="704.5" y="239" font-size="13" font-weight="600" fill="#0f172a">28.8</text>
-<text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">Neutron (177 s)</text>
-<rect x="226" y="265" width="456.7" height="22" rx="4" fill="#16a34a"/>
-<text x="690.7" y="281" font-size="13" font-weight="600" fill="#0f172a">28.0</text>
-<text x="210" y="322" font-size="14" text-anchor="end" fill="#0f172a">Hadron (260 s)</text>
-<rect x="226" y="307" width="455.8" height="22" rx="4" fill="#0f7a37"/>
-<text x="689.8" y="323" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
+<text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">Balanced (23.7 s)</text>
+<rect x="226" y="139" width="488.4" height="22" rx="4" fill="#2563eb"/>
+<text x="722.4" y="155" font-size="13" font-weight="600" fill="#0f172a">29.9</text>
+<text x="210" y="196" font-size="14" text-anchor="end" fill="#0f172a">Photon stream (374 s)</text>
+<rect x="226" y="181" width="478.5" height="22" rx="4" fill="#16a34a"/>
+<text x="712.5" y="197" font-size="13" font-weight="600" fill="#0f172a">29.3</text>
+<text x="210" y="238" font-size="14" text-anchor="end" fill="#0f172a">Photon browse (559 s)</text>
+<rect x="226" y="223" width="469.8" height="22" rx="4" fill="#0f7a37"/>
+<text x="703.8" y="239" font-size="13" font-weight="600" fill="#0f172a">28.8</text>
+<text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">Neutron (109 s)</text>
+<rect x="226" y="265" width="456.9" height="22" rx="4" fill="#16a34a"/>
+<text x="690.9" y="281" font-size="13" font-weight="600" fill="#0f172a">28.0</text>
+<text x="210" y="322" font-size="14" text-anchor="end" fill="#0f172a">Hadron (226 s)</text>
+<rect x="226" y="307" width="455.1" height="22" rx="4" fill="#0f7a37"/>
+<text x="689.1" y="323" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
 </svg>
