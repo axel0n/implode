@@ -49,18 +49,61 @@ pub struct Corpus {
 }
 
 impl Corpus {
-    /// Load the corpus file.
+    /// Load the corpus. A file is read as-is; a directory is the sorted
+    /// concatenation of its files (or its `all.bin`, when present).
     pub fn read(&self) -> Result<Vec<u8>> {
+        if self.path.is_dir() {
+            let files = corpus_files(&self.path);
+            let mut out = Vec::new();
+            for path in files {
+                out.extend_from_slice(
+                    &std::fs::read(&path)
+                        .map_err(|e| crate::io_err(path.display().to_string(), e))?,
+                );
+            }
+            return Ok(out);
+        }
         std::fs::read(&self.path).map_err(|e| crate::io_err(self.path.display().to_string(), e))
     }
     /// Size in bytes, or 0 if unreadable.
     pub fn len(&self) -> u64 {
+        if self.path.is_dir() {
+            return corpus_files(&self.path)
+                .iter()
+                .filter_map(|path| std::fs::metadata(path).ok())
+                .map(|metadata| metadata.len())
+                .sum();
+        }
         std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
     }
     /// Is the corpus empty?
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+fn corpus_files(path: &Path) -> Vec<PathBuf> {
+    let all = path.join("all.bin");
+    if all.is_file() {
+        return vec![all];
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// Which external tools are available.
@@ -95,6 +138,15 @@ impl Tools {
         let mut zstds = Vec::new();
         let mut xzs = Vec::new();
         let mut stack = vec![root.join(".tools")];
+        if let Some(path) = std::env::var_os("IMPLODE_TOOLS") {
+            stack.push(PathBuf::from(path));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            stack.push(PathBuf::from(local).join("Implode").join("tools"));
+        }
+        if let Some(local) = std::env::var_os("XDG_DATA_HOME") {
+            stack.push(PathBuf::from(local).join("implode").join("tools"));
+        }
         while let Some(d) = stack.pop() {
             for p in dir(d.clone()) {
                 if p.is_dir() {
@@ -560,23 +612,67 @@ fn fmt_ms(ms: u64) -> String {
     }
 }
 
-/// Load the standard corpora from `corpus/` if it exists.
+/// Load corpora from a directory.
 ///
-/// Each corpus is `corpus/<name>/**/*` concatenated in sorted order, which keeps the
-/// bytes deterministic across machines. Missing corpora are skipped, not an error, so a
-/// fresh clone can still run `implode bench`.
+/// Each subdirectory is one corpus, concatenated deterministically (or its
+/// `all.bin` when present). If the directory contains files directly, it is
+/// treated as a single corpus. A file path is also accepted as one corpus.
 pub fn standard_corpora(root: &Path) -> Vec<Corpus> {
-    let mut v = Vec::new();
-    let dir = root.join("corpus");
-    let Ok(rd) = std::fs::read_dir(&dir) else { return v };
-    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    entries.sort();
-    for p in entries {
-        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("?").to_string();
-        let blob = p.join("all.bin");
-        v.push(Corpus { name, path: blob, description: String::new() });
+    if root.is_file() {
+        let name = root
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("corpus")
+            .to_string();
+        return vec![Corpus {
+            name,
+            path: root.to_path_buf(),
+            description: String::new(),
+        }];
     }
-    v
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    let mut files = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            dirs.push(path);
+        } else if path.is_file() {
+            files += 1;
+        }
+    }
+    dirs.sort();
+    if dirs.is_empty() {
+        if files == 0 {
+            return Vec::new();
+        }
+        let name = root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("corpus")
+            .to_string();
+        return vec![Corpus {
+            name,
+            path: root.to_path_buf(),
+            description: String::new(),
+        }];
+    }
+    dirs.into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("?")
+                .to_string();
+            Corpus {
+                name,
+                path,
+                description: String::new(),
+            }
+        })
+        .collect()
 }
 
 /// Write `text` to `path`, creating parents.

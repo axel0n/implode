@@ -301,6 +301,12 @@ pub struct CompressOptions {
     pub auto_dict: bool,
     /// Filename hint for routing. Empty means "sniff the bytes only".
     pub name: String,
+    /// Original filename to record for decompression (multi-part extensions).
+    pub source_name: Option<String>,
+    /// Original modification time, Unix seconds.
+    pub source_mtime: Option<i64>,
+    /// Original permission bits, where the host can supply them.
+    pub source_mode: Option<u32>,
     /// Ignore the chunk-size floor: `-jN` means "at least N chunks" again, whatever that
     /// costs in ratio. Decoding is parallel either way - this is purely an encoder
     /// trade (see [`DEFAULT_CHUNK_MIN_MB`]).
@@ -327,6 +333,9 @@ impl Default for CompressOptions {
             verify_max_bytes: DEFAULT_VERIFY_MAX_BYTES,
             auto_dict: false,
             name: String::new(),
+            source_name: None,
+            source_mtime: None,
+            source_mode: None,
             max_speed: false,
             fast_decode: false,
             no_prefilter: false,
@@ -1209,6 +1218,15 @@ pub(crate) fn header_bytes(header: &Header) -> Result<Vec<u8>> {
     }
     let bytes = header.to_bytes();
     if bytes.len() > u16::MAX as usize {
+        if header.tlv(tlv::DICT_PAYLOAD).is_some() {
+            return Err(Error::TooLarge(format!(
+                "custom dictionary payload makes the header {} bytes, over the {} byte \
+                 format limit; retrain with a smaller --size (about 48 KiB max) or use a \
+                 built-in dictionary",
+                bytes.len(),
+                u16::MAX
+            )));
+        }
         return Err(Error::TooLarge(format!(
             "{} chunks need a {} byte header, over the {} byte limit the format's header \
              length field can express; compress in larger chunks",
@@ -1805,19 +1823,41 @@ fn extra_tlvs(route: &Route, opts: &CompressOptions, dict: &Dictionary) -> Vec<(
     ];
     if !dict.is_empty() {
         v.push((tlv::DICT_FINGERPRINT, dict.fingerprint_tlv()));
+        if !dict.is_builtin() {
+            v.push((tlv::DICT_PAYLOAD, dict.payload.clone()));
+        }
+    }
+    v.extend(source_tlvs(opts));
+    v
+}
+
+fn source_tlvs(opts: &CompressOptions) -> Vec<(u16, Vec<u8>)> {
+    let mut v = Vec::new();
+    if let Some(name) = &opts.source_name {
+        if !name.is_empty() {
+            v.push((tlv::SOURCE_NAME, name.as_bytes().to_vec()));
+        }
+    }
+    if let Some(mtime) = opts.source_mtime {
+        v.push((tlv::SOURCE_MTIME, mtime.to_le_bytes().to_vec()));
+    }
+    if let Some(mode) = opts.source_mode {
+        v.push((tlv::SOURCE_MODE, mode.to_le_bytes().to_vec()));
     }
     v
 }
 
 fn passthrough_tlvs(route: &Route, opts: &CompressOptions) -> Vec<(u16, Vec<u8>)> {
-    vec![
+    let mut v = vec![
         (tlv::PIPELINE, route.pipeline.as_bytes().to_vec()),
         (tlv::SOURCE_FORMAT, routing::extension(&opts.name).into_bytes()),
         (
             tlv::ENCODER,
             format!("implode-core/0.1 {} passthrough", opts.mode.as_str()).into_bytes(),
         ),
-    ]
+    ];
+    v.extend(source_tlvs(opts));
+    v
 }
 
 /// Install a rayon pool of exactly `n` threads, if that is different from the global one.
@@ -1904,6 +1944,26 @@ fn decompress_passthrough(body: &[u8], header: &Header, opts: &DecompressOptions
 /// offsets in the stream are then resolved against different history, which does not
 /// reliably raise an error; it usually just produces plausible wrong bytes. The
 /// fingerprint TLV turns that silent failure into a loud one for the cost of eight bytes.
+pub(crate) fn resolve_dictionary(
+    header: &Header,
+    extra: &[(u32, Vec<u8>)],
+) -> Result<Dictionary> {
+    if let Some(payload) = header.tlv(tlv::DICT_PAYLOAD) {
+        if header.dict_id == 0 {
+            return Err(format_err(
+                "DICT_PAYLOAD is present but the header has dictionary id 0",
+            ));
+        }
+        return Ok(Dictionary {
+            id: header.dict_id,
+            payload: payload.to_vec(),
+            fingerprint: crate::checksum::xxh64(payload),
+            corpus_bytes: 0,
+        });
+    }
+    Dictionary::load(header.dict_id, extra)
+}
+
 pub(crate) fn check_dict_fingerprint(header: &Header, dict: &Dictionary) -> Result<()> {
     let Some(raw) = header.tlv(tlv::DICT_FINGERPRINT) else {
         return Ok(());
@@ -1939,7 +1999,7 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
         return decompress_passthrough(body, &header, opts);
     }
 
-    let dict = Dictionary::load(header.dict_id, &opts.extra_dicts)?;
+    let dict = resolve_dictionary(&header, &opts.extra_dicts)?;
     check_dict_fingerprint(&header, &dict)?;
 
     // The chunk table is the contract: it must exactly tile the body, or the file is
@@ -2530,6 +2590,26 @@ mod tests {
         assert_eq!(Dictionary::load(dict.id, &[]).unwrap().payload, dict.payload);
         let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
         assert_eq!(back, data, "the built-in dict must be available to the decoder");
+    }
+
+    #[test]
+    fn custom_dictionary_is_embedded_and_decodes_without_sidecar() {
+        let data = text(200_000);
+        let payload = b"the quick brown fox jumps over the lazy dog".to_vec();
+        let dict = Dictionary {
+            id: 100,
+            fingerprint: crate::checksum::xxh64(&payload),
+            payload,
+            corpus_bytes: 0,
+        };
+        let mut o = CompressOptions::new(Mode::Balanced, 0);
+        o.dict = dict;
+        let (f, _) = compress(&data, &o).unwrap();
+        let (header, _) = Header::from_bytes(&f).unwrap();
+        assert_eq!(header.dict_id, 100);
+        assert!(header.tlv(tlv::DICT_PAYLOAD).is_some());
+        let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
+        assert_eq!(back, data);
     }
 
     #[test]

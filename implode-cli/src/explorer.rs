@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -13,6 +13,11 @@ use crossterm::terminal::{
 use crate::bundle;
 
 pub fn open(path: &Path) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        anyhow::bail!(
+            "the archive explorer needs a terminal; use `implode list` or `implode extract`"
+        );
+    }
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let (_header, _) = implode_core::format::Header::from_bytes(&bytes)?;
     let options = implode_core::parallel::DecompressOptions {

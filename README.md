@@ -117,6 +117,8 @@ Everyday commands:
 implode compress file.bin -o file.vdx          # single file
 implode cmprs file.bin folder/ -o bundle.vdx   # multi-file bundle
 implode decompress bundle.vdx                  # extracts a bundle
+implode list bundle.vdx                        # non-interactive entry list
+implode extract bundle.vdx path/in/archive -o out  # selective extraction
 implode open bundle.vdx                        # interactive archive explorer
 implode info bundle.vdx                        # container/mode/sizes/chunks
 implode verify bundle.vdx                      # full decode + checksum
@@ -142,7 +144,7 @@ implode ▸ open holiday.vdx
 implode ▸ run --benchmrk
 ```
 
-The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB3` entry table. ZIP imports retain per-entry timestamps, external attributes, comments, extra fields, empty directories, and the archive-level comment; `implode export-zip` writes them back. Use `--preserve-container` when byte-for-byte archive round-tripping matters more than per-entry compression.
+The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB3` entry table. ZIP imports retain per-entry timestamps, external attributes, comments, extra fields, empty directories, and the archive-level comment; `implode export-zip` writes them back. Ordinary files and folder bundles record timestamps too. Custom dictionaries are embedded in the archive, so `verify` and `decompress` work without the original `.dict` file. Use `--preserve-container` when byte-for-byte archive round-tripping matters more than per-entry compression.
 
 ## Quick start
 

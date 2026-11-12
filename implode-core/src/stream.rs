@@ -913,7 +913,7 @@ pub fn decompress_stream<R: Read, W: Write>(
     check_table_tiles(&header)?;
     let declared_total: u64 = header.chunks.iter().map(|c| c.original_size as u64).sum();
     check_output_limits(&header, declared_total, ctl)?;
-    let dict = crate::dict::Dictionary::load(header.dict_id, &ctl.extra_dicts)?;
+    let dict = crate::parallel::resolve_dictionary(&header, &ctl.extra_dicts)?;
     crate::parallel::check_dict_fingerprint(&header, &dict)?;
 
     // One chunk cannot use inter-chunk parallelism, but it can still afford the

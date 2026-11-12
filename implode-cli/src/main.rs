@@ -6,10 +6,12 @@
 //! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|byteplane|photon-stream|photon-browse]
 //!                    [--level N] [--progress] [--lossy] [--quality Q]
 //!                    [--dict text|prose|path.dict] [--threads N] [-v]
-//! implode decompress <in.vdx> [-o out] [--threads N] [--progress] [--max-output N] [--max-ratio R] [-v]
+//! implode decompress <in.vdx> [-o out|-] [--threads N] [--dict file] [--progress] [--max-output N] [--max-ratio R] [-v]
 //! implode export-zip <in.vdx> [-o out.zip] [-f]
+//! implode list       <in.vdx>
+//! implode extract    <in.vdx> [entries...] [-o dir|-] [-f]
 //! implode info       <in.vdx>
-//! implode verify     <in.vdx> [--threads N]
+//! implode verify     <in.vdx> [--threads N] [--dict file]
 //! implode bench      [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
 //! implode dict-train <corpus...> -o out.dict [--size N] [--max-ngram N] [--min-docs N]
 //! ```
@@ -61,10 +63,39 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("implode: {e}");
-            // Walk the source chain so the user sees *which* file failed.
-            for (i, src) in e.chain().enumerate() {
-                eprintln!("{}caused by: {src}", "  ".repeat(i + 1));
+            if std::env::args().any(|arg| arg == "--json") {
+                let message = e
+                    .chain()
+                    .map(|src| src.to_string())
+                    .collect::<Vec<_>>()
+                    .join(": ");
+                eprintln!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "ok": false,
+                        "error": message,
+                    }))
+                    .unwrap_or_else(|_| "{\"ok\":false}".into())
+                );
+            } else {
+                // Walk the source chain so the user sees *which* file failed, but
+                // suppress duplicate wrappers: `io` contexts often repeat the same
+                // message at the top and in the cause chain.
+                let mut previous = String::new();
+                let mut depth = 0usize;
+                for src in e.chain() {
+                    let text = src.to_string();
+                    if text == previous {
+                        continue;
+                    }
+                    if depth == 0 {
+                        eprintln!("implode: {text}");
+                    } else {
+                        eprintln!("{}caused by: {text}", "  ".repeat(depth));
+                    }
+                    previous = text;
+                    depth += 1;
+                }
             }
             ExitCode::FAILURE
         }
@@ -79,6 +110,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Cmd::Recompress(a)) => cmd_recompress(a),
         Some(Cmd::Open(a)) => explorer::open(&a.input),
         Some(Cmd::ExportZip(a)) => cmd_export_zip(a),
+        Some(Cmd::List(a)) => cmd_list(a),
+        Some(Cmd::Extract(a)) => cmd_extract(a),
         Some(Cmd::Info(a)) => cmd_info(a),
         Some(Cmd::Verify(a)) => cmd_verify(a),
         Some(Cmd::Run(a)) => cmd_run(a),
@@ -122,9 +155,13 @@ enum Cmd {
     Recompress(RecompressArgs),
     /// Browse an archive with a keyboard explorer.
     Open(OpenArgs),
-    /// Export a ZIP-imported bundle back to a ZIP archive.
+    /// Export a bundle or preserved ZIP back to a ZIP archive.
     #[command(name = "export-zip", visible_alias = "export")]
     ExportZip(ExportZipArgs),
+    /// List the files inside a bundle.
+    List(ListArgs),
+    /// Extract selected files from a bundle.
+    Extract(ExtractArgs),
     /// Inspect a .vdx container without decompressing it.
     Info(InfoArgs),
     /// Run the built-in benchmark.
@@ -211,13 +248,15 @@ struct CompressArgs {
     /// Print progress on stderr as chunks complete.
     #[arg(long)]
     progress: bool,
-    /// Ignore the chunk-size floor: `-jN` splits the input into at least N chunks again,
-    /// whatever that costs in ratio (logs lose ~13 % at -j8). Decoding is parallel either
-    /// way, so this trades size for encode time only. See `docs/BENCH.md`.
+    /// Ignore the chunk-size floor: `-jN` splits the input into at least N chunks
+    /// again. This is an encode/parallelism trade, not a guaranteed size change;
+    /// on some inputs it helps ratio and on others it costs bytes. Decoding is
+    /// parallel either way. See `docs/BENCH.md`.
     #[arg(long)]
     max_speed: bool,
-    /// Opt into a decode-first layout: 2 MiB independent blocks so one file decompresses
-    /// across all cores. Measured +6.1% size on the full corpus; never used by default.
+    /// Opt into a decode-first layout: 2 MiB independent blocks so one file
+    /// decompresses across all cores. This changes the chunk plan and therefore
+    /// can help or hurt ratio depending on the input; it is never used by default.
     #[arg(long)]
     fast_decode: bool,
     /// Print the routing decision, statistics and timings.
@@ -280,7 +319,8 @@ struct RunArgs {
 struct DecompressArgs {
     /// Input .vdx file.
     input: String,
-    /// Output file. Defaults to the input with `.vdx` removed.
+    /// Output file. Use `-` for stdout. For bundles this is the extraction
+    /// directory; the default is the directory containing the archive.
     #[arg(short, long)]
     output: Option<PathBuf>,
     /// Overwrite existing files when extracting.
@@ -297,7 +337,9 @@ struct DecompressArgs {
     #[arg(long, default_value_t = 0)]
     max_output: u64,
     /// Refuse a container whose declared output is more than this multiple of its
-    /// compressed size. 0 disables the check. Default 4096.
+    /// compressed size. 0 disables the check. The default is 1,000,000, which
+    /// catches absurd claims without rejecting legitimate sparse/zero-heavy files;
+    /// lower it when decompressing untrusted input.
     #[arg(long, default_value_t = implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO)]
     max_ratio: u32,
     /// Photon browse: decode only this byte offset of the original input.
@@ -306,6 +348,9 @@ struct DecompressArgs {
     /// Photon browse: decode this many bytes (default: to EOF).
     #[arg(long)]
     length: Option<usize>,
+    /// Custom dictionary file, if the archive does not embed one.
+    #[arg(long, default_value = "none")]
+    dict: String,
     /// Print timings and statistics.
     #[arg(short, long)]
     verbose: bool,
@@ -360,7 +405,7 @@ struct RecompressArgs {
 
 #[derive(Args)]
 struct ExportZipArgs {
-    /// Input .vdx file containing a ZIP-imported bundle.
+    /// Input .vdx containing a bundle, or a preserved ZIP archive.
     input: PathBuf,
     /// Output ZIP. Defaults to the input with a .zip extension.
     #[arg(short, long)]
@@ -368,6 +413,35 @@ struct ExportZipArgs {
     /// Overwrite an existing output.
     #[arg(short = 'f', long)]
     force: bool,
+    /// Custom dictionary file, if the archive does not embed one.
+    #[arg(long, default_value = "none")]
+    dict: String,
+}
+
+#[derive(Args)]
+struct ListArgs {
+    /// Input .vdx file.
+    input: PathBuf,
+    /// Custom dictionary file, if the archive does not embed one.
+    #[arg(long, default_value = "none")]
+    dict: String,
+}
+
+#[derive(Args)]
+struct ExtractArgs {
+    /// Input .vdx file.
+    input: PathBuf,
+    /// Bundle entries to extract. Omit to extract everything.
+    entries: Vec<String>,
+    /// Destination directory. Use `-` with one selected file to write it to stdout.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Overwrite existing files.
+    #[arg(short = 'f', long)]
+    force: bool,
+    /// Custom dictionary file, if the archive does not embed one.
+    #[arg(long, default_value = "none")]
+    dict: String,
 }
 
 #[derive(Args)]
@@ -383,6 +457,9 @@ struct VerifyArgs {
     /// Worker threads. 0 (the default) means "decide for me".
     #[arg(short = 'j', long, default_value_t = 0)]
     threads: usize,
+    /// Custom dictionary file, if the archive does not embed one.
+    #[arg(long, default_value = "none")]
+    dict: String,
 }
 
 #[derive(Args)]
@@ -427,8 +504,9 @@ struct DictTrainArgs {
     /// Output dictionary file.
     #[arg(short, long)]
     output: PathBuf,
-    /// Target dictionary size in bytes.
-    #[arg(long, default_value_t = 64 * 1024)]
+    /// Target dictionary size in bytes. Custom dictionaries are embedded in the
+    /// archive, so values above roughly 48 KiB may not fit the container header.
+    #[arg(long, default_value_t = 32 * 1024)]
     size: usize,
     /// Shortest n-gram considered.
     #[arg(long, default_value_t = 4)]
@@ -439,8 +517,8 @@ struct DictTrainArgs {
     /// How many documents an n-gram must appear in.
     #[arg(long, default_value_t = 2)]
     min_docs: u32,
-    /// Id to record in the dictionary file.
-    #[arg(long, default_value_t = 0)]
+    /// Id to record in the dictionary file. Must be 5 or higher; ids 0-4 are reserved.
+    #[arg(long, default_value_t = 100)]
     id: u32,
     /// Write the bare payload instead of a `VDXD` container file.
     ///
@@ -498,6 +576,18 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
             "input is already a .vdx archive; use `implode dc`, `open`, or `info`"
         );
     }
+    if a.input != "-" && Path::new(&a.input).is_dir() {
+        anyhow::bail!(
+            "{} is a directory; use `implode cmprs {}` to bundle folders",
+            a.input,
+            a.input
+        );
+    }
+    if a.output.as_deref() == Some(Path::new("-")) {
+        anyhow::bail!(
+            "writing a .vdx container to stdout is not supported; use -o <file> or omit -o"
+        );
+    }
     if a.input != "-" {
         let input = PathBuf::from(&a.input);
         let output = a
@@ -549,6 +639,15 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     opts.max_speed = a.max_speed;
     opts.fast_decode = a.fast_decode;
     opts.name = input_name.clone();
+    if a.input != "-" {
+        let input_path = Path::new(&a.input);
+        opts.source_name = input_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let (mtime, mode) = source_metadata(input_path);
+        opts.source_mtime = mtime;
+        opts.source_mode = mode;
+    }
 
     // Open the input as a stream. A regular file reports its length, which is what lets the
     // encoder use the same chunk plan as the buffer API while streaming (byte-identical
@@ -591,7 +690,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
 
     let out_path = a.output.clone().unwrap_or_else(|| {
         if a.input == "-" {
-            PathBuf::from("<stdin>.vdx")
+            PathBuf::from("stdin.vdx")
         } else {
             bundle::default_archive_path(&[PathBuf::from(&a.input)])
         }
@@ -625,7 +724,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     ctl = ctl.with_cancel(cancel);
 
     let t = std::time::Instant::now();
-    let rep = if mode == Mode::BytePlane4 {
+    let mut rep = if mode == Mode::BytePlane4 {
         // Byte-plane mode needs all four planes before it can assemble the
         // chunk table, so it uses the buffer API rather than the chunk stream.
         let mut all = Vec::new();
@@ -677,6 +776,11 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(io(out_path.display(), e));
     }
+    if let Ok(metadata) = std::fs::metadata(&out_path) {
+        let body = rep.file_size.saturating_sub(rep.header_len);
+        rep.file_size = metadata.len() as usize;
+        rep.header_len = rep.file_size.saturating_sub(body);
+    }
 
     // Machine-readable in-process telemetry for the benchmark harness (docs/BENCH.md):
     // `comp_us` excludes process start, input read and output write, so it isolates the
@@ -693,11 +797,11 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     }
 
     println!(
-        "{} -> {}  ({:.1}% of original, {} bytes saved, {:.1} MB/s)",
+        "{} -> {}  ({:.1}% of original, {}, {:.1} MB/s)",
         input_name,
         out_path.display(),
         rep.ratio() * 100.0,
-        rep.saved(),
+        size_delta(rep.saved()),
         (rep.original_size as f64 / (1 << 20) as f64) / (ms as f64 / 1e6),
     );
     if rep.verified {
@@ -754,6 +858,9 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let output = a
         .output
         .unwrap_or_else(|| bundle::default_archive_path(&a.inputs));
+    if output.as_os_str() == "-" {
+        anyhow::bail!("writing a .vdx bundle to stdout is not supported");
+    }
     if output.exists() && !a.force {
         anyhow::bail!(
             "output already exists (use --force to overwrite): {}",
@@ -771,7 +878,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let (archive, report) = implode_core::parallel::compress(&payload, &opts)?;
     std::fs::write(&output, archive)?;
     println!(
-        "{} -> {}  ({} mode, {} items, {:.1}% of bundle, {} saved, {:.2}s)",
+        "{} -> {}  ({} mode, {} items, {:.1}% of bundle, {}, {:.2}s)",
         a.inputs
             .iter()
             .map(|path| path.display().to_string())
@@ -781,7 +888,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
         mode.as_str(),
         bundle::list(&payload)?.len(),
         report.ratio() * 100.0,
-        report.saved(),
+        size_delta(report.saved()),
         started.elapsed().as_secs_f64()
     );
     Ok(())
@@ -803,7 +910,35 @@ fn cmd_run(a: RunArgs) -> anyhow::Result<()> {
 }
 
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
+    let extra_dicts = dictionary_extra(&a.dict)?;
+    let stdout_requested = a.output.as_deref() == Some(Path::new("-"));
     let mut out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+    if stdout_requested && a.offset.is_none() && a.length.is_none() {
+        let bytes = if a.input == "-" {
+            let mut bytes = Vec::new();
+            std::io::stdin().read_to_end(&mut bytes)?;
+            bytes
+        } else {
+            std::fs::read(&a.input).map_err(|e| io(&a.input, e))?
+        };
+        let options = implode_core::parallel::DecompressOptions {
+            threads: a.threads,
+            verify_checksum: true,
+            max_output_bytes: a.max_output,
+            max_expansion_ratio: a.max_ratio,
+            extra_dicts,
+            ..Default::default()
+        };
+        let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
+        if bundle::is_bundle(&payload) {
+            anyhow::bail!(
+                "bundles cannot be written to stdout; use `implode list` or `implode extract`"
+            );
+        }
+        std::io::stdout().write_all(&payload)?;
+        eprintln!("{} -> stdout  ({} bytes)", a.input, payload.len());
+        return Ok(());
+    }
 
     // File-based archives use the buffer decoder so bundles can be detected and
     // extracted directly. Streaming remains for stdin and Photon range reads.
@@ -814,6 +949,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             verify_checksum: true,
             max_output_bytes: a.max_output,
             max_expansion_ratio: a.max_ratio,
+            extra_dicts: extra_dicts.clone(),
             ..Default::default()
         };
         let started = std::time::Instant::now();
@@ -824,7 +960,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             });
             let written = bundle::unpack_with(&payload, &destination, a.force)?;
             println!(
-                "{} -> {}  ({} items, {:.2}s)",
+                "{} -> {}  ({} items extracted into directory, {:.2}s)",
                 a.input,
                 destination.display(),
                 written.len(),
@@ -832,7 +968,9 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             );
         } else {
             if a.output.is_none() {
-                if let Some(extension) = source_extension(&bytes) {
+                if let Some(name) = source_file_name(&bytes) {
+                    out_path.set_file_name(name);
+                } else if let Some(extension) = source_extension(&bytes) {
                     out_path.set_extension(extension);
                 }
             }
@@ -848,6 +986,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 }
             }
             std::fs::write(&out_path, &payload).map_err(|e| io(out_path.display(), e))?;
+            apply_header_metadata(&out_path, &bytes);
             println!(
                 "{} -> {}  ({} bytes, {:.2}s)",
                 a.input,
@@ -871,6 +1010,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 verify_checksum: true,
                 max_output_bytes: a.max_output,
                 max_expansion_ratio: a.max_ratio,
+                extra_dicts: extra_dicts.clone(),
                 ..Default::default()
             };
             let (decoded, _) = implode_core::parallel::decompress(&bytes, &dopts)?;
@@ -880,6 +1020,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 }
             }
             std::fs::write(&out_path, &decoded).map_err(|e| io(out_path.display(), e))?;
+            apply_header_metadata(&out_path, &bytes);
             println!(
                 "{} -> {}  ({} bytes, {:.1} MB/s)",
                 a.input,
@@ -896,6 +1037,17 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         if a.input == "-" {
             anyhow::bail!("--offset/--length need a seekable .vdx file, not stdin");
         }
+        let mut head = Vec::new();
+        let mut probe = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
+        read_prefix(&mut probe, &mut head, 1 << 16)?;
+        let (probe_header, _) = implode_core::format::Header::from_bytes(&head)?;
+        if probe_header.mode != Mode::PhotonBrowsing {
+            anyhow::bail!(
+                "--offset/--length require a photon-browse archive; {} is {}",
+                a.input,
+                probe_header.mode.as_str()
+            );
+        }
         let f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
         let mut photon = implode_core::photon::PhotonFile::open(f)?;
         let orig = photon.header().original_size;
@@ -904,22 +1056,32 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             anyhow::bail!("offset {offset} exceeds original size {orig}");
         }
         let len = a.length.unwrap_or((orig - offset) as usize);
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
-            }
-        }
         let t = std::time::Instant::now();
         let bytes = photon.range(offset, len)?;
-        std::fs::write(&out_path, &bytes).map_err(|e| io(out_path.display(), e))?;
-        println!(
-            "{} -> {}  ({} bytes at offset {}, {:.1} MB/s)",
-            a.input,
-            out_path.display(),
-            bytes.len(),
-            offset,
-            (bytes.len() as f64 / (1 << 20) as f64) / t.elapsed().as_secs_f64().max(1e-9)
-        );
+        if stdout_requested {
+            std::io::stdout().write_all(&bytes)?;
+            eprintln!(
+                "{} -> stdout  ({} bytes at offset {})",
+                a.input,
+                bytes.len(),
+                offset
+            );
+        } else {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
+                }
+            }
+            std::fs::write(&out_path, &bytes).map_err(|e| io(out_path.display(), e))?;
+            println!(
+                "{} -> {}  ({} bytes at offset {}, {:.1} MB/s)",
+                a.input,
+                out_path.display(),
+                bytes.len(),
+                offset,
+                (bytes.len() as f64 / (1 << 20) as f64) / t.elapsed().as_secs_f64().max(1e-9)
+            );
+        }
         return Ok(());
     }
 
@@ -944,6 +1106,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let mut ctl = Control::new().with_threads(a.threads);
     ctl.max_output_bytes = a.max_output;
     ctl.max_expansion_ratio = a.max_ratio;
+    ctl.extra_dicts = extra_dicts;
     if a.progress || a.verbose {
         ctl = ctl.with_progress(progress_printer());
     }
@@ -996,6 +1159,9 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         read_prefix(&mut f, &mut head, 1 << 16)?;
         implode_core::Header::from_bytes(&head).ok().map(|(h, _)| h)
     };
+    if let Some(header) = &header {
+        apply_header_object_metadata(&out_path, header);
+    }
     if trace_enabled() {
         eprintln!(
             "IMPLODE_TRACE dec_us={us} out={} chunks={} threads={}",
@@ -1028,6 +1194,56 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         println!("  decode    : {}", fmt_us(us));
     }
     Ok(())
+}
+
+fn source_metadata(path: &Path) -> (Option<i64>, Option<u32>) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64);
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(metadata.permissions().mode() & 0o7777)
+    };
+    #[cfg(windows)]
+    let mode = Some(if metadata.permissions().readonly() {
+        0o444
+    } else {
+        0o644
+    });
+    #[cfg(not(any(unix, windows)))]
+    let mode = None;
+    (modified, mode)
+}
+
+fn apply_header_metadata(path: &Path, bytes: &[u8]) {
+    if let Ok((header, _)) = implode_core::format::Header::from_bytes(bytes) {
+        apply_header_object_metadata(path, &header);
+    }
+}
+
+fn apply_header_object_metadata(path: &Path, header: &implode_core::format::Header) {
+    let modified = header
+        .tlv(implode_core::format::tlv::SOURCE_MTIME)
+        .and_then(|raw| raw.try_into().ok())
+        .map(i64::from_le_bytes)
+        .unwrap_or(0);
+    let unix_mode = header
+        .tlv(implode_core::format::tlv::SOURCE_MODE)
+        .and_then(|raw| raw.try_into().ok())
+        .map(u32::from_le_bytes)
+        .unwrap_or(0);
+    let metadata = bundle::EntryMetadata {
+        modified,
+        unix_mode,
+        ..Default::default()
+    };
+    let _ = bundle::apply_entry_metadata(path, &metadata);
 }
 
 fn zip_datetime_unix(time: zip::DateTime) -> i64 {
@@ -1247,10 +1463,19 @@ fn compress_archive_reader<R: Read>(
     name: &str,
     mode: Mode,
     level: u8,
+    source: Option<&Path>,
 ) -> anyhow::Result<implode_core::parallel::CompressReport> {
     let mut options = CompressOptions::new(mode, level);
     options.threads = 0;
     options.name = name.to_string();
+    if let Some(source) = source {
+        options.source_name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let (mtime, file_mode) = source_metadata(source);
+        options.source_mtime = mtime;
+        options.source_mode = file_mode;
+    }
     let mut ctl = Control::new().with_threads(0);
     ctl.input_len = input_len;
     ctl.verify = true;
@@ -1334,7 +1559,7 @@ fn convert_archive_to_vdx(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive.vdx".into());
-    let report = if a.preserve_container {
+    let mut report = if a.preserve_container {
         // Keep the container bytes exactly as they were. The source extension is
         // recorded so `implode dc` puts the original archive name back.
         let file = std::fs::File::open(&a.input)?;
@@ -1352,6 +1577,7 @@ fn convert_archive_to_vdx(
             &source_name,
             mode,
             level,
+            Some(&a.input),
         )?
     } else if is_zip {
         let reader = ZipBundleReader::new(&a.input)?;
@@ -1364,13 +1590,17 @@ fn convert_archive_to_vdx(
             &name,
             mode,
             level,
+            None,
         )?
     } else {
         let reader = sec::archive::open_decoded_stream(&a.input)?;
-        compress_archive_reader(reader, None, output, a.dry_run, &name, mode, level)?
+        compress_archive_reader(reader, None, output, a.dry_run, &name, mode, level, None)?
     };
     if a.preserve_container && !a.dry_run {
         preserve_compact_source_extension(output, &a.input)?;
+        if let Ok(metadata) = std::fs::metadata(output) {
+            report.file_size = metadata.len() as usize;
+        }
     }
 
     if a.json {
@@ -1405,6 +1635,9 @@ fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
         .output
         .clone()
         .unwrap_or_else(|| default_recompress_output(&a.input));
+    if output.as_os_str() == "-" {
+        anyhow::bail!("recompress needs a file output; stdout is not supported");
+    }
     if output
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
@@ -1449,19 +1682,26 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
     let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
     let options = implode_core::parallel::DecompressOptions {
         verify_checksum: true,
+        extra_dicts: dictionary_extra(&a.dict)?,
         ..Default::default()
     };
     let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
-    if !bundle::is_bundle(&payload) {
+    let is_bundle = bundle::is_bundle(&payload);
+    let is_zip = payload.starts_with(b"PK\x03\x04")
+        || payload.starts_with(b"PK\x05\x06")
+        || payload.starts_with(b"PK\x07\x08");
+    if !is_bundle && !is_zip {
         anyhow::bail!(
-            "{} is not a ZIP-imported bundle; export-zip only works for bundles",
+            "{} is neither a bundle nor a preserved ZIP archive",
             a.input.display()
         );
     }
-    let contents = bundle::parse(&payload)?;
     let output = a
         .output
         .unwrap_or_else(|| a.input.with_extension("zip"));
+    if output.as_os_str() == "-" {
+        anyhow::bail!("export-zip needs a file output; stdout is not supported");
+    }
     if output.exists() && !a.force {
         anyhow::bail!(
             "output already exists (use --force to overwrite): {}",
@@ -1473,6 +1713,17 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
     }
+    if is_zip && !is_bundle {
+        std::fs::write(&output, &payload)?;
+        println!(
+            "{} -> {}  (preserved ZIP, {} bytes)",
+            a.input.display(),
+            output.display(),
+            payload.len()
+        );
+        return Ok(());
+    }
+    let contents = bundle::parse(&payload)?;
     let tmp = output.with_extension("zip.tmp");
     let result = (|| -> anyhow::Result<()> {
         let mut writer = ZipWriter::new(std::fs::File::create(&tmp)?);
@@ -1557,9 +1808,165 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn cmd_list(a: ListArgs) -> anyhow::Result<()> {
+    let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let (payload, _) = implode_core::parallel::decompress(
+        &bytes,
+        &implode_core::parallel::DecompressOptions {
+            verify_checksum: true,
+            extra_dicts: dictionary_extra(&a.dict)?,
+            ..Default::default()
+        },
+    )?;
+    if bundle::is_bundle(&payload) {
+        for entry in bundle::list(&payload)? {
+            let kind = if entry.is_dir { "dir " } else { "file" };
+            println!("{kind} {:>12}  {}", entry.size, entry.path);
+        }
+    } else {
+        let name = source_file_name(&bytes)
+            .or_else(|| a.input.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "output".into());
+        println!("file  {:>12}  {name}", payload.len());
+    }
+    Ok(())
+}
+
+fn cmd_extract(a: ExtractArgs) -> anyhow::Result<()> {
+    let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let (payload, _) = implode_core::parallel::decompress(
+        &bytes,
+        &implode_core::parallel::DecompressOptions {
+            verify_checksum: true,
+            extra_dicts: dictionary_extra(&a.dict)?,
+            ..Default::default()
+        },
+    )?;
+    let stdout_requested = a.output.as_deref() == Some(Path::new("-"));
+    if bundle::is_bundle(&payload) {
+        let contents = bundle::parse(&payload)?;
+        if stdout_requested {
+            if a.entries.len() != 1 {
+                anyhow::bail!("stdout extraction needs exactly one selected file");
+            }
+            let name = a.entries[0].trim_matches('/');
+            let entry = contents
+                .entries
+                .iter()
+                .find(|entry| entry.path == name)
+                .with_context(|| format!("bundle entry not found: {name}"))?;
+            if entry.is_dir {
+                anyhow::bail!("{name} is a directory, not a file");
+            }
+            let end = entry
+                .data_offset
+                .checked_add(entry.size as usize)
+                .context("bundle entry too large")?;
+            std::io::stdout().write_all(&payload[entry.data_offset..end])?;
+            return Ok(());
+        }
+        let destination = a
+            .output
+            .unwrap_or_else(|| default_extract_destination(Path::new(&a.input)));
+        let written = if a.entries.is_empty() {
+            bundle::unpack_with(&payload, &destination, a.force)?
+        } else {
+            bundle::unpack_selected_with(&payload, &destination, &a.entries, a.force)?
+        };
+        println!(
+            "{} -> {}  ({} items)",
+            a.input.display(),
+            destination.display(),
+            written.len()
+        );
+        return Ok(());
+    }
+    if !a.entries.is_empty() {
+        anyhow::bail!(
+            "{} is a single-file archive, not a bundle",
+            a.input.display()
+        );
+    }
+    if stdout_requested {
+        std::io::stdout().write_all(&payload)?;
+        return Ok(());
+    }
+    let input_name = a.input.to_string_lossy();
+    let mut out_path = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_out_name(&input_name));
+    if a.output.is_none() {
+        if let Some(name) = source_file_name(&bytes) {
+            out_path.set_file_name(name);
+        } else if let Some(extension) = source_extension(&bytes) {
+            out_path.set_extension(extension);
+        }
+    }
+    if out_path.exists() && !a.force {
+        anyhow::bail!(
+            "output already exists (use --force to overwrite): {}",
+            out_path.display()
+        );
+    }
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(&out_path, &payload)?;
+    apply_header_metadata(&out_path, &bytes);
+    println!(
+        "{} -> {}  ({} bytes)",
+        a.input.display(),
+        out_path.display(),
+        payload.len()
+    );
+    Ok(())
+}
+
 fn cmd_info(a: InfoArgs) -> anyhow::Result<()> {
     let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    if bytes.starts_with(&implode_core::dict::DICT_MAGIC) {
+        let dictionary = Dictionary::from_file_bytes(&bytes)?;
+        println!("file          {}", a.input.display());
+        println!("format        VDXD dictionary");
+        println!("dictionary id {}", dictionary.id);
+        println!("payload       {} bytes", dictionary.payload.len());
+        println!("fingerprint   {:016x}", dictionary.fingerprint);
+        println!("corpus        {} bytes", dictionary.corpus_bytes);
+        return Ok(());
+    }
     let (header, header_len) = implode_core::format::Header::from_bytes(&bytes)?;
+    let body_len = bytes.len().saturating_sub(header_len) as u64;
+    if header.compressed_size != body_len {
+        anyhow::bail!(
+            "corrupt header: declares a {}-byte body but the container has {body_len}",
+            header.compressed_size
+        );
+    }
+    if header.tlv(implode_core::format::tlv::BYTE_PLANE4).is_none() {
+        let declared: u64 = header
+            .chunks
+            .iter()
+            .map(|chunk| u64::from(chunk.original_size))
+            .sum();
+        if declared != header.original_size {
+            anyhow::bail!(
+                "corrupt header: chunk table covers {declared} bytes but the header declares {}",
+                header.original_size
+            );
+        }
+        for chunk in &header.chunks {
+            if chunk.original_size > implode_core::parallel::MAX_CHUNK_ORIGINAL {
+                anyhow::bail!(
+                    "corrupt header: chunk declares {} original bytes, over the {} byte limit",
+                    chunk.original_size,
+                    implode_core::parallel::MAX_CHUNK_ORIGINAL
+                );
+            }
+        }
+    }
     let ratio = if header.original_size == 0 {
         100.0
     } else {
@@ -1574,7 +1981,15 @@ fn cmd_info(a: InfoArgs) -> anyhow::Result<()> {
     println!("container     {} bytes (header {header_len}, body {})", bytes.len(), bytes.len() - header_len);
     println!("chunks        {}", header.chunks.len());
     println!("checksum      {:016x}", header.checksum);
-    println!("dictionary    {}", header.dict_id);
+    if let Some(payload) = header.tlv(implode_core::format::tlv::DICT_PAYLOAD) {
+        println!(
+            "dictionary    {} (embedded, {} bytes)",
+            header.dict_id,
+            payload.len()
+        );
+    } else {
+        println!("dictionary    {}", header.dict_id);
+    }
     if let Some(lossy) = header.lossy {
         println!("lossy         quality {}", lossy.quality);
     } else {
@@ -1589,17 +2004,27 @@ fn cmd_verify(a: VerifyArgs) -> anyhow::Result<()> {
     let options = implode_core::parallel::DecompressOptions {
         threads: a.threads,
         verify_checksum: true,
+        extra_dicts: dictionary_extra(&a.dict)?,
         ..Default::default()
     };
     let (decoded, _) = implode_core::parallel::decompress(&bytes, &options)?;
     let elapsed = started.elapsed().as_secs_f64().max(1e-9);
-    println!(
-        "{}: OK - {} bytes restored in {:.2}s ({:.1} MB/s)",
-        a.input.display(),
-        decoded.len(),
-        elapsed,
-        (decoded.len() as f64 / (1 << 20) as f64) / elapsed
-    );
+    if bundle::is_bundle(&decoded) {
+        println!(
+            "{}: OK - bundle verified ({} items) in {:.2}s",
+            a.input.display(),
+            bundle::list(&decoded)?.len(),
+            elapsed
+        );
+    } else {
+        println!(
+            "{}: OK - {} bytes restored in {:.2}s ({:.1} MB/s)",
+            a.input.display(),
+            decoded.len(),
+            elapsed,
+            (decoded.len() as f64 / (1 << 20) as f64) / elapsed
+        );
+    }
     Ok(())
 }
 
@@ -1674,6 +2099,11 @@ fn cmd_bench(a: BenchArgs) -> anyhow::Result<()> {
 }
 
 fn cmd_dict_train(a: DictTrainArgs) -> anyhow::Result<()> {
+    if a.id == NO_DICT || (1..=4).contains(&a.id) {
+        anyhow::bail!(
+            "custom dictionary ids must be 5 or higher; ids 0-4 are reserved for built-ins/no dictionary"
+        );
+    }
     let mut corpus: Vec<Vec<u8>> = Vec::with_capacity(a.corpus.len());
     for p in &a.corpus {
         corpus.push(std::fs::read(p).map_err(|e| io(p.display(), e))?);
@@ -1891,6 +2321,22 @@ fn default_extract_destination(input: &Path) -> PathBuf {
 /// The original extension recorded in the container's `SOURCE_FORMAT` TLV.
 /// Compressing `notes.txt` now writes `notes.vdx`, so decompression uses this
 /// to put the `.txt` back instead of producing an extension-less `notes`.
+fn source_file_name(bytes: &[u8]) -> Option<String> {
+    let (header, _) = implode_core::format::Header::from_bytes(bytes).ok()?;
+    let raw = header.tlv(implode_core::format::tlv::SOURCE_NAME)?;
+    let name = std::str::from_utf8(raw).ok()?.trim();
+    let path = Path::new(name);
+    if name.is_empty()
+        || path.is_absolute()
+        || path.components().count() != 1
+        || name == "."
+        || name == ".."
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
 fn source_extension(bytes: &[u8]) -> Option<String> {
     let (header, _) = implode_core::format::Header::from_bytes(bytes).ok()?;
     let raw = header.tlv(implode_core::format::tlv::SOURCE_FORMAT)?;
@@ -1899,6 +2345,15 @@ fn source_extension(bytes: &[u8]) -> Option<String> {
         None
     } else {
         Some(extension.to_ascii_lowercase())
+    }
+}
+
+fn dictionary_extra(spec: &str) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
+    let dict = load_dict(spec)?;
+    if dict.id == NO_DICT || dict.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![(dict.id, dict.payload)])
     }
 }
 
@@ -1916,15 +2371,26 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
                 anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|code|rust|<path.dict>");
             }
             let bytes = std::fs::read(&p).map_err(|e| io(p.display(), e))?;
-            // Try VDXD format first, then fall back to raw payload
-            let d = Dictionary::from_file_bytes(&bytes).or_else(|_: implode_core::Error| {
+            // Try VDXD format first, then fall back to raw payload. A legacy file
+            // with id 0 is remapped: id 0 means "no dictionary" on the wire.
+            let mut d = Dictionary::from_file_bytes(&bytes).or_else(|_: implode_core::Error| {
                 Ok::<Dictionary, implode_core::Error>(Dictionary {
-                    id: 0,
+                    id: 100,
                     payload: bytes.clone(),
                     fingerprint: implode_core::checksum::xxh64(&bytes),
                     corpus_bytes: 0,
                 })
             })?;
+            if d.id == NO_DICT {
+                d.id = 100;
+            }
+            if (1..=4).contains(&d.id) {
+                anyhow::bail!(
+                    "{} uses dictionary id {}; custom ids must be 5 or higher",
+                    p.display(),
+                    d.id
+                );
+            }
             if d.is_empty() {
                 anyhow::bail!("{} has an empty payload", p.display());
             }
@@ -1933,11 +2399,19 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
     }
 }
 
+fn size_delta(saved: i64) -> String {
+    if saved >= 0 {
+        format!("{saved} bytes saved")
+    } else {
+        format!("{} bytes larger", saved.saturating_neg())
+    }
+}
+
 fn print_report(rep: &implode_core::parallel::CompressReport, wall_us: u64, threads: usize) {
     println!("--- implode -v ---");
     println!("  input        : {} bytes", rep.original_size);
     println!("  output       : {} bytes ({} header + {} body)", rep.file_size, rep.header_len, rep.file_size - rep.header_len);
-    println!("  ratio        : {:.4} ({} bytes saved)", rep.ratio(), rep.saved());
+    println!("  ratio        : {:.4} ({})", rep.ratio(), size_delta(rep.saved()));
     println!("  route        : {} [{}]", rep.route.content.as_str(), rep.route.reason);
     println!("  passthrough  : {}", rep.route.passthrough);
     println!("  chunks       : {} on {} thread(s)", rep.chunks, if threads == 0 { rep.threads } else { threads });

@@ -95,6 +95,14 @@ pub mod tlv {
     pub const DICT_FINGERPRINT: u16 = 0x0005;
     /// Body is four concatenated stride-4 byte planes; decode must interleave them.
     pub const BYTE_PLANE4: u16 = 0x0006;
+    /// Original file modification time as little-endian Unix seconds (`i64`).
+    pub const SOURCE_MTIME: u16 = 0x0007;
+    /// Original file permission bits (`u32`, Unix mode where available).
+    pub const SOURCE_MODE: u16 = 0x0008;
+    /// Original filename, used to restore multi-part extensions such as `.tar.gz`.
+    pub const SOURCE_NAME: u16 = 0x0009;
+    /// Raw custom dictionary payload, so the archive is self-contained.
+    pub const DICT_PAYLOAD: u16 = 0x000A;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -561,7 +569,17 @@ impl Header {
         if self
             .extra
             .iter()
-            .any(|(t, _)| *t == tlv::DICT_FINGERPRINT || *t == tlv::LOSSY_PARAMS)
+            .any(|(t, _)| {
+                matches!(
+                    *t,
+                    tlv::DICT_FINGERPRINT
+                        | tlv::LOSSY_PARAMS
+                        | tlv::SOURCE_MTIME
+                        | tlv::SOURCE_MODE
+                        | tlv::SOURCE_NAME
+                        | tlv::DICT_PAYLOAD
+                )
+            })
         {
             return None;
         }

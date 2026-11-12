@@ -200,6 +200,11 @@ impl Dictionary {
         self.fingerprint.to_le_bytes().to_vec()
     }
 
+    /// Is this dictionary exactly one of the built-ins compiled into the binary?
+    pub fn is_builtin(&self) -> bool {
+        self.id != NO_DICT && Dictionary::builtin(self.id).payload == self.payload
+    }
+
     /// Does this dictionary actually contain anything?
     pub fn is_empty(&self) -> bool {
         self.payload.is_empty()

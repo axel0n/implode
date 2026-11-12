@@ -52,7 +52,7 @@ impl<R: Read + Seek> PhotonFile<R> {
                 .checked_add(c.compressed_size as u64)
                 .ok_or_else(|| Error::TooLarge("chunk body overflows".into()))?;
         }
-        let dict = Dictionary::load(header.dict_id, &[])?;
+        let dict = crate::parallel::resolve_dictionary(&header, &[])?;
         Ok(Self { reader, header, body_offset: header_len as u64, chunk_offsets, dict })
     }
 

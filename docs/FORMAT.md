@@ -63,6 +63,11 @@ format add fields without breaking old readers, and it is why the region exists 
 | `0x0003` | `SOURCE_FORMAT` | UTF-8 sniffed source format, e.g. `png`; informational |
 | `0x0004` | `ENCODER` | UTF-8 encoder build string, e.g. `implode-core/0.3.0` |
 | `0x0005` | `DICT_FINGERPRINT` | xxHash64 of the dictionary body, 8 bytes |
+| `0x0006` | `BYTE_PLANE4` | four-plane stride-4 layout descriptor |
+| `0x0007` | `SOURCE_MTIME` | original modification time, little-endian Unix seconds (`i64`) |
+| `0x0008` | `SOURCE_MODE` | original permission bits (`u32`) |
+| `0x0009` | `SOURCE_NAME` | original filename (UTF-8), used to restore `.tar.gz`-style names |
+| `0x000A` | `DICT_PAYLOAD` | raw custom dictionary payload, so the archive is self-contained |
 
 `LOSSY_PARAMS` is emitted first and its value is 10 bytes: quality, and the transform's
 parameters. A container with the `LOSSY` flag set does **not** decode bit-exactly; a reader
@@ -95,7 +100,8 @@ A decoder must check, before decoding anything:
 ### 1.4 Compact header (`vx`)
 
 Files with a single chunk that is the whole input, at most **10240** bytes, no dictionary, no
-lossy transform, and no `LOSSY_PARAMS`/`DICT_FINGERPRINT` record, use a two-byte-magic form:
+lossy transform, and no `LOSSY_PARAMS`, `DICT_FINGERPRINT`, `DICT_PAYLOAD`,
+`SOURCE_MTIME`, `SOURCE_MODE`, or `SOURCE_NAME` record, use a two-byte-magic form:
 
 | offset | size | field |
 | --- | --- | --- |

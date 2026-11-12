@@ -127,7 +127,7 @@ fn decode_metadata(metadata: &[u8]) -> EntryMetadata {
     out
 }
 
-fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()> {
+pub fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()> {
     if metadata.modified > 0 {
         let time =
             std::time::UNIX_EPOCH + std::time::Duration::from_secs(metadata.modified as u64);
@@ -232,6 +232,37 @@ struct RawEntry {
     path: String,
     is_dir: bool,
     data: Vec<u8>,
+    metadata: EntryMetadata,
+}
+
+fn metadata_for(path: &Path) -> Result<EntryMetadata> {
+    let metadata = std::fs::metadata(path)?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let unix_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o7777
+    };
+    #[cfg(windows)]
+    let unix_mode = if metadata.permissions().readonly() {
+        0o444
+    } else if metadata.is_dir() {
+        0o755
+    } else {
+        0o644
+    };
+    #[cfg(not(any(unix, windows)))]
+    let unix_mode = 0;
+    Ok(EntryMetadata {
+        modified,
+        unix_mode,
+        ..Default::default()
+    })
 }
 
 pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
@@ -250,6 +281,7 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
                 path: root_name.clone(),
                 is_dir: true,
                 data: Vec::new(),
+                metadata: metadata_for(input)?,
             });
             for item in walkdir::WalkDir::new(input).min_depth(1).follow_links(false) {
                 let item = item?;
@@ -262,18 +294,34 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
                     .context("bundle path escaped its root")?;
                 let suffix = portable_path(relative)?;
                 let path = format!("{root_name}/{suffix}");
+                let metadata = metadata_for(item.path())?;
                 if item.file_type().is_dir() {
-                    entries.push(RawEntry { path, is_dir: true, data: Vec::new() });
+                    entries.push(RawEntry {
+                        path,
+                        is_dir: true,
+                        data: Vec::new(),
+                        metadata,
+                    });
                 } else {
                     let data = std::fs::read(item.path())
                         .with_context(|| format!("read {}", item.path().display()))?;
-                    entries.push(RawEntry { path, is_dir: false, data });
+                    entries.push(RawEntry {
+                        path,
+                        is_dir: false,
+                        data,
+                        metadata,
+                    });
                 }
             }
         } else {
             let data = std::fs::read(input)
                 .with_context(|| format!("read {}", input.display()))?;
-            entries.push(RawEntry { path: root_name, is_dir: false, data });
+            entries.push(RawEntry {
+                path: root_name,
+                is_dir: false,
+                data,
+                metadata: metadata_for(input)?,
+            });
         }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -283,14 +331,25 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
         }
     }
     let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(MAGIC_V3);
     out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // no archive-level comment
     for entry in entries {
         let name = entry.path.as_bytes();
         out.push(if entry.is_dir { 0 } else { 1 });
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
         out.extend_from_slice(&(entry.data.len() as u64).to_le_bytes());
+        let metadata = encode_metadata(
+            entry.metadata.modified,
+            entry.metadata.unix_mode,
+            &entry.metadata.comment,
+            &entry.metadata.extra,
+            entry.metadata.external_attributes,
+            entry.metadata.system,
+        );
+        out.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        out.extend_from_slice(&metadata);
         out.extend_from_slice(&entry.data);
     }
     Ok(out)
@@ -386,10 +445,44 @@ pub fn unpack_with(
     destination: &Path,
     overwrite: bool,
 ) -> Result<Vec<String>> {
+    unpack_selected_with(bytes, destination, &[], overwrite)
+}
+
+pub fn unpack_selected_with(
+    bytes: &[u8],
+    destination: &Path,
+    selected: &[String],
+    overwrite: bool,
+) -> Result<Vec<String>> {
     let contents = parse(bytes)?;
+    if destination.exists() && !destination.is_dir() {
+        bail!(
+            "extraction destination is a file, not a directory: {}",
+            destination.display()
+        );
+    }
+    let selected: Vec<String> = selected
+        .iter()
+        .map(|name| name.trim_matches('/').to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in &selected {
+        if !contents.entries.iter().any(|entry| {
+            entry.path == *name || entry.path.starts_with(&format!("{name}/"))
+        }) {
+            bail!("bundle entry not found: {name}");
+        }
+    }
     std::fs::create_dir_all(destination)?;
     let mut written = Vec::new();
     for entry in contents.entries {
+        if !selected.is_empty()
+            && !selected.iter().any(|name| {
+                entry.path == *name || entry.path.starts_with(&format!("{name}/"))
+            })
+        {
+            continue;
+        }
         let relative = safe_relative_path(&entry.path)?;
         let target = destination.join(&relative);
         if entry.is_dir {
