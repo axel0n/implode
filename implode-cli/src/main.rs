@@ -7,6 +7,7 @@
 //!                    [--level N] [--progress] [--lossy] [--quality Q]
 //!                    [--dict text|prose|path.dict] [--threads N] [-v]
 //! implode decompress <in.vdx> [-o out] [--threads N] [--progress] [--max-output N] [--max-ratio R] [-v]
+//! implode export-zip <in.vdx> [-o out.zip] [-f]
 //! implode info       <in.vdx>
 //! implode verify     <in.vdx> [--threads N]
 //! implode bench      [--corpus dir] [--modes ...] [--level N] [--markdown f] [--csv f]
@@ -77,6 +78,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Cmd::Decompress(a)) => cmd_decompress(a),
         Some(Cmd::Recompress(a)) => cmd_recompress(a),
         Some(Cmd::Open(a)) => explorer::open(&a.input),
+        Some(Cmd::ExportZip(a)) => cmd_export_zip(a),
         Some(Cmd::Info(a)) => cmd_info(a),
         Some(Cmd::Verify(a)) => cmd_verify(a),
         Some(Cmd::Run(a)) => cmd_run(a),
@@ -120,6 +122,9 @@ enum Cmd {
     Recompress(RecompressArgs),
     /// Browse an archive with a keyboard explorer.
     Open(OpenArgs),
+    /// Export a ZIP-imported bundle back to a ZIP archive.
+    #[command(name = "export-zip", visible_alias = "export")]
+    ExportZip(ExportZipArgs),
     /// Inspect a .vdx container without decompressing it.
     Info(InfoArgs),
     /// Run the built-in benchmark.
@@ -218,6 +223,10 @@ struct CompressArgs {
     /// Print the routing decision, statistics and timings.
     #[arg(short, long)]
     verbose: bool,
+    /// Store the original archive bytes verbatim inside the .vdx, so extraction
+    /// reproduces the archive byte-for-byte. Disables per-entry compression.
+    #[arg(long)]
+    preserve_container: bool,
 }
 
 #[derive(Args)]
@@ -343,6 +352,22 @@ struct RecompressArgs {
     /// Disable the progress line.
     #[arg(long, conflicts_with = "progress")]
     no_progress: bool,
+    /// Store the original archive bytes verbatim inside the .vdx, so extraction
+    /// reproduces the archive byte-for-byte. Disables per-entry compression.
+    #[arg(long)]
+    preserve_container: bool,
+}
+
+#[derive(Args)]
+struct ExportZipArgs {
+    /// Input .vdx file containing a ZIP-imported bundle.
+    input: PathBuf,
+    /// Output ZIP. Defaults to the input with a .zip extension.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Overwrite an existing output.
+    #[arg(short = 'f', long)]
+    force: bool,
 }
 
 #[derive(Args)]
@@ -498,6 +523,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
                 quiet: false,
                 progress: false,
                 no_progress: true,
+                preserve_container: a.preserve_container,
             };
             return convert_archive_to_vdx(&args, &output, Mode::from(a.mode), a.level);
         }
@@ -700,6 +726,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
             max_speed: false,
             fast_decode: false,
             verbose: false,
+            preserve_container: false,
         });
     }
 
@@ -1020,6 +1047,42 @@ fn zip_datetime_unix(time: zip::DateTime) -> i64 {
         + i64::from(time.second())
 }
 
+/// Convert Unix seconds to the DOS/zip timestamp range (1980..=2107).
+fn unix_to_zip_datetime(seconds: i64) -> Option<zip::DateTime> {
+    if seconds <= 0 {
+        return None;
+    }
+    let days = seconds.div_euclid(86_400);
+    let time = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    if !(1980..=2107).contains(&year) {
+        return None;
+    }
+    let hour = time / 3_600;
+    let minute = (time % 3_600) / 60;
+    let second = time % 60;
+    zip::DateTime::from_date_and_time(
+        year as u16,
+        month as u8,
+        day as u8,
+        hour as u8,
+        minute as u8,
+        second as u8,
+    )
+    .ok()
+}
+
 fn default_recompress_output(input: &Path) -> PathBuf {
     let parent = input.parent().filter(|parent| !parent.as_os_str().is_empty());
     let stem = input
@@ -1048,8 +1111,9 @@ struct ZipEntryMeta {
     metadata: Vec<u8>,
 }
 
-/// A streaming `IDXB2` reader over ZIP entries, including metadata and empty
-/// directories. Only one entry is materialised at a time.
+/// A streaming `IDXB3` reader over ZIP entries, including metadata, empty
+/// directories, and the archive-level comment. Only one entry is materialised
+/// at a time.
 struct ZipBundleReader {
     archive: zip::ZipArchive<std::fs::File>,
     entries: Vec<ZipEntryMeta>,
@@ -1065,8 +1129,10 @@ impl ZipBundleReader {
     fn new(path: &Path) -> anyhow::Result<Self> {
         let file = std::fs::File::open(path)?;
         let mut archive = zip::ZipArchive::new(file)?;
+        let archive_comment = archive.comment().to_vec();
         let mut entries = Vec::new();
-        let mut total_len = 13u64; // magic + entry count
+        // magic + entry count + archive metadata length, plus the comment.
+        let mut total_len = 17u64 + archive_comment.len() as u64;
         for index in 0..archive.len() {
             let entry = archive.by_index(index)?;
             let name = entry
@@ -1080,13 +1146,14 @@ impl ZipBundleReader {
             let mode = entry.unix_mode().unwrap_or(0);
             let comment = entry.comment().as_bytes();
             let extra = entry.extra_data().unwrap_or_default();
-            let mut metadata = Vec::with_capacity(12 + 8 + comment.len() + extra.len());
-            metadata.extend_from_slice(&modified.to_le_bytes());
-            metadata.extend_from_slice(&mode.to_le_bytes());
-            metadata.extend_from_slice(&(comment.len() as u32).to_le_bytes());
-            metadata.extend_from_slice(comment);
-            metadata.extend_from_slice(&(extra.len() as u32).to_le_bytes());
-            metadata.extend_from_slice(&extra);
+            let metadata = bundle::encode_metadata(
+                modified,
+                mode,
+                comment,
+                &extra,
+                entry.external_attributes(),
+                entry.system() as u32,
+            );
             total_len += 1
                 + 4
                 + name.len() as u64
@@ -1105,9 +1172,11 @@ impl ZipBundleReader {
         if entries.is_empty() {
             anyhow::bail!("archive contains no files");
         }
-        let mut prefix = Vec::with_capacity(13);
-        prefix.extend_from_slice(bundle::MAGIC_V2);
+        let mut prefix = Vec::with_capacity(17 + archive_comment.len());
+        prefix.extend_from_slice(bundle::MAGIC_V3);
         prefix.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        prefix.extend_from_slice(&(archive_comment.len() as u32).to_le_bytes());
+        prefix.extend_from_slice(&archive_comment);
         Ok(Self {
             archive,
             entries,
@@ -1216,7 +1285,9 @@ fn compress_archive_reader<R: Read>(
 /// materialising the whole decompressed archive in RAM.
 ///
 /// Stream archives become one compressed payload (for a tarball, the tar
-/// bytes). ZIPs become an `IDXB1` bundle; only one ZIP entry is held at a time.
+/// bytes). ZIPs become an `IDXB3` bundle; only one ZIP entry is held at a time.
+/// With `--preserve-container`, the original archive bytes become the payload
+/// instead, which gives a byte-identical round trip.
 fn convert_archive_to_vdx(
     a: &RecompressArgs,
     output: &Path,
@@ -1263,7 +1334,26 @@ fn convert_archive_to_vdx(
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive.vdx".into());
-    let report = if is_zip {
+    let report = if a.preserve_container {
+        // Keep the container bytes exactly as they were. The source extension is
+        // recorded so `implode dc` puts the original archive name back.
+        let file = std::fs::File::open(&a.input)?;
+        let input_len = file.metadata()?.len();
+        let source_name = a
+            .input
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        compress_archive_reader(
+            file,
+            Some(input_len),
+            output,
+            a.dry_run,
+            &source_name,
+            mode,
+            level,
+        )?
+    } else if is_zip {
         let reader = ZipBundleReader::new(&a.input)?;
         let input_len = reader.total_len;
         compress_archive_reader(
@@ -1279,6 +1369,9 @@ fn convert_archive_to_vdx(
         let reader = sec::archive::open_decoded_stream(&a.input)?;
         compress_archive_reader(reader, None, output, a.dry_run, &name, mode, level)?
     };
+    if a.preserve_container && !a.dry_run {
+        preserve_compact_source_extension(output, &a.input)?;
+    }
 
     if a.json {
         println!(
@@ -1347,6 +1440,120 @@ fn cmd_recompress(a: RecompressArgs) -> anyhow::Result<()> {
     } else if !a.quiet {
         println!("{}", stats.summary());
     }
+    Ok(())
+}
+
+fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let bytes = std::fs::read(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let options = implode_core::parallel::DecompressOptions {
+        verify_checksum: true,
+        ..Default::default()
+    };
+    let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
+    if !bundle::is_bundle(&payload) {
+        anyhow::bail!(
+            "{} is not a ZIP-imported bundle; export-zip only works for bundles",
+            a.input.display()
+        );
+    }
+    let contents = bundle::parse(&payload)?;
+    let output = a
+        .output
+        .unwrap_or_else(|| a.input.with_extension("zip"));
+    if output.exists() && !a.force {
+        anyhow::bail!(
+            "output already exists (use --force to overwrite): {}",
+            output.display()
+        );
+    }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = output.with_extension("zip.tmp");
+    let result = (|| -> anyhow::Result<()> {
+        let mut writer = ZipWriter::new(std::fs::File::create(&tmp)?);
+        if !contents.archive_comment.is_empty() {
+            writer.set_raw_comment(contents.archive_comment.clone().into_boxed_slice())?;
+        }
+        for entry in &contents.entries {
+            let mode = entry.metadata.unix_mode & 0o7777;
+            let mut file_options = SimpleFileOptions::default()
+                .compression_method(if entry.is_dir {
+                    zip::CompressionMethod::Stored
+                } else {
+                    zip::CompressionMethod::Deflated
+                });
+            if entry.metadata.external_attributes != 0 {
+                file_options = file_options
+                    .external_attributes(entry.metadata.external_attributes)
+                    .system(zip::System::from(entry.metadata.system as u8));
+            } else if mode != 0 {
+                file_options = file_options.unix_permissions(mode);
+            }
+            if let Some(timestamp) = unix_to_zip_datetime(entry.metadata.modified) {
+                file_options = file_options.last_modified_time(timestamp);
+            }
+            let mut file_options = file_options.into_full_options();
+            if !entry.metadata.comment.is_empty() {
+                if let Ok(comment) = String::from_utf8(entry.metadata.comment.clone()) {
+                    file_options = file_options.with_file_comment(comment);
+                }
+            }
+            let mut pos = 0usize;
+            while pos + 4 <= entry.metadata.extra.len() {
+                let header_id = u16::from_le_bytes(
+                    entry.metadata.extra[pos..pos + 2].try_into().unwrap(),
+                );
+                let len = u16::from_le_bytes(
+                    entry.metadata.extra[pos + 2..pos + 4].try_into().unwrap(),
+                ) as usize;
+                pos += 4;
+                if pos + len > entry.metadata.extra.len() {
+                    break;
+                }
+                let _ = file_options.add_extra_field(
+                    header_id,
+                    &entry.metadata.extra[pos..pos + len],
+                    false,
+                );
+                pos += len;
+            }
+            if entry.is_dir {
+                writer.add_directory(&entry.path, file_options)?;
+            } else {
+                let end = entry
+                    .data_offset
+                    .checked_add(entry.size as usize)
+                    .context("bundle entry too large")?;
+                let data = payload
+                    .get(entry.data_offset..end)
+                    .context("truncated bundle entry")?;
+                writer.start_file(&entry.path, file_options)?;
+                writer.write_all(data)?;
+            }
+        }
+        let file = writer.finish()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if output.exists() {
+        std::fs::remove_file(&output).map_err(|e| io(output.display(), e))?;
+    }
+    std::fs::rename(&tmp, &output).map_err(|e| io(output.display(), e))?;
+    println!(
+        "{} -> {}  ({} items)",
+        a.input.display(),
+        output.display(),
+        bundle::list(&payload)?.len()
+    );
     Ok(())
 }
 

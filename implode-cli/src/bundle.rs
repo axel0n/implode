@@ -17,10 +17,16 @@
 //! }
 //! ```
 //!
+//! "IDXB3" adds a bundle-level metadata blob (currently the ZIP archive
+//! comment) after the entry count:
+//!
+//! ```text
+//! "IDXB3" | entry_count:u64 | archive_meta_len:u32 | archive_meta | repeated entries
+//! ```
+//!
 //! Metadata is `modified:i64 | unix_mode:u32 | comment_len:u32 | comment |
-//! extra_len:u32 | extra`. It is produced by ZIP import and used when
-//! extracting (timestamps and read-only mode); comments/extra fields remain
-//! recorded for future use.
+//! extra_len:u32 | extra | external_attributes:u32 | system:u32`. It is
+//! produced by ZIP import and used when extracting or exporting back to ZIP.
 //!
 //! Paths use `/`, are relative, and are rejected on extraction if they escape
 //! the destination directory.
@@ -33,9 +39,15 @@ use anyhow::{bail, Context, Result};
 pub const MAGIC: &[u8; 5] = b"IDXB1";
 /// Extended bundle with per-entry metadata (timestamps and unix mode).
 pub const MAGIC_V2: &[u8; 5] = b"IDXB2";
+/// Extended bundle with per-entry and bundle-level metadata.
+pub const MAGIC_V3: &[u8; 5] = b"IDXB3";
 
-fn is_v2(magic: &[u8; 5]) -> bool {
-    magic == MAGIC_V2
+fn has_entry_metadata(magic: &[u8; 5]) -> bool {
+    magic == MAGIC_V2 || magic == MAGIC_V3
+}
+
+fn is_v3(magic: &[u8; 5]) -> bool {
+    magic == MAGIC_V3
 }
 
 fn read_meta(cursor: &mut Cursor<&[u8]>) -> Result<Vec<u8>> {
@@ -48,23 +60,92 @@ fn read_meta(cursor: &mut Cursor<&[u8]>) -> Result<Vec<u8>> {
     Ok(metadata)
 }
 
-fn apply_metadata(path: &Path, metadata: &[u8]) -> Result<()> {
+#[derive(Debug, Clone, Default)]
+pub struct EntryMetadata {
+    pub modified: i64,
+    pub unix_mode: u32,
+    pub comment: Vec<u8>,
+    pub extra: Vec<u8>,
+    /// Raw ZIP external attributes (Unix mode or DOS attributes in the high/low
+    /// halves), retained so an export does not reinterpret the host system.
+    pub external_attributes: u32,
+    /// ZIP "version made by" system code (0 = DOS, 3 = Unix, ...).
+    pub system: u32,
+}
+
+/// Build the binary per-entry metadata blob used by `IDXB2` and `IDXB3`.
+pub fn encode_metadata(
+    modified: i64,
+    unix_mode: u32,
+    comment: &[u8],
+    extra: &[u8],
+    external_attributes: u32,
+    system: u32,
+) -> Vec<u8> {
+    let mut metadata = Vec::with_capacity(20 + comment.len() + extra.len());
+    metadata.extend_from_slice(&modified.to_le_bytes());
+    metadata.extend_from_slice(&unix_mode.to_le_bytes());
+    metadata.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+    metadata.extend_from_slice(comment);
+    metadata.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+    metadata.extend_from_slice(extra);
+    metadata.extend_from_slice(&external_attributes.to_le_bytes());
+    metadata.extend_from_slice(&system.to_le_bytes());
+    metadata
+}
+
+fn decode_metadata(metadata: &[u8]) -> EntryMetadata {
+    let mut out = EntryMetadata::default();
     if metadata.len() < 12 {
-        return Ok(());
+        return out;
     }
-    let modified = i64::from_le_bytes(metadata[0..8].try_into().unwrap());
-    let mode = u32::from_le_bytes(metadata[8..12].try_into().unwrap());
-    if modified > 0 {
-        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified as u64);
+    out.modified = i64::from_le_bytes(metadata[0..8].try_into().unwrap());
+    out.unix_mode = u32::from_le_bytes(metadata[8..12].try_into().unwrap());
+    let mut cursor = Cursor::new(&metadata[12..]);
+    if let Ok(len) = read_u32(&mut cursor) {
+        let len = len as usize;
+        let start = cursor.position() as usize;
+        if let Some(end) = start.checked_add(len) {
+            if end <= metadata.len().saturating_sub(12) {
+                out.comment = metadata[12 + start..12 + end].to_vec();
+                cursor.set_position(end as u64);
+            }
+        }
+    }
+    if let Ok(len) = read_u32(&mut cursor) {
+        let len = len as usize;
+        let start = cursor.position() as usize;
+        if let Some(end) = start.checked_add(len) {
+            if end <= metadata.len().saturating_sub(12) {
+                out.extra = metadata[12 + start..12 + end].to_vec();
+                cursor.set_position(end as u64);
+            }
+        }
+    }
+    out.external_attributes = read_u32(&mut cursor).unwrap_or(0);
+    out.system = read_u32(&mut cursor).unwrap_or(0);
+    out
+}
+
+fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()> {
+    if metadata.modified > 0 {
+        let time =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(metadata.modified as u64);
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
             let _ = file.set_modified(time);
         }
     }
+    #[cfg(unix)]
+    if metadata.unix_mode != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::Permissions::from_mode(metadata.unix_mode & 0o7777);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
     #[cfg(windows)]
-    if mode != 0 {
-        let readonly = mode & 0o200 == 0;
-        if let Ok(metadata) = std::fs::metadata(path) {
-            let mut permissions = metadata.permissions();
+    if metadata.unix_mode != 0 {
+        let readonly = metadata.unix_mode & 0o200 == 0;
+        if let Ok(fs_metadata) = std::fs::metadata(path) {
+            let mut permissions = fs_metadata.permissions();
             if permissions.readonly() != readonly {
                 permissions.set_readonly(readonly);
                 let _ = std::fs::set_permissions(path, permissions);
@@ -72,6 +153,11 @@ fn apply_metadata(path: &Path, metadata: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[allow(dead_code)]
+fn apply_metadata(path: &Path, metadata: &[u8]) -> Result<()> {
+    apply_entry_metadata(path, &decode_metadata(metadata))
 }
 
 /// Default path for a compressed archive.
@@ -125,6 +211,21 @@ pub struct Entry {
     pub path: String,
     pub size: u64,
     pub is_dir: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BundleEntry {
+    pub path: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub data_offset: usize,
+    pub metadata: EntryMetadata,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BundleContents {
+    pub archive_comment: Vec<u8>,
+    pub entries: Vec<BundleEntry>,
 }
 
 struct RawEntry {
@@ -195,19 +296,39 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
+/// Parse a bundle without touching the filesystem.
+pub fn parse(bytes: &[u8]) -> Result<BundleContents> {
     let mut cursor = Cursor::new(bytes);
     let mut magic = [0u8; 5];
     cursor.read_exact(&mut magic)?;
-    let v2 = is_v2(&magic);
-    if &magic != MAGIC && !v2 {
+    let entry_metadata = has_entry_metadata(&magic);
+    if &magic != MAGIC && !entry_metadata {
         bail!("not an Implode bundle");
     }
     let count = read_u64(&mut cursor)?;
+    if count > 10_000_000 {
+        bail!("bundle entry count is unreasonable");
+    }
+    let archive_comment = if is_v3(&magic) {
+        let len = read_u32(&mut cursor)? as usize;
+        if len > 1024 * 1024 {
+            bail!("bundle archive metadata too large");
+        }
+        let mut comment = vec![0u8; len];
+        cursor.read_exact(&mut comment)?;
+        comment
+    } else {
+        Vec::new()
+    };
     let mut entries = Vec::new();
     for _ in 0..count {
         let mut kind = [0u8; 1];
         cursor.read_exact(&mut kind)?;
+        let is_dir = match kind[0] {
+            0 => true,
+            1 => false,
+            _ => bail!("invalid bundle entry kind"),
+        };
         let name_len = read_u32(&mut cursor)? as usize;
         if name_len == 0 || name_len > 1024 * 1024 {
             bail!("invalid bundle path length");
@@ -217,13 +338,43 @@ pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
         let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
         safe_relative_path(&path)?;
         let size = read_u64(&mut cursor)?;
-        if v2 {
-            let _ = read_meta(&mut cursor)?;
+        let metadata = if entry_metadata {
+            decode_metadata(&read_meta(&mut cursor)?)
+        } else {
+            EntryMetadata::default()
+        };
+        let data_offset = cursor.position() as usize;
+        let end = data_offset
+            .checked_add(size.try_into().context("bundle entry too large")?)
+            .context("bundle entry too large")?;
+        if end > bytes.len() {
+            bail!("truncated bundle entry");
         }
-        entries.push(Entry { path, size, is_dir: kind[0] == 0 });
-        cursor.set_position(cursor.position().saturating_add(size));
+        entries.push(BundleEntry {
+            path,
+            size,
+            is_dir,
+            data_offset,
+            metadata,
+        });
+        cursor.set_position(end as u64);
     }
-    Ok(entries)
+    Ok(BundleContents {
+        archive_comment,
+        entries,
+    })
+}
+
+pub fn list(bytes: &[u8]) -> Result<Vec<Entry>> {
+    Ok(parse(bytes)?
+        .entries
+        .into_iter()
+        .map(|entry| Entry {
+            path: entry.path,
+            size: entry.size,
+            is_dir: entry.is_dir,
+        })
+        .collect())
 }
 
 pub fn unpack(bytes: &[u8], destination: &Path) -> Result<Vec<String>> {
@@ -235,37 +386,23 @@ pub fn unpack_with(
     destination: &Path,
     overwrite: bool,
 ) -> Result<Vec<String>> {
-    let mut cursor = Cursor::new(bytes);
-    let mut magic = [0u8; 5];
-    cursor.read_exact(&mut magic)?;
-    let v2 = is_v2(&magic);
-    if &magic != MAGIC && !v2 {
-        bail!("not an Implode bundle");
-    }
-    let count = read_u64(&mut cursor)?;
+    let contents = parse(bytes)?;
     std::fs::create_dir_all(destination)?;
     let mut written = Vec::new();
-    for _ in 0..count {
-        let mut kind = [0u8; 1];
-        cursor.read_exact(&mut kind)?;
-        let name_len = read_u32(&mut cursor)? as usize;
-        if name_len == 0 || name_len > 1024 * 1024 {
-            bail!("invalid bundle path length");
-        }
-        let mut name = vec![0u8; name_len];
-        cursor.read_exact(&mut name)?;
-        let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
-        let relative = safe_relative_path(&path)?;
-        let size = read_u64(&mut cursor)? as usize;
-        let metadata = if v2 { read_meta(&mut cursor)? } else { Vec::new() };
+    for entry in contents.entries {
+        let relative = safe_relative_path(&entry.path)?;
         let target = destination.join(&relative);
-        if kind[0] == 0 {
+        if entry.is_dir {
             std::fs::create_dir_all(&target)?;
-            apply_metadata(&target, &metadata)?;
+            apply_entry_metadata(&target, &entry.metadata)?;
         } else {
-            let start = cursor.position() as usize;
-            let end = start.checked_add(size).context("bundle entry too large")?;
-            let data = bytes.get(start..end).context("truncated bundle entry")?;
+            let end = entry
+                .data_offset
+                .checked_add(entry.size as usize)
+                .context("bundle entry too large")?;
+            let data = bytes
+                .get(entry.data_offset..end)
+                .context("truncated bundle entry")?;
             if target.exists() && !overwrite {
                 bail!(
                     "extraction target already exists (use --force to overwrite): {}",
@@ -276,16 +413,15 @@ pub fn unpack_with(
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&target, data)?;
-            apply_metadata(&target, &metadata)?;
-            cursor.set_position(end as u64);
-            written.push(path);
+            apply_entry_metadata(&target, &entry.metadata)?;
+            written.push(entry.path);
         }
     }
     Ok(written)
 }
 
 pub fn is_bundle(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2)
+    bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2) || bytes.starts_with(MAGIC_V3)
 }
 
 pub(crate) fn validate_relative_path(name: &str) -> Result<()> {
@@ -335,4 +471,68 @@ fn read_u64(cursor: &mut Cursor<&[u8]>) -> Result<u64> {
     let mut bytes = [0u8; 8];
     cursor.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v3_bundle(metadata: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC_V3);
+        out.extend_from_slice(&1u64.to_le_bytes());
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(b"zip");
+        out.push(1);
+        out.extend_from_slice(&5u32.to_le_bytes());
+        out.extend_from_slice(b"a.txt");
+        out.extend_from_slice(&4u64.to_le_bytes());
+        out.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        out.extend_from_slice(metadata);
+        out.extend_from_slice(b"data");
+        out
+    }
+
+    #[test]
+    fn idb3_round_trips_extended_metadata() {
+        let metadata = encode_metadata(
+            1_577_934_246,
+            0o100640,
+            b"file comment",
+            b"\xfe\xca\x00\x00",
+            0o100640 << 16,
+            3,
+        );
+        let contents = parse(&v3_bundle(&metadata)).unwrap();
+        assert_eq!(contents.archive_comment, b"zip");
+        assert_eq!(contents.entries.len(), 1);
+        let entry = &contents.entries[0];
+        assert_eq!(entry.path, "a.txt");
+        assert_eq!(&entry.metadata.comment, b"file comment");
+        assert_eq!(&entry.metadata.extra, b"\xfe\xca\x00\x00");
+        assert_eq!(entry.metadata.external_attributes, 0o100640 << 16);
+        assert_eq!(entry.metadata.system, 3);
+    }
+
+    #[test]
+    fn idb2_metadata_without_external_attributes_still_parses() {
+        let mut metadata = Vec::new();
+        metadata.extend_from_slice(&1_577_934_246i64.to_le_bytes());
+        metadata.extend_from_slice(&0o100640u32.to_le_bytes());
+        metadata.extend_from_slice(&0u32.to_le_bytes());
+        metadata.extend_from_slice(&0u32.to_le_bytes());
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC_V2);
+        out.extend_from_slice(&1u64.to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&5u32.to_le_bytes());
+        out.extend_from_slice(b"a.txt");
+        out.extend_from_slice(&4u64.to_le_bytes());
+        out.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        out.extend_from_slice(&metadata);
+        out.extend_from_slice(b"data");
+        let contents = parse(&out).unwrap();
+        assert_eq!(contents.entries[0].metadata.unix_mode, 0o100640);
+        assert_eq!(contents.entries[0].metadata.external_attributes, 0);
+    }
 }

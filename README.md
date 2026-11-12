@@ -122,6 +122,8 @@ implode info bundle.vdx                        # container/mode/sizes/chunks
 implode verify bundle.vdx                      # full decode + checksum
 implode sec old.zip --verify                   # old.zip -> old.vdx (bundle)
 implode compress old.zip                       # same automatic SEC import
+implode export-zip old.vdx -o restored.zip     # bundle -> ZIP, with metadata
+implode sec old.zip --preserve-container       # byte-identical ZIP inside .vdx
 implode sec old.tar.gz --verify                # old.tar.gz -> old.tar.vdx
 implode recompress old.tar.gz -o new.tar.zst -c zstd --verify  # archive -> archive
 implode run --benchmrk                         # 22-case benchmark
@@ -140,7 +142,7 @@ implode ▸ open holiday.vdx
 implode ▸ run --benchmrk
 ```
 
-The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB1` entry table.
+The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB3` entry table. ZIP imports retain per-entry timestamps, external attributes, comments, extra fields, empty directories, and the archive-level comment; `implode export-zip` writes them back. Use `--preserve-container` when byte-for-byte archive round-tripping matters more than per-entry compression.
 
 ## Quick start
 

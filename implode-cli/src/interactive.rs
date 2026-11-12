@@ -251,6 +251,7 @@ fn compress_interactive(paths: &[PathBuf], mode: Mode, auto_mode: bool) -> Resul
             quiet: false,
             progress: false,
             no_progress: true,
+            preserve_container: false,
         };
         return crate::convert_archive_to_vdx(&args, &output, mode, 0);
     }
