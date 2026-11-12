@@ -142,9 +142,10 @@ fn dispatch(line: &str) -> Result<bool> {
                 anyhow::bail!("dc needs a .vdx file");
             }
             let input = PathBuf::from(&parts[0]);
-            let destination = parts.get(1).map(PathBuf::from).unwrap_or_else(|| {
-                PathBuf::from("restored")
-            });
+            let destination = parts
+                .get(1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| crate::default_extract_destination(&input));
             let written = crate::explorer::extract_to(&input, &destination)?;
             println!("restored {} item(s) to {}", written.len(), destination.display());
             return Ok(false);

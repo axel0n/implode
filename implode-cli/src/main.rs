@@ -755,11 +755,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
         if bundle::is_bundle(&payload) {
             let destination = a.output.clone().unwrap_or_else(|| {
-                PathBuf::from(
-                    a.input
-                        .trim_end_matches(".vdx")
-                        .trim_end_matches(".vdxa"),
-                )
+                default_extract_destination(Path::new(&a.input))
             });
             let written = bundle::unpack(&payload, &destination)?;
             println!(
@@ -1513,6 +1509,16 @@ fn default_out_name(input: &str) -> PathBuf {
     match p.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.join(stem),
         _ => PathBuf::from(stem),
+    }
+}
+
+/// Default extraction directory for a `.vdx` bundle: the directory that
+/// contains the archive. Bundle entries already carry their root folder name,
+/// so adding the archive stem would create `archive/archive/...`.
+fn default_extract_destination(input: &Path) -> PathBuf {
+    match input.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => parent.to_path_buf(),
+        None => PathBuf::from("."),
     }
 }
 

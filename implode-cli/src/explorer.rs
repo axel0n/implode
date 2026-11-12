@@ -73,11 +73,11 @@ fn event_loop(
                 selected = entries.len().saturating_sub(1)
             }
             KeyCode::Char('e') => {
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "archive".into());
-                let destination = std::env::current_dir()?.join(stem);
+                let destination = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
                 let written = if bundle::is_bundle(payload) {
                     bundle::unpack(payload, &destination)?
                 } else {

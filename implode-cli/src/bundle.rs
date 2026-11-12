@@ -78,37 +78,6 @@ struct RawEntry {
     data: Vec<u8>,
 }
 
-/// Build a bundle from already-decoded archive entries.
-///
-/// Used by archive import: a ZIP becomes one `.vdx` whose payload is an
-/// `IDXB1` bundle, so entry names and directory structure survive without
-/// extracting to disk.
-pub fn pack_files(entries_in: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
-    let mut entries: Vec<RawEntry> = entries_in
-        .into_iter()
-        .map(|(path, data)| RawEntry { path, is_dir: false, data })
-        .collect();
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    for pair in entries.windows(2) {
-        if pair[0].path == pair[1].path {
-            bail!("duplicate bundle entry: {}", pair[0].path);
-        }
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
-    for entry in entries {
-        safe_relative_path(&entry.path)?;
-        let name = entry.path.as_bytes();
-        out.push(1);
-        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(&(entry.data.len() as u64).to_le_bytes());
-        out.extend_from_slice(&entry.data);
-    }
-    Ok(out)
-}
-
 pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
     let mut entries = Vec::new();
     for input in inputs {
