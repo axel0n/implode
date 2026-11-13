@@ -358,7 +358,9 @@ struct DecompressArgs {
 
 #[derive(Args)]
 struct RecompressArgs {
-    /// Archive to read (.tar.gz, .zip, .zst, .xz, .bz2, .br).
+    /// Archive to read (.tar.gz, .zip, .7z, .rar, .zst, .xz, .bz2, .br).
+    /// RAR/7z import uses WinRAR/7-Zip when installed; use --preserve-container
+    /// for a byte-identical import without an external tool.
     input: PathBuf,
     /// New .vdx archive. Derived from the input when omitted; a non-.vdx path
     /// switches to archive-to-archive SEC mode.
@@ -544,8 +546,8 @@ fn is_archive_input(path: &Path) -> bool {
     }
     let lower = path.to_string_lossy().to_ascii_lowercase();
     if [
-        ".zip", ".zipx", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz",
-        ".lzma", ".zst", ".zstd", ".br", ".brotli", ".tar",
+        ".zip", ".zipx", ".7z", ".rar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
+        ".xz", ".txz", ".lzma", ".zst", ".zstd", ".br", ".brotli", ".tar",
     ]
     .iter()
     .any(|suffix| lower.ends_with(suffix))
@@ -560,6 +562,8 @@ fn is_archive_input(path: &Path) -> bool {
             head.starts_with(b"PK\x03\x04")
                 || head.starts_with(b"PK\x05\x06")
                 || head.starts_with(b"PK\x07\x08")
+                || head.starts_with(b"Rar!\x1a\x07")
+                || head.starts_with(b"7z\xbc\xaf\x27\x1c")
                 || sec::codec::StreamCodec::from_magic(head).is_some()
         })
         .unwrap_or(false)
@@ -1506,6 +1510,94 @@ fn compress_archive_reader<R: Read>(
     Ok(report)
 }
 
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(name: &str) -> anyhow::Result<Self> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "implode-{name}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Import an external archive format with the corresponding CLI tool.
+///
+/// RAR and 7z are container formats with their own codecs; keeping those
+/// implementations out of the core avoids a large dependency and licensing
+/// surface. The tools are only needed for this import path, and the resulting
+/// extracted files still become a normal navigable `IDXB3` bundle.
+fn external_archive_bundle(input: &Path) -> anyhow::Result<Vec<u8>> {
+    let lower = input.to_string_lossy().to_ascii_lowercase();
+    let mut head = [0u8; 8];
+    let read = std::fs::File::open(input)?.read(&mut head)?;
+    let head = &head[..read];
+    let is_rar = lower.ends_with(".rar") || head.starts_with(b"Rar!\x1a\x07");
+    let is_7z = lower.ends_with(".7z") || head.starts_with(b"7z\xbc\xaf\x27\x1c");
+    if !is_rar && !is_7z {
+        anyhow::bail!("not a RAR or 7z archive: {}", input.display());
+    }
+    let tool = if is_rar {
+        tools::discover_rar().ok_or_else(|| {
+            anyhow::anyhow!(
+                "RAR import needs WinRAR's Rar.exe; install WinRAR, or use --preserve-container"
+            )
+        })?
+    } else {
+        tools::discover_7z().ok_or_else(|| {
+            anyhow::anyhow!(
+                "7z import needs 7z.exe; install 7-Zip, or use --preserve-container"
+            )
+        })?
+    };
+    let temp = TempDirGuard::new(if is_rar { "rar-import" } else { "7z-import" })?;
+    let output = if is_rar {
+        std::process::Command::new(&tool)
+            .arg("x")
+            .arg("-y")
+            .arg("-o+")
+            .arg(input)
+            .arg(format!("{}\\", temp.0.display()))
+            .output()?
+    } else {
+        std::process::Command::new(&tool)
+            .arg("x")
+            .arg("-y")
+            .arg(format!("-o{}", temp.0.display()))
+            .arg(input)
+            .output()?
+    };
+    if !output.status.success() {
+        anyhow::bail!(
+            "{} failed to extract {}: {}",
+            tool.display(),
+            input.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let mut roots = Vec::new();
+    for entry in std::fs::read_dir(&temp.0)? {
+        roots.push(entry?.path());
+    }
+    if roots.is_empty() {
+        anyhow::bail!("{} contains no files", input.display());
+    }
+    roots.sort();
+    bundle::pack(&roots)
+}
+
 /// Decompress a supported archive into one Implode `.vdx` payload without
 /// materialising the whole decompressed archive in RAM.
 ///
@@ -1584,6 +1676,23 @@ fn convert_archive_to_vdx(
         let input_len = reader.total_len;
         compress_archive_reader(
             reader,
+            Some(input_len),
+            output,
+            a.dry_run,
+            &name,
+            mode,
+            level,
+            None,
+        )?
+    } else if lower.ends_with(".rar")
+        || lower.ends_with(".7z")
+        || head.starts_with(b"Rar!\x1a\x07")
+        || head.starts_with(b"7z\xbc\xaf\x27\x1c")
+    {
+        let payload = external_archive_bundle(&a.input)?;
+        let input_len = payload.len() as u64;
+        compress_archive_reader(
+            std::io::Cursor::new(payload),
             Some(input_len),
             output,
             a.dry_run,

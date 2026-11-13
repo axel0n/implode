@@ -73,6 +73,8 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Latest fix**: UTF-8 BOM handling in the line-transpose filter. It was the
   cause of the reported large-file `--max-speed`/`--fast-decode` ratio anomaly
   (28.2 MB line log 460,384 -> 11,041 B, verified; T1 0 regressions).
+- **Archive import**: RAR/7z now become `IDXB3` bundles through WinRAR/7-Zip,
+  with `--preserve-container` as the no-external-tool exact fallback.
 - **Next**: Hadron 20 % target (#88: self-dictionary, BCJ/record transforms) and
   Fast encoder speed.
 - **Tests**: core suites green; dedicated black-box CLI suite at

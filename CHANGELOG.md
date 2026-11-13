@@ -20,6 +20,10 @@ Notable changes, newest first. The container format is defined by
 - **Bundles gained scriptable workflows.** `implode list bundle.vdx` prints entries;
   `implode extract bundle.vdx <path> [-o dir|-]` extracts selected files; all bundle
   extraction now rejects a file as the destination directory with a clear error.
+- **RAR and 7z archives import as browseable bundles.** `implode sec old.rar` and
+  `old.7z` use the installed WinRAR/7-Zip extractor, then pack the extracted tree as
+  `IDXB3`. If the tool is unavailable, the error points at `--preserve-container`,
+  which still round-trips the original archive exactly. `implode tools` reports 7-Zip.
 - **Archive export is complete for preserved ZIPs.** `export-zip` accepts a
   preserved ZIP payload as well as a bundle and restores it byte-for-byte.
   ZIP comments, external attributes, timestamps, comments, extra fields, and empty

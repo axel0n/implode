@@ -28,6 +28,10 @@ is already a valid filter parameter.
 The 28 MB result was verified and decompressed byte-identically. `T1` size-only
 (fast@0, balanced@0, 14 files) shows **0 regressions** against the previous run.
 
+Also probed for Hadron: extending x86 BCJ to conditional `0F 8x` branches made
+`edgehtml.dll` +69 KB, `windows-ui-xaml.dll` +83 KB, and `git.elf` +21 KB, so it
+was reverted. The current BCJ shape stays as-is.
+
 ## 2026-10-30 (10): Photon streaming/browsing + competitor suite
 
 Photon uses the existing wire format and codec; the difference is chunk policy and

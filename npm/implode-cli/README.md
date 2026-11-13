@@ -25,6 +25,8 @@ implode compress old.zip                       # same automatic SEC import
 implode export-zip old.vdx -o restored.zip     # bundle/preserved ZIP -> ZIP
 implode sec old.zip --preserve-container       # byte-identical archive inside .vdx
 implode sec old.tar.gz --verify                # old.tar.gz -> old.tar.vdx
+implode sec old.rar --verify                   # RAR -> bundle (WinRAR)
+implode sec old.7z --verify                    # 7z -> bundle (7-Zip)
 implode recompress old.tar.gz -o new.tar.zst -c zstd --verify  # archive -> archive
 implode tools
 implode tools --download

@@ -58,6 +58,15 @@ pub fn run(args: ToolsArgs) -> Result<()> {
         None => println!(" WinRAR           missing"),
     }
 
+    match discover_7z() {
+        Some(path) => println!(
+            " 7-Zip            ok  {}\n                       {}",
+            path.display(),
+            version_of(&path, &[])
+        ),
+        None => println!(" 7-Zip            missing (optional; needed for .7z import)"),
+    }
+
     if args.download {
         if zstd.is_none() || rar.is_none() {
             println!("\nSome tools are still missing. For WinRAR, run the downloaded installer once:");
@@ -99,6 +108,23 @@ pub fn discover_zstd() -> Option<PathBuf> {
         }
     }
     find_on_path("zstd.exe")
+}
+
+pub fn discover_7z() -> Option<PathBuf> {
+    let mut roots = vec![
+        PathBuf::from(r"C:\Program Files\7-Zip"),
+        PathBuf::from(r"C:\Program Files (x86)\7-Zip"),
+    ];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs").join("7-Zip"));
+    }
+    for root in roots {
+        let candidate = root.join("7z.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    find_on_path("7z.exe").or_else(|| find_on_path("7za.exe"))
 }
 
 pub fn discover_rar() -> Option<PathBuf> {

@@ -381,6 +381,33 @@ fn bom_line_log_gets_the_transpose_filter() {
     assert_ok(&verified, "verify BOM line log");
 }
 
+#[cfg(windows)]
+#[test]
+fn rar_imports_as_a_bundle_when_winrar_is_installed() {
+    let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+    if !rar.is_file() {
+        return;
+    }
+    let tmp = TempDir::new("rar");
+    let dir = tmp.path();
+    write_file(&dir.join("a.txt"), b"hello rar\n");
+    write_file(&dir.join("sub/b.txt"), b"nested\n");
+    let status = Command::new(rar)
+        .current_dir(dir)
+        .args(["a", "-r", "-ep1", "test.rar", "a.txt", "sub"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "Rar.exe failed to create fixture");
+
+    let imported = run(dir, &["sec", "test.rar", "-f"]);
+    assert_ok(&imported, "import RAR");
+    let list = run(dir, &["list", "test.vdx"]);
+    assert_ok(&list, "list imported RAR");
+    let listing = stdout(&list);
+    assert!(listing.contains("a.txt"), "{listing}");
+    assert!(listing.contains("sub/b.txt"), "{listing}");
+}
+
 #[test]
 fn info_rejects_a_corrupt_header() {
     let tmp = TempDir::new("corrupt");

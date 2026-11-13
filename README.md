@@ -127,6 +127,8 @@ implode compress old.zip                       # same automatic SEC import
 implode export-zip old.vdx -o restored.zip     # bundle -> ZIP, with metadata
 implode sec old.zip --preserve-container       # byte-identical ZIP inside .vdx
 implode sec old.tar.gz --verify                # old.tar.gz -> old.tar.vdx
+implode sec old.rar --verify                   # RAR -> browsable bundle (WinRAR)
+implode sec old.7z --verify                    # 7z -> browsable bundle (7-Zip)
 implode recompress old.tar.gz -o new.tar.zst -c zstd --verify  # archive -> archive
 implode run --benchmrk                         # 22-case benchmark
 ```
@@ -143,6 +145,8 @@ implode ▸ dc holiday.vdx
 implode ▸ open holiday.vdx
 implode ▸ run --benchmrk
 ```
+
+RAR and 7z imports use the installed WinRAR/7-Zip tools; if neither is available, `--preserve-container` still stores the original archive byte-for-byte.
 
 The interactive compressor combines a live progress meter, a byte river, and an entropy map. Multi-file bundles are ordinary `.vdx` payloads with an `IDXB3` entry table. ZIP imports retain per-entry timestamps, external attributes, comments, extra fields, empty directories, and the archive-level comment; `implode export-zip` writes them back. Ordinary files and folder bundles record timestamps too. Custom dictionaries are embedded in the archive, so `verify` and `decompress` work without the original `.dict` file. Use `--preserve-container` when byte-for-byte archive round-tripping matters more than per-entry compression.
 
