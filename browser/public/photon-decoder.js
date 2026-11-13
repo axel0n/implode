@@ -1,13 +1,24 @@
 let decoderPromise;
+let decoderLoadMs = 0;
+
+export function photonDecoderLoadMs() {
+  return decoderLoadMs;
+}
 
 async function loadDecoder() {
   if (!decoderPromise) {
     decoderPromise = (async () => {
+      const started = performance.now();
       const response = await fetch("/implode_wasm.wasm", { cache: "force-cache" });
       if (!response.ok) throw new Error(`could not load WASM: HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      const module = await WebAssembly.compile(bytes);
-      const instance = await WebAssembly.instantiate(module, {});
+      let instance;
+      try {
+        ({ instance } = await WebAssembly.instantiateStreaming(response.clone(), {}));
+      } catch {
+        const bytes = await response.arrayBuffer();
+        instance = await WebAssembly.instantiate(bytes, {});
+      }
+      decoderLoadMs = performance.now() - started;
       return instance.exports;
     })();
   }

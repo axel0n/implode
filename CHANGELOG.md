@@ -15,6 +15,12 @@ Notable changes, newest first. The container format is defined by
   website's HTML/CSS/JS/JSON/SVG assets, precompresses each with Photon, compares
   payloads to Brotli 11, and fetches Photon payloads that are decoded client-side
   through `implode_wasm.wasm`. `browser/build.ps1` produces the raw-WASM decoder.
+  `/photon-demo.html` registers a module service worker that intercepts
+  `/photon-site/` requests and returns decoded payloads as normal site responses.
+  The **Run browser speed test** measures per-asset fetch plus decode, split into
+  Photon fetch/WASM decode and Brotli fetch/native decode. A 53-asset local run
+  measured 3.34 MB / 153 ms for Photon vs 2.98 MB / 106 ms for Brotli; the loss is
+  reported rather than hidden.
 
 ### CLI and archive UX
 

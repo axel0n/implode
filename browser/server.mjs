@@ -303,7 +303,7 @@ async function ensureWebManifest(mode) {
           result.stdout.includes("round-trip verified") ||
           result.stderr.includes("round-trip verified"),
       });
-      payloads.set(relativePath, photonBytes);
+      payloads.set(relativePath, { photon: photonBytes, brotli });
       if (assets.reduce((sum, asset) => sum + asset.inputBytes, 0) > 32 * 1024 * 1024) break;
     }
   } finally {
@@ -384,13 +384,31 @@ const server = createServer(async (req, res) => {
       if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
       const { manifest, payloads } = await ensureWebManifest(mode);
       const asset = manifest.assets.find((item) => item.path === assetPath);
-      const payload = payloads.get(assetPath);
+      const payload = payloads.get(assetPath)?.photon;
       if (!asset || !payload) throw new Error(`asset not found: ${assetPath}`);
       res.writeHead(200, {
         "content-type": "application/octet-stream",
         "content-length": String(payload.length),
         "x-photon-mode": mode,
         "x-original-type": asset.type,
+        "x-original-bytes": String(asset.inputBytes),
+        "cache-control": "no-store",
+      });
+      res.end(payload);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/brotli-asset") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const assetPath = url.searchParams.get("path") || "";
+      if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
+      const { manifest, payloads } = await ensureWebManifest(mode);
+      const asset = manifest.assets.find((item) => item.path === assetPath);
+      const payload = payloads.get(assetPath)?.brotli;
+      if (!asset || !payload) throw new Error(`asset not found: ${assetPath}`);
+      res.writeHead(200, {
+        "content-type": asset.type,
+        "content-encoding": "br",
+        "content-length": String(payload.length),
         "x-original-bytes": String(asset.inputBytes),
         "cache-control": "no-store",
       });

@@ -31,10 +31,31 @@ size, ratio, wall time, round-trip verification, and the size winner.
 
 The **Photon web asset pipeline** section scans the local Voidex website by
 default (`../voidex/website`, override with `WEB_ROOT`), precompresses every
-HTML/CSS/JS/JSON/SVG/text asset with Photon, compares each payload to Brotli 11,
-and fetches/decode payloads in the browser through `implode_wasm.wasm`.
-`photon-stream` is the default web mode; `photon-browse` is selectable from the
-mode menu.
+HTML/CSS/JS/JSON/SVG/text asset (plus images/fonts for the service-worker demo)
+with Photon, compares each payload to Brotli 11, and fetches/decode payloads in
+the browser through `implode_wasm.wasm`. `photon-stream` is the default web mode;
+`photon-browse` is selectable from the mode menu.
+
+The **Run browser speed test** button measures per-asset `fetch + decode` in the
+browser. Photon timing is split into HTTP fetch and WASM decode; Brotli timing is
+fetch plus the browser's built-in native decode. The service-worker demo at
+`/photon-demo.html` intercepts `/photon-site/` requests and returns
+browser-decoded Photon payloads as normal site responses.
+
+A local headless-Chrome run on 2026-11-13 over 53 assets measured:
+
+```text
+transfer:  Photon 3.34 MB  |  Brotli 2.98 MB
+timing:    Photon 153 ms  |  Brotli 106 ms
+           97 ms fetch + 57 ms WASM decode   |  native fetch+decode
+decoder load: 8 ms (already warm)
+```
+
+This is a localhost comparison, so it understates the value of smaller payloads
+on a real network. It also shows the current web cost clearly: Photon loses both
+size and time against native Brotli on this small-asset site. The timed result
+is intentionally reported as-is; the next work is reducing per-asset overhead
+and the 2.36 MB decoder, not hiding the loss.
 
 `IMPLODE_EXE` can point the server at another build. The default lookup is:
 

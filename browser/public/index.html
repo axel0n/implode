@@ -69,6 +69,7 @@
           </div>
           <div class="web-actions">
             <button id="run-web" class="primary">Benchmark site assets</button>
+            <button id="run-speed" class="ghost" disabled>Run browser speed test</button>
             <a class="ghost" href="/photon-demo.html">Open service-worker demo</a>
             <span id="web-root" class="web-root">local website root</span>
           </div>
@@ -78,6 +79,10 @@
           <div><span>photon</span><strong id="web-photon">—</strong></div>
           <div><span>brotli 11</span><strong id="web-brotli">—</strong></div>
           <div><span>transfer winner</span><strong id="web-winner">—</strong></div>
+          <div><span>photon fetch+decode</span><strong id="web-photon-speed">—</strong></div>
+          <div><span>brotli fetch+decode</span><strong id="web-brotli-speed">—</strong></div>
+          <div><span>speed winner</span><strong id="web-speed-winner">—</strong></div>
+          <div><span>wasm decoder load</span><strong id="web-decoder-load">—</strong></div>
         </div>
         <div id="web-table-wrap" class="web-table-wrap hidden">
           <table>
@@ -88,6 +93,7 @@
                 <th>photon</th>
                 <th>brotli</th>
                 <th>vs brotli</th>
+                <th>fetch + decode</th>
                 <th>decode</th>
               </tr>
             </thead>

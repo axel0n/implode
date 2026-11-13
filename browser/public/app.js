@@ -1,6 +1,6 @@
 "use strict";
 
-import { decodePhoton } from "/photon-decoder.js";
+import { decodePhoton, photonDecoderLoadMs } from "/photon-decoder.js";
 
 const $ = (id) => document.getElementById(id);
 const status = $("status");
@@ -50,7 +50,7 @@ function showLog(text) {
 
 function render(data) {
   results.classList.remove("hidden");
-  $("result-name").textContent = `${data.name} · ${formatBytes(data.inputBytes)}`;
+  $("result-name").textContent = `${data.name} | ${formatBytes(data.inputBytes)}`;
   $("implode-mode").textContent = data.mode;
   $("implode-size").textContent = formatBytes(data.implode.bytes);
   $("brotli-size").textContent = formatBytes(data.brotli.bytes);
@@ -163,7 +163,8 @@ function webMode() {
 }
 
 function webAssetUrl(path, kind = "photon") {
-  return `/${kind === "photon" ? "photon-asset" : "raw-asset"}?path=${encodeURIComponent(path)}&mode=${encodeURIComponent(webMode())}`;
+  const endpoint = kind === "photon" ? "photon-asset" : kind === "brotli" ? "brotli-asset" : "raw-asset";
+  return `/${endpoint}?path=${encodeURIComponent(path)}&mode=${encodeURIComponent(webMode())}`;
 }
 
 async function decodeAsset(asset, button, status) {
@@ -179,7 +180,7 @@ async function decodeAsset(asset, button, status) {
     if (decoded.length !== asset.inputBytes) {
       throw new Error(`decoded ${decoded.length}, expected ${asset.inputBytes}`);
     }
-    status.textContent = `${formatMs(elapsed)} · ${formatBytes(decoded.length)}`;
+    status.textContent = `${formatMs(elapsed)} | ${formatBytes(decoded.length)}`;
     status.className = "decoded good";
     const preview = new TextDecoder().decode(decoded.slice(0, 1200));
     showLog(
@@ -197,6 +198,47 @@ async function decodeAsset(asset, button, status) {
   }
 }
 
+async function measureAsset(asset, button, status) {
+  button.disabled = true;
+  status.textContent = "timing...";
+  try {
+    const photonStart = performance.now();
+    const photonResponse = await fetch(webAssetUrl(asset.path, "photon"));
+    if (!photonResponse.ok) throw new Error(`photon fetch failed: HTTP ${photonResponse.status}`);
+    const payload = new Uint8Array(await photonResponse.arrayBuffer());
+    const decodeStart = performance.now();
+    const photonFetchMs = decodeStart - photonStart;
+    const decoded = await decodePhoton(payload);
+    if (decoded.length !== asset.inputBytes) {
+      throw new Error(`photon decoded ${decoded.length}, expected ${asset.inputBytes}`);
+    }
+    const photonDecodeMs = performance.now() - decodeStart;
+    const photonMs = photonFetchMs + photonDecodeMs;
+
+    const brotliStart = performance.now();
+    const brotliResponse = await fetch(webAssetUrl(asset.path, "brotli"));
+    if (!brotliResponse.ok) throw new Error(`brotli fetch failed: HTTP ${brotliResponse.status}`);
+    const brotli = await brotliResponse.arrayBuffer();
+    if (brotli.byteLength !== asset.inputBytes) {
+      throw new Error(`brotli decoded ${brotli.byteLength}, expected ${asset.inputBytes}`);
+    }
+    const brotliMs = performance.now() - brotliStart;
+
+    status.textContent = `P ${formatMs(photonMs)} | B ${formatMs(brotliMs)}`;
+    status.className = `decoded ${photonMs <= brotliMs ? "good" : "bad"}`;
+    return { photonMs, brotliMs, photonFetchMs, photonDecodeMs };
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "decoded bad";
+    throw error;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+let currentWeb = null;
+const webSpeedNodes = new Map();
+
 function renderWeb(data) {
   $("web-summary").classList.remove("hidden");
   $("web-table-wrap").classList.remove("hidden");
@@ -210,7 +252,18 @@ function renderWeb(data) {
       : data.totals.brotliBytes < data.totals.photonBytes
         ? "brotli"
         : "tie";
+  for (const id of [
+    "web-photon-speed",
+    "web-brotli-speed",
+    "web-speed-winner",
+    "web-decoder-load",
+  ]) {
+    $(id).textContent = "—";
+  }
+  $("run-speed").disabled = false;
 
+  currentWeb = data;
+  webSpeedNodes.clear();
   const body = $("web-table");
   body.replaceChildren();
   for (const asset of data.assets) {
@@ -233,6 +286,22 @@ function renderWeb(data) {
       bytes > 0 ? `−${formatBytes(bytes)}` : bytes < 0 ? `+${formatBytes(-bytes)}` : "0";
     delta.className = `num ${bytes >= 0 ? "good" : "bad"}`;
     row.appendChild(delta);
+
+    const speedCell = document.createElement("td");
+    const speedButton = document.createElement("button");
+    speedButton.className = "decode";
+    speedButton.textContent = "time";
+    const speedStatus = document.createElement("span");
+    speedStatus.className = "decoded";
+    speedStatus.textContent = " ";
+    speedButton.addEventListener("click", () => measureAsset(asset, speedButton, speedStatus));
+    speedCell.append(speedButton, speedStatus);
+    row.appendChild(speedCell);
+    webSpeedNodes.set(asset.path, {
+      asset,
+      button: speedButton,
+      status: speedStatus,
+    });
 
     const decodeCell = document.createElement("td");
     const button = document.createElement("button");
@@ -282,12 +351,61 @@ $("run-web").addEventListener("click", async () => {
   }
 });
 
+$("run-speed").addEventListener("click", async () => {
+  if (!currentWeb) return;
+  const button = $("run-speed");
+  button.disabled = true;
+  status.textContent = "measuring browser fetch + decode...";
+  status.className = "status";
+  let photonTotal = 0;
+  let photonFetchTotal = 0;
+  let photonDecodeTotal = 0;
+  let brotliTotal = 0;
+  try {
+    for (const asset of currentWeb.assets) {
+      const node = webSpeedNodes.get(asset.path);
+      if (!node) continue;
+      status.textContent = `browser timing ${asset.path}...`;
+      const result = await measureAsset(asset, node.button, node.status);
+      photonTotal += result.photonMs;
+      photonFetchTotal += result.photonFetchMs;
+      photonDecodeTotal += result.photonDecodeMs;
+      brotliTotal += result.brotliMs;
+    }
+    $("web-photon-speed").textContent = formatMs(photonTotal);
+    $("web-brotli-speed").textContent = formatMs(brotliTotal);
+    $("web-speed-winner").textContent =
+      photonTotal < brotliTotal ? "photon" : brotliTotal < photonTotal ? "brotli" : "tie";
+    $("web-decoder-load").textContent = formatMs(photonDecoderLoadMs());
+    status.textContent = `browser speed complete | photon ${formatMs(photonTotal)} | brotli ${formatMs(brotliTotal)}`;
+    status.className = "status ok";
+    showLog(
+      `BROWSER FETCH + DECODE\n` +
+        `mode: ${currentWeb.mode}\n` +
+        `assets: ${currentWeb.assets.length}\n` +
+        `photon fetch: ${formatMs(photonFetchTotal)}\n` +
+        `photon decode: ${formatMs(photonDecodeTotal)}\n` +
+        `photon total: ${formatMs(photonTotal)}\n` +
+        `brotli fetch + native decode: ${formatMs(brotliTotal)}\n` +
+        `decoder load: ${formatMs(photonDecoderLoadMs())}\n` +
+        `\nPhoton times include fetch plus WASM decode. Brotli timing is fetch plus\n` +
+        `the browser's built-in decoder, so it is the closest end-to-end comparison.`,
+    );
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "status bad";
+    showLog(status.textContent);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 (async () => {
   try {
     const response = await fetch("/api/health");
     const health = await response.json();
     if (!response.ok || !health.ok) throw new Error(health.error || "engine offline");
-    status.textContent = `${health.version} · local`;
+    status.textContent = `${health.version} | local`;
     status.className = "status ok";
   } catch (error) {
     status.textContent = `engine offline: ${error.message || error}`;
