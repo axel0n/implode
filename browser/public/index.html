@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>IMPLODE // browser benchmark</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark">I</span>
+        <div>
+          <strong>IMPLODE</strong>
+          <span>browser benchmark</span>
+        </div>
+      </div>
+      <div id="status" class="status">checking local engine...</div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">LOCAL FILE // LIVE CODEC COMPARISON</p>
+        <h1>See it compress.<br /><em>Then see Brotli try.</em></h1>
+        <p class="lede">
+          Drop a file below. Implode runs on your machine through the local CLI;
+          Brotli 11 runs in the same Node process. Nothing is uploaded to a remote server.
+        </p>
+      </section>
+
+      <section class="controls">
+        <label id="drop" class="drop" for="file">
+          <input id="file" type="file" />
+          <span class="drop-icon">↓</span>
+          <strong>Drop a file or click to choose</strong>
+          <span>up to 64 MB · archives are imported as bundles</span>
+        </label>
+
+        <div class="side-controls">
+          <label class="field">
+            <span>IMPLODE MODE</span>
+            <select id="mode">
+              <option value="neutron" selected>Neutron — default</option>
+              <option value="balanced">Balanced</option>
+              <option value="hadron">Hadron — max ratio</option>
+              <option value="fast">Fast</option>
+              <option value="photon-stream">Photon stream</option>
+              <option value="photon-browse">Photon browse</option>
+            </select>
+          </label>
+          <div class="samples">
+            <span>NO FILE HANDY?</span>
+            <button class="ghost" id="sample-text">Try text sample</button>
+            <button class="ghost" id="sample-binary">Try binary sample</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="results" class="results hidden">
+        <div class="result-head">
+          <div>
+            <p class="eyebrow">RESULT</p>
+            <h2 id="result-name">—</h2>
+          </div>
+          <div id="winner" class="winner">—</div>
+        </div>
+        <div class="result-grid">
+          <article class="result-card implode-card">
+            <div class="card-title"><span>implode</span><span id="implode-mode">—</span></div>
+            <strong id="implode-size" class="size">—</strong>
+            <div class="bar"><i id="implode-bar"></i></div>
+            <dl>
+              <div><dt>ratio</dt><dd id="implode-ratio">—</dd></div>
+              <div><dt>time</dt><dd id="implode-time">—</dd></div>
+              <div><dt>verified</dt><dd id="implode-verified">—</dd></div>
+            </dl>
+          </article>
+          <article class="result-card brotli-card">
+            <div class="card-title"><span>brotli 11</span><span>reference</span></div>
+            <strong id="brotli-size" class="size">—</strong>
+            <div class="bar"><i id="brotli-bar"></i></div>
+            <dl>
+              <div><dt>ratio</dt><dd id="brotli-ratio">—</dd></div>
+              <div><dt>time</dt><dd id="brotli-time">—</dd></div>
+              <div><dt>verified</dt><dd id="brotli-verified">—</dd></div>
+            </dl>
+          </article>
+        </div>
+        <div class="detail-row">
+          <span id="input-size">—</span>
+          <span id="delta">—</span>
+          <span id="local-note">local files only</span>
+        </div>
+      </section>
+
+      <section id="log" class="log hidden">
+        <div class="log-head"><span>engine output</span><button id="clear-log" class="link">clear</button></div>
+        <pre id="log-body"></pre>
+      </section>
+    </main>
+
+    <footer>
+      <span>IMPLODE // .vdx</span>
+      <span>ratio + wall-clock comparison · same machine · local process</span>
+    </footer>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

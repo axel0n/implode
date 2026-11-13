@@ -111,6 +111,13 @@ Build a local npm tarball with:
 powershell -ExecutionPolicy Bypass -File scripts/package-npm.ps1
 ```
 
+Browser comparison UI against Brotli 11:
+
+```powershell
+node browser/server.mjs
+# open http://127.0.0.1:4173
+```
+
 Everyday commands:
 
 ```bash

@@ -5,6 +5,13 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Browser benchmark
+
+- **Local browser UI vs Brotli 11.** `node browser/server.mjs` serves a drag-and-drop
+  page that runs the local Implode CLI and Node's built-in Brotli 11 encoder on the
+  same file, then reports compressed size, ratio, wall time, verification, and the
+  winner. Includes built-in text/binary samples and runs only on `127.0.0.1`.
+
 ### CLI and archive UX
 
 - **Custom dictionaries are self-contained.** `dict-train` now uses a custom id
