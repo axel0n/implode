@@ -25,6 +25,14 @@ Notable changes, newest first. The container format is defined by
   **2.36 MB -> 573 KB**, with 38 KB CSS decode at ~0.92 ms in the Node probe.
   A 44-asset browser run measured 485.6 KB / 168 ms for Photon (93 fetch + 76
   decode) vs 448.8 KB / 107 ms for Brotli; the loss is still reported honestly.
+- **Site pack + hybrid strategy.** Web assets are bundled into one `PHT1` pack
+  (type-grouped, manifest-checked), with Photon and Brotli pack candidates. The
+  server selects the smallest: photon pack **444.7 KB**, brotli pack **426.1 KB**,
+  per-asset brotli **448.8 KB**. The service worker uses the winning pack, warms
+  it during install, and caches decoded assets in `photon-site-assets-v2`.
+  Current browser pack timing: **9-12 ms** native (brotli pack) vs **63-84 ms** cold
+  Photon pack. Shared site dictionaries (1-32 KiB) were measured and rejected
+  because their total did not beat the pack.
 
 ### CLI and archive UX
 

@@ -70,6 +70,7 @@
           <div class="web-actions">
             <button id="run-web" class="primary">Benchmark site assets</button>
             <button id="run-speed" class="ghost" disabled>Run browser speed test</button>
+            <button id="run-pack" class="ghost">Build site pack</button>
             <a class="ghost" href="/photon-demo.html">Open service-worker demo</a>
             <span id="web-root" class="web-root">local website root</span>
           </div>
@@ -83,6 +84,16 @@
           <div><span>brotli fetch+decode</span><strong id="web-brotli-speed">—</strong></div>
           <div><span>speed winner</span><strong id="web-speed-winner">—</strong></div>
           <div><span>wasm decoder load</span><strong id="web-decoder-load">—</strong></div>
+        </div>
+        <div id="pack-summary" class="web-summary hidden">
+          <div><span>photon site pack</span><strong id="pack-photon">—</strong></div>
+          <div><span>brotli site pack</span><strong id="pack-brotli">—</strong></div>
+          <div><span>per-asset brotli</span><strong id="pack-assets">—</strong></div>
+          <div><span>hybrid strategy</span><strong id="pack-strategy">—</strong></div>
+          <div><span>pack fetch + decode</span><strong id="pack-speed">—</strong></div>
+          <div><span>pack decode</span><strong id="pack-decode">—</strong></div>
+          <div><span>pack assets</span><strong id="pack-count">—</strong></div>
+          <div><span>pack verified</span><strong id="pack-verified">—</strong></div>
         </div>
         <div id="web-table-wrap" class="web-table-wrap hidden">
           <table>

@@ -46,9 +46,30 @@ from 2.36 MB.
 The **Run browser speed test** button measures per-asset `fetch + decode` in the
 browser. Photon timing is split into HTTP fetch and WASM decode; Brotli timing is
 fetch plus the browser's built-in native decode. The service-worker demo at
-`/photon-demo.html` intercepts `/photon-site/` requests and returns
-browser-decoded Photon payloads as normal site responses; non-Photon assets fall
-back to the normal route.
+`/photon-demo.html` intercepts `/photon-site/` requests and returns payloads from
+the selected **site pack**; non-pack assets fall back to the normal route.
+
+### Site pack and hybrid strategy
+
+The **Build site pack** button creates one `PHT1` pack containing the 44
+compressible assets (type-grouped so HTML/CSS/JS neighborhoods stay close in the
+LZ window), then measures three candidates:
+
+```text
+photon pack       444.7 KB   (WASM decode ~63-84 ms cold)
+brotli pack       426.1 KB   (native decode ~0 ms)
+per-asset brotli  448.8 KB   (44 requests)
+```
+
+The server picks the smallest candidate. On the current site the strategy is
+**brotli-pack**, so the actual browser site transfers one 426 KB pack and decodes
+it natively in about **9 ms**. The service worker caches decoded assets in
+`photon-site-assets-v2` and warms the chosen pack during install.
+
+The Photon pack still beats per-asset Brotli on size (444.7 KB vs 448.8 KB) and is
+the fallback if Brotli's pack is unavailable. A shared site-trained dictionary was
+also measured at 1, 2, 4, 8, 16, and 32 KiB; even with the dictionary served once,
+its total never beat the packed result, so it is not enabled.
 
 A local headless-Chrome run on 2026-11-13 over 44 compressible assets measured:
 

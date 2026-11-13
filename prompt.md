@@ -82,8 +82,12 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   test measures fetch+decode per asset: 44 assets, Photon 485.6 KB / 168 ms (93
   fetch + 76 WASM decode) vs Brotli 448.8 KB / 107 ms native; decoder load 7 ms
   warm. WASM is 573 KB after the stripped wasm-release profile; web assets use
-  `--no-metadata` + compact containers. Photon still loses size and localhost
-  speed; next browser work is the data model, not overhead.
+  `--no-metadata` + compact containers. Site pack (`PHT1`, type-grouped) is now
+  the delivery path: photon pack 444.7 KB, brotli pack 426.1 KB, per-asset
+  brotli 448.8 KB; hybrid chooses the brotli pack, 9-12 ms native vs 63-84 ms
+  cold Photon. Service worker warms the pack and caches decoded assets. Shared
+  dictionaries 1-32 KiB were measured and rejected. Photon still loses absolute
+  pack size/speed; next browser work is the data model, not overhead.
 - **Next**: Hadron 20 % target (#88: self-dictionary, BCJ/record transforms) and
   Fast encoder speed.
 - **Tests**: core suites green; dedicated black-box CLI suite at

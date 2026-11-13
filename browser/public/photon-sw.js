@@ -1,10 +1,57 @@
 import { decodePhoton } from "/photon-decoder.js";
+import { parsePhotonPack } from "/photon-pack.js";
 
 const SCOPE = "/photon-site/";
 const MODE = "photon-stream";
+const ASSET_CACHE = "photon-site-assets-v2";
+
+let statsPromise;
+let packPromise;
+
+async function siteStats() {
+  if (!statsPromise) {
+    statsPromise = fetch(`/api/site-pack?mode=${MODE}`, { cache: "no-store" }).then(
+      (response) => {
+        if (!response.ok) throw new Error(`site pack stats failed: HTTP ${response.status}`);
+        return response.json();
+      },
+    );
+  }
+  return statsPromise;
+}
+
+/**
+ * Fetch the single site pack chosen by the server's hybrid strategy.
+ * Photon packs are decoded with the WASM decoder; Brotli packs are decoded
+ * natively by the fetch stack before they reach the service worker.
+ */
+async function loadPack() {
+  if (!packPromise) {
+    packPromise = (async () => {
+      const stats = await siteStats();
+      if (stats.strategy === "per-asset") return null;
+      const endpoint = stats.strategy === "photon-pack" ? "/photon-pack" : "/brotli-pack";
+      const response = await fetch(`${endpoint}?mode=${MODE}`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`site pack fetch failed: HTTP ${response.status}`);
+      const payload = new Uint8Array(await response.arrayBuffer());
+      const decoded = stats.strategy === "photon-pack" ? await decodePhoton(payload) : payload;
+      return parsePhotonPack(decoded);
+    })().catch((error) => {
+      packPromise = null;
+      throw error;
+    });
+  }
+  return packPromise;
+}
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    (async () => {
+      await self.skipWaiting();
+      // Warm the selected site pack while the demo page is still loading.
+      await loadPack().catch(() => {});
+    })(),
+  );
 });
 
 self.addEventListener("activate", (event) => {
@@ -24,26 +71,28 @@ self.addEventListener("fetch", (event) => {
   const assetPath = decodeURIComponent(url.pathname.slice(SCOPE.length)) || "index.html";
   event.respondWith(
     (async () => {
-      const response = await fetch(
-        `/photon-asset?path=${encodeURIComponent(assetPath)}&mode=${MODE}`,
-        { cache: "no-store" },
-      );
-      if (!response.ok) {
-        // Images and fonts are deliberately not Photon-packed; let the normal
-        // site route serve them verbatim.
+      const cache = await caches.open(ASSET_CACHE);
+      const cached = await cache.match(event.request);
+      if (cached) return cached;
+
+      try {
+        const pack = await loadPack();
+        const entry = pack?.byPath.get(assetPath);
+        if (!entry) return fetch(event.request);
+        const response = new Response(entry.bytes, {
+          status: 200,
+          headers: {
+            "content-type": entry.type || "application/octet-stream",
+            "content-length": String(entry.length),
+            "x-photon-pack": "1",
+            "cache-control": "no-store",
+          },
+        });
+        await cache.put(event.request, response.clone());
+        return response;
+      } catch {
         return fetch(event.request);
       }
-      const payload = new Uint8Array(await response.arrayBuffer());
-      const decoded = await decodePhoton(payload);
-      return new Response(decoded, {
-        status: 200,
-        headers: {
-          "content-type": response.headers.get("x-original-type") || "application/octet-stream",
-          "content-length": String(decoded.length),
-          "x-photon-decoded": "1",
-          "cache-control": "no-store",
-        },
-      });
     })(),
   );
 });

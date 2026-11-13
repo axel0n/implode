@@ -60,6 +60,7 @@ const WEB_PRECOMPRESS_EXTENSIONS = new Set([
   ".map",
 ]);
 const webCache = new Map();
+const packCache = new Map();
 
 const exeCandidates = [
   process.env.IMPLODE_EXE,
@@ -346,12 +347,107 @@ async function ensureWebManifest(mode) {
   return { manifest, payloads };
 }
 
+async function ensureSitePack(mode) {
+  if (!WEB_MODES.has(mode)) throw new Error(`unknown web mode: ${mode}`);
+  if (packCache.has(mode)) return packCache.get(mode);
+
+  const { manifest } = await ensureWebManifest(mode);
+  // Group by type first, then path. This keeps HTML/CSS/JS neighborhoods close
+  // in the LZ window and measured slightly smaller than path-only ordering.
+  const ordered = [...manifest.assets].sort(
+    (a, b) =>
+      extname(a.path).localeCompare(extname(b.path)) || a.path.localeCompare(b.path),
+  );
+  const entries = [];
+  const chunks = [];
+  let offset = 0;
+  for (const asset of ordered) {
+    const bytes = await readFile(resolve(WEB_ROOT, asset.path));
+    entries.push({
+      path: asset.path,
+      type: asset.type,
+      offset,
+      length: bytes.length,
+    });
+    chunks.push(bytes);
+    offset += bytes.length;
+  }
+  const manifestBytes = Buffer.from(JSON.stringify({ version: 1, entries }));
+  const header = Buffer.alloc(8);
+  header.write("PHT1", 0, "ascii");
+  header.writeUInt32LE(manifestBytes.length, 4);
+  const pack = Buffer.concat([header, manifestBytes, ...chunks]);
+
+  const work = await mkdtemp(join(tmpdir(), "implode-pack-"));
+  const source = join(work, "site.pack");
+  const archive = join(work, "site.vdx");
+  try {
+    await writeFile(source, pack);
+    const result = await run(implodeExe, [
+      "compress",
+      source,
+      "-o",
+      archive,
+      "-f",
+      "--mode",
+      mode,
+      "--level",
+      "2",
+      "--no-metadata",
+    ]);
+    if (result.code !== 0) {
+      throw new Error((result.stderr || result.stdout || "site pack compression failed").trim());
+    }
+    const photon = await readFile(archive);
+    const brotli = brotliCompressSync(pack, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: pack.length,
+      },
+    });
+    const perAssetBrotliBytes = manifest.totals.brotliBytes;
+    const best = Math.min(photon.length, brotli.length, perAssetBrotliBytes);
+    const strategy =
+      best === photon.length
+        ? "photon-pack"
+        : best === brotli.length
+          ? "brotli-pack"
+          : "per-asset";
+    const data = {
+      manifestBytes,
+      packOriginalBytes: pack.length,
+      photonPack: photon,
+      brotliPack: brotli,
+      stats: {
+        mode,
+        assets: entries.length,
+        packOriginalBytes: pack.length,
+        photonPackBytes: photon.length,
+        brotliPackBytes: brotli.length,
+        perAssetBrotliBytes,
+        strategy,
+        layout: "type-grouped",
+        verified:
+          result.stdout.includes("round-trip verified") ||
+          result.stderr.includes("round-trip verified"),
+        wasmBytes: (await stat(join(PUBLIC, "implode_wasm.wasm"))).size,
+        manifest: { version: 1, entries },
+      },
+    };
+    packCache.set(mode, data);
+    return data;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
 async function serveStatic(res, pathname) {
   const assets = {
     "/": ["index.html", "text/html; charset=utf-8"],
     "/app.js": ["app.js", "text/javascript; charset=utf-8"],
     "/styles.css": ["styles.css", "text/css; charset=utf-8"],
     "/photon-decoder.js": ["photon-decoder.js", "text/javascript; charset=utf-8"],
+    "/photon-pack.js": ["photon-pack.js", "text/javascript; charset=utf-8"],
     "/photon-sw.js": ["photon-sw.js", "text/javascript; charset=utf-8"],
     "/photon-demo.html": ["photon-demo.html", "text/html; charset=utf-8"],
     "/implode_wasm.wasm": ["implode_wasm.wasm", "application/wasm"],
@@ -379,6 +475,26 @@ const server = createServer(async (req, res) => {
       const relativePath =
         decodeURIComponent(url.pathname.slice("/photon-site/".length)) || "index.html";
       if (!insideWebRoot(relativePath)) throw new Error("invalid site path");
+      const acceptsBrotli = /\bbr\b/i.test(req.headers["accept-encoding"] || "");
+      if (acceptsBrotli) {
+        try {
+          const { manifest, payloads } = await ensureWebManifest("photon-stream");
+          const asset = manifest.assets.find((item) => item.path === relativePath);
+          const brotli = payloads.get(relativePath)?.brotli;
+          if (asset && brotli) {
+            res.writeHead(200, {
+              "content-type": asset.type,
+              "content-encoding": "br",
+              "content-length": String(brotli.length),
+              "cache-control": "no-store",
+            });
+            res.end(brotli);
+            return;
+          }
+        } catch {
+          // Fall through to the uncompressed route.
+        }
+      }
       const target = resolve(WEB_ROOT, relativePath);
       const bytes = await readFile(target);
       res.writeHead(200, {
@@ -393,6 +509,39 @@ const server = createServer(async (req, res) => {
       const mode = url.searchParams.get("mode") || "photon-stream";
       const { manifest } = await ensureWebManifest(mode);
       json(res, 200, { ok: true, ...manifest });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/site-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { stats } = await ensureSitePack(mode);
+      json(res, 200, { ok: true, ...stats });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { photonPack, stats } = await ensureSitePack(mode);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(photonPack.length),
+        "x-pack-strategy": "photon-pack",
+        "x-pack-assets": String(stats.assets),
+        "cache-control": "no-store",
+      });
+      res.end(photonPack);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/brotli-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { brotliPack, stats } = await ensureSitePack(mode);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-encoding": "br",
+        "content-length": String(brotliPack.length),
+        "x-pack-strategy": "brotli-pack",
+        "x-pack-assets": String(stats.assets),
+        "cache-control": "no-store",
+      });
+      res.end(brotliPack);
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-asset") {

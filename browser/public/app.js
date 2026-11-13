@@ -1,6 +1,7 @@
 "use strict";
 
 import { decodePhoton, photonDecoderLoadMs } from "/photon-decoder.js";
+import { parsePhotonPack } from "/photon-pack.js";
 
 const $ = (id) => document.getElementById(id);
 const status = $("status");
@@ -390,6 +391,105 @@ $("run-speed").addEventListener("click", async () => {
         `decoder load: ${formatMs(photonDecoderLoadMs())}\n` +
         `\nPhoton times include fetch plus WASM decode. Brotli timing is fetch plus\n` +
         `the browser's built-in decoder, so it is the closest end-to-end comparison.`,
+    );
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "status bad";
+    showLog(status.textContent);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("run-pack").addEventListener("click", async () => {
+  const button = $("run-pack");
+  if (button.disabled) return;
+  button.disabled = true;
+  status.textContent = "building site pack...";
+  status.className = "status";
+  try {
+    const statsResponse = await fetch(`/api/site-pack?mode=${encodeURIComponent(webMode())}`);
+    const stats = await statsResponse.json();
+    if (!statsResponse.ok || !stats.ok) throw new Error(stats.error || "site pack failed");
+    $("pack-summary").classList.remove("hidden");
+    $("pack-photon").textContent = formatBytes(stats.photonPackBytes);
+    $("pack-brotli").textContent = formatBytes(stats.brotliPackBytes);
+    $("pack-assets").textContent = formatBytes(stats.perAssetBrotliBytes);
+    $("pack-strategy").textContent = stats.strategy;
+    $("pack-count").textContent = String(stats.assets);
+    $("pack-verified").textContent = stats.verified ? "yes" : "no";
+
+    if (stats.strategy === "per-asset") {
+      $("pack-speed").textContent = "per-asset wins";
+      $("pack-decode").textContent = "—";
+      showLog(
+        `SITE PACK\\nper-asset strategy is smaller (${formatBytes(stats.perAssetBrotliBytes)}); no pack fetched.`,
+      );
+      status.textContent = "per-asset strategy wins";
+      status.className = "status ok";
+      return;
+    }
+
+    const endpoint = stats.strategy === "photon-pack" ? "/photon-pack" : "/brotli-pack";
+    const fetchStart = performance.now();
+    const response = await fetch(`${endpoint}?mode=${encodeURIComponent(webMode())}`);
+    if (!response.ok) throw new Error(`pack fetch failed: HTTP ${response.status}`);
+    const payload = new Uint8Array(await response.arrayBuffer());
+    const fetchMs = performance.now() - fetchStart;
+
+    const decodeStart = performance.now();
+    const decoded =
+      stats.strategy === "photon-pack" ? await decodePhoton(payload) : payload;
+    const decodeMs = performance.now() - decodeStart;
+
+    const parseStart = performance.now();
+    const pack = parsePhotonPack(decoded);
+    const parseMs = performance.now() - parseStart;
+    if (decoded.length !== stats.packOriginalBytes) {
+      throw new Error(`pack decoded to ${decoded.length}, expected ${stats.packOriginalBytes}`);
+    }
+    if (pack.entries.length !== stats.assets) {
+      throw new Error(`pack has ${pack.entries.length} entries, expected ${stats.assets}`);
+    }
+    for (const entry of pack.entries) {
+      if (entry.bytes.length !== entry.length) {
+        throw new Error(`pack entry ${entry.path} has the wrong length`);
+      }
+    }
+
+    // Measure the Photon pack even when the hybrid strategy picked Brotli.
+    // The comparison needs both numbers, not just the winner.
+    let photonPackMs = null;
+    if (stats.strategy !== "photon-pack") {
+      const photonStart = performance.now();
+      const photonResponse = await fetch(`/photon-pack?mode=${encodeURIComponent(webMode())}`);
+      if (!photonResponse.ok) throw new Error(`photon pack failed: HTTP ${photonResponse.status}`);
+      const photonPayload = new Uint8Array(await photonResponse.arrayBuffer());
+      const photonDecoded = await decodePhoton(photonPayload);
+      parsePhotonPack(photonDecoded);
+      photonPackMs = performance.now() - photonStart;
+    }
+
+    $("pack-speed").textContent = formatMs(fetchMs + decodeMs + parseMs);
+    $("pack-decode").textContent =
+      photonPackMs === null
+        ? formatMs(decodeMs)
+        : `P ${formatMs(photonPackMs)} / B ${formatMs(decodeMs)}`;
+    status.textContent = `site pack ready · ${stats.strategy}`;
+    status.className = "status ok";
+    showLog(
+      `SITE PACK\\n` +
+        `strategy: ${stats.strategy}\\n` +
+        `layout: ${stats.layout || "path"}\\n` +
+        `assets: ${stats.assets}\\n` +
+        `photon pack: ${formatBytes(stats.photonPackBytes)}\\n` +
+        `brotli pack: ${formatBytes(stats.brotliPackBytes)}\\n` +
+        `per-asset brotli: ${formatBytes(stats.perAssetBrotliBytes)}\\n` +
+        `payload: ${formatBytes(payload.length)}\\n` +
+        `decoded: ${formatBytes(decoded.length)}\\n` +
+        `selected fetch: ${formatMs(fetchMs)} · decode: ${formatMs(decodeMs)} · parse: ${formatMs(parseMs)}\\n` +
+        `photon pack fetch+decode: ${photonPackMs === null ? "selected" : formatMs(photonPackMs)}\\n` +
+        `verified: ${stats.verified ? "yes" : "no"}`,
     );
   } catch (error) {
     status.textContent = error.message || String(error);
