@@ -46,7 +46,9 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 
 ### 0.1 HANDOFF — the agent MUST rewrite this block in the same commit as its work
 <!-- HANDOFF:START -->
-- **HEAD**: modes renamed and Fast/Balanced tuned.
+- **HEAD**: user-testing hardening landed (`b299e21`): self-contained custom
+  dictionaries, source timestamps/names, bundle list/extract, preserved-ZIP export,
+  clearer CLI errors, and corpus-bench fixes.
 - **Mode map**: Fast / Balanced / Neutron (default) / Hadron / Photon-stream /
   Photon-browse. Neutron = former Balanced L4; Hadron = former gated Neutron.
 - **Measured tiers (22 files, `-j0`, no dict)**:
@@ -68,8 +70,16 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   zstd -19 31,184,456; gzip 41,236,806; LZ4 65,082,732. Photon-browse is the smallest
   and its range total beats xz full decode; Brotli/zstd full decode is still faster.
   Harness: `scripts/photon_bench.py`, probe: `examples/photon_range.rs`.
-- **Next**: Hadron 20 % target + Fast speed work. 209 tests green.
-- **In-flight**: Photon docs/commit. Build/test with `CARGO_TARGET_DIR=target-dev`.
+- **Latest fix**: UTF-8 BOM handling in the line-transpose filter. It was the
+  cause of the reported large-file `--max-speed`/`--fast-decode` ratio anomaly
+  (28.2 MB line log 460,384 -> 11,041 B, verified; T1 0 regressions).
+- **Next**: Hadron 20 % target (#88: self-dictionary, BCJ/record transforms) and
+  Fast encoder speed.
+- **Tests**: core suites green; dedicated black-box CLI suite at
+  `implode-cli/tests/cli.rs` covers dictionaries, metadata, list/extract/stdout,
+  preserved-ZIP export, error paths, corrupt info, and corpus bench layout.
+- **Release note**: `npm/implode-cli/implode.exe` and `dist/` must be rebuilt from
+  the current release binary before publishing; npm auth is still the blocker.
 - **Blockers**: Fast cannot beat zstd -9 in time at the current encoder speed.
 <!-- HANDOFF:END -->
 

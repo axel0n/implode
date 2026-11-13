@@ -6,6 +6,28 @@ Append-only log of every benchmark run. Each entry: date, change, corpus, modes,
 > surviving truth is in `DECISIONS.md`, `IDEAS.md`, and `prompt.md`; the wire format is now
 > specified in `docs/FORMAT.md` (container generations, chunk v1–v15, decoder obligations).
 
+## 2026-11-13 (11): UTF-8 BOM no longer blocks the line-transpose filter
+
+The black-box user tester reported that a 28,244,466-byte generated log compressed
+to 460,353 B by default but only 94,786 B with `--fast-decode`. The cause was not
+the parser: the one-chunk filter trial rejected `Transpose` because the input
+starts with a UTF-8 BOM, making the first physical line longer than every later
+line. The chunked path happened to start later chunks without the BOM, so one
+chunk selected `Transpose` and the full file did not.
+
+Fix: `transpose_filter` now treats a leading UTF-8 BOM as head bytes and runs the
+uniform-line layout check after it. No chunk-version or wire change: `head = 3`
+is already a valid filter parameter.
+
+| input | before | after |
+|---|---:|---:|
+| 3,000,000 B BOM line log | 84,844 B | **2,942 B** |
+| 28,244,466 B BOM line log | 460,384 B | **11,041 B** |
+| 28,244,466 B, `--fast-decode` | 94,817 B | 94,817 B |
+
+The 28 MB result was verified and decompressed byte-identically. `T1` size-only
+(fast@0, balanced@0, 14 files) shows **0 regressions** against the previous run.
+
 ## 2026-10-30 (10): Photon streaming/browsing + competitor suite
 
 Photon uses the existing wire format and codec; the difference is chunk policy and

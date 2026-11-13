@@ -38,6 +38,7 @@ Each decision records a one-line rationale. Detailed analysis lives in `BENCHMAR
 | `.gltf` = Text, `.glb` = Model | glTF is JSON; GLB is binary container |
 | Passthrough = routing decision, not pipeline | User must know when we gave up; wrapped in container for consistency |
 | Already-compressed check = magic + extension | GZIP magic is authoritative; extension catches `.tar.gz` as Archive |
+| UTF-8 BOM is transpose head bytes | A BOM makes the first physical line longer than the rest. Treating it as head lets the line-transpose gate fire on real text files; 28.2 MB line log 460,384 -> 11,041 B, T1 0 regressions |
 
 ---
 

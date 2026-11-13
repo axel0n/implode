@@ -5,7 +5,49 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### CLI and archive UX
+
+- **Custom dictionaries are self-contained.** `dict-train` now uses a custom id
+  (`100` by default, ids `0-4` reserved), and the dictionary payload is embedded
+  in the `.vdx` via a `DICT_PAYLOAD` TLV. `verify` and `decompress` work without
+  the original `.dict`; `--dict <file>` is still accepted for older archives.
+  `implode info file.dict` now inspects a trained dictionary.
+- **Timestamps and original names survive ordinary compression.** Single-file
+  archives record `SOURCE_MTIME`, `SOURCE_MODE`, and `SOURCE_NAME`; folder bundles
+  store the same metadata in `IDXB3` entries. Restores put `.tar.gz`-style names
+  back instead of shortening them, and `decompress -o -` writes a single file to
+  stdout.
+- **Bundles gained scriptable workflows.** `implode list bundle.vdx` prints entries;
+  `implode extract bundle.vdx <path> [-o dir|-]` extracts selected files; all bundle
+  extraction now rejects a file as the destination directory with a clear error.
+- **Archive export is complete for preserved ZIPs.** `export-zip` accepts a
+  preserved ZIP payload as well as a bundle and restores it byte-for-byte.
+  ZIP comments, external attributes, timestamps, comments, extra fields, and empty
+  directories round-trip through bundle import/export.
+- **Clearer CLI failures and output.** `compress <directory>` points at `cmprs`;
+  `compress -` defaults to `stdin.vdx`; unsupported stdout container writes are
+  rejected explicitly. Duplicate error wrappers are suppressed, `--json` failures
+  are machine-readable, and `open` refuses to hang without a terminal.
+- **`--offset/--length` is limited to Photon Browse archives**, ordinary bundles
+  are rejected, and `info` validates the body/chunk table instead of reporting a
+  corrupt header as fact. `verify` reports bundle item counts rather than internal
+  stream bytes. Compression summaries use the final container size and say
+  "bytes larger" instead of negative savings.
+- **`bench` accepts real corpus folders.** `--corpus <dir>` now accepts subdirectories,
+  files directly inside the directory, or a single file, and tool discovery checks
+  `%LOCALAPPDATA%\\Implode\\tools` like `implode tools`.
+- **Maximum expansion ratio documentation corrected** to the real `1,000,000`
+  default; `--max-speed`/`--fast-decode` help no longer promises a fixed size
+  direction because both change the chunk plan.
+
 ### Performance
+
+- **UTF-8 BOM no longer disables the line-transpose filter.** A BOM made the first
+  physical line longer than the rest, so the one-chunk filter trial fell back to
+  plain number padding while the chunked path could still select transpose. The
+  filter now treats the BOM as head bytes. A 28,244,466-byte line log dropped from
+  460,384 B to **11,041 B**; a 3 MB slice dropped from 84,844 B to **2,942 B**.
+  Round-trip verified; T1 shows zero regressions. No wire-format change.
 
 - **Single-chunk decode now uses the metadata/consume split.** A one-chunk file counted
   as "all CPUs" for the pipe gate, and the streaming decoder hardcoded the split off, so

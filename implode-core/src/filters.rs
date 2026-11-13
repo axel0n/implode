@@ -895,7 +895,19 @@ pub fn transpose_filter(data: &[u8], width: u32) -> Option<Filter> {
         return None;
     }
     let padded = apply_numbers(data, width as usize);
-    let (stride, head) = transpose_layout(&padded)?;
+    // A UTF-8 BOM makes the first physical line longer than every later line.
+    // Treat it as the head instead of declining the whole chunk: this is the
+    // common text-file layout, and leaving it out loses the transpose win.
+    let prefix = if padded.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+    let (stride, head) = transpose_layout(&padded[prefix..])?;
+    let head = head + prefix as u32;
+    if head >= stride {
+        return None;
+    }
     Some(Filter::Transpose { width, stride, head, padded: std::sync::Arc::new(padded) })
 }
 
@@ -2474,6 +2486,20 @@ t";
         assert!(tw(0, 16, 0).undo(b"abc").is_err());
         assert!(tw(4, 1, 0).undo(b"abc").is_err());
         assert!(tw(4, 16, 16).undo(b"abc").is_err());
+    }
+
+    #[test]
+    fn transpose_filter_absorbs_a_utf8_bom() {
+        let mut data = vec![0xEF, 0xBB, 0xBF];
+        for i in 0..100 {
+            data.extend_from_slice(format!("line {i}: payload\n").as_bytes());
+        }
+        // Width 3 pads the unit and tens digits; the BOM is still part of the
+        // padded stream and must become the head, not a ragged first row.
+        let f = transpose_filter(&data, 3).expect("transpose after BOM");
+        let encoded = f.apply(&data);
+        assert_eq!(f.undo(&encoded).unwrap(), data);
+        assert!(encoded.len() >= data.len());
     }
 
     #[test]
