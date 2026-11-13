@@ -1,5 +1,7 @@
 "use strict";
 
+import { decodePhoton } from "/photon-decoder.js";
+
 const $ = (id) => document.getElementById(id);
 const status = $("status");
 const drop = $("drop");
@@ -153,6 +155,132 @@ $("sample-binary").addEventListener("click", () => {
 });
 
 $("clear-log").addEventListener("click", () => showLog(""));
+
+function webMode() {
+  return ["photon-stream", "photon-browse"].includes(mode.value)
+    ? mode.value
+    : "photon-stream";
+}
+
+function webAssetUrl(path, kind = "photon") {
+  return `/${kind === "photon" ? "photon-asset" : "raw-asset"}?path=${encodeURIComponent(path)}&mode=${encodeURIComponent(webMode())}`;
+}
+
+async function decodeAsset(asset, button, status) {
+  button.disabled = true;
+  status.textContent = "fetching...";
+  try {
+    const response = await fetch(webAssetUrl(asset.path));
+    if (!response.ok) throw new Error(`fetch failed: HTTP ${response.status}`);
+    const payload = new Uint8Array(await response.arrayBuffer());
+    const started = performance.now();
+    const decoded = await decodePhoton(payload);
+    const elapsed = performance.now() - started;
+    if (decoded.length !== asset.inputBytes) {
+      throw new Error(`decoded ${decoded.length}, expected ${asset.inputBytes}`);
+    }
+    status.textContent = `${formatMs(elapsed)} · ${formatBytes(decoded.length)}`;
+    status.className = "decoded good";
+    const preview = new TextDecoder().decode(decoded.slice(0, 1200));
+    showLog(
+      `PHOTON BROWSER DECODE\n` +
+        `asset: ${asset.path}\n` +
+        `payload: ${formatBytes(payload.length)}\n` +
+        `decoded: ${formatBytes(decoded.length)}\n` +
+        `time: ${formatMs(elapsed)}\n\n${preview}`,
+    );
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "decoded bad";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderWeb(data) {
+  $("web-summary").classList.remove("hidden");
+  $("web-table-wrap").classList.remove("hidden");
+  $("web-root").textContent = `root: ${data.root}`;
+  $("web-original").textContent = formatBytes(data.totals.inputBytes);
+  $("web-photon").textContent = formatBytes(data.totals.photonBytes);
+  $("web-brotli").textContent = formatBytes(data.totals.brotliBytes);
+  $("web-winner").textContent =
+    data.totals.photonBytes < data.totals.brotliBytes
+      ? "photon"
+      : data.totals.brotliBytes < data.totals.photonBytes
+        ? "brotli"
+        : "tie";
+
+  const body = $("web-table");
+  body.replaceChildren();
+  for (const asset of data.assets) {
+    const row = document.createElement("tr");
+    const cells = [
+      asset.path,
+      formatBytes(asset.inputBytes),
+      formatBytes(asset.photonBytes),
+      formatBytes(asset.brotliBytes),
+    ];
+    for (const [index, value] of cells.entries()) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      if (index > 0) cell.className = "num";
+      row.appendChild(cell);
+    }
+    const delta = document.createElement("td");
+    const bytes = asset.brotliBytes - asset.photonBytes;
+    delta.textContent =
+      bytes > 0 ? `−${formatBytes(bytes)}` : bytes < 0 ? `+${formatBytes(-bytes)}` : "0";
+    delta.className = `num ${bytes >= 0 ? "good" : "bad"}`;
+    row.appendChild(delta);
+
+    const decodeCell = document.createElement("td");
+    const button = document.createElement("button");
+    button.className = "decode";
+    button.textContent = "decode";
+    const status = document.createElement("span");
+    status.className = "decoded";
+    status.textContent = " ";
+    button.addEventListener("click", () => decodeAsset(asset, button, status));
+    decodeCell.append(button, status);
+    row.appendChild(decodeCell);
+    body.appendChild(row);
+  }
+
+  const ratio =
+    data.totals.brotliBytes > 0 ? data.totals.photonBytes / data.totals.brotliBytes : 1;
+  showLog(
+    `PHOTON WEB ASSETS\n` +
+      `root: ${data.root}\n` +
+      `mode: ${data.mode}\n` +
+      `${data.assets.length} assets\n` +
+      `photon/brotli: ${(ratio * 100).toFixed(1)}%\n` +
+      `wasm decoder: ${formatBytes(data.wasmBytes)}\n` +
+      `\nClick decode on a row to fetch the Photon payload and decode it in the browser.`,
+  );
+}
+
+$("run-web").addEventListener("click", async () => {
+  const button = $("run-web");
+  if (button.disabled) return;
+  button.disabled = true;
+  status.textContent = "precompressing website assets...";
+  status.className = "status";
+  try {
+    const response = await fetch(`/api/web-assets?mode=${encodeURIComponent(webMode())}`);
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "web benchmark failed");
+    renderWeb(data);
+    status.textContent = "web assets ready";
+    status.className = "status ok";
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "status bad";
+    showLog(status.textContent);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 (async () => {
   try {

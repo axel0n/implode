@@ -111,9 +111,11 @@ Build a local npm tarball with:
 powershell -ExecutionPolicy Bypass -File scripts/package-npm.ps1
 ```
 
-Browser comparison UI against Brotli 11:
+Browser comparison UI against Brotli 11, including a Photon web-asset pipeline
+(HTML/CSS/JS/JSON/SVG from the local Voidex site) and in-browser WASM decoding:
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File browser/build.ps1
 node browser/server.mjs
 # open http://127.0.0.1:4173
 ```

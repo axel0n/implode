@@ -76,7 +76,9 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
 - **Archive import**: RAR/7z now become `IDXB3` bundles through WinRAR/7-Zip,
   with `--preserve-container` as the no-external-tool exact fallback.
 - **Browser benchmark**: `node browser/server.mjs` serves a local drag-and-drop
-  UI comparing the CLI against Brotli 11 (`browser/README.md`).
+  UI comparing the CLI against Brotli 11 (`browser/README.md`). It also scans the
+  local Voidex website, precompresses assets with Photon, and decodes payloads in
+  the browser via `browser/wasm` (`implode_wasm.wasm`).
 - **Next**: Hadron 20 % target (#88: self-dictionary, BCJ/record transforms) and
   Fast encoder speed.
 - **Tests**: core suites green; dedicated black-box CLI suite at

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>IMPLODE // Photon site demo</title>
+    <style>
+      body { margin: 0; color: #dce2eb; background: #080a0e; font: 14px "Segoe UI", sans-serif; }
+      header { display: flex; align-items: center; gap: 1rem; padding: 0.8rem 1rem; border-bottom: 1px solid #29313e; }
+      header strong { color: #4ce0c5; font: 700 12px "Cascadia Mono", monospace; letter-spacing: 0.16em; }
+      #state { color: #8e9aac; font: 11px "Cascadia Mono", monospace; }
+      iframe { display: block; width: 100%; height: calc(100vh - 45px); border: 0; background: white; }
+      a { color: #4ce0c5; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>PHOTON // SERVICE WORKER DEMO</strong>
+      <span id="state">starting...</span>
+      <a href="/">back to benchmark</a>
+    </header>
+    <iframe id="site" title="Photon-decoded website"></iframe>
+    <script>
+      const state = document.getElementById("state");
+      const frame = document.getElementById("site");
+      async function boot() {
+        if (!("serviceWorker" in navigator)) {
+          state.textContent = "service workers are not available";
+          frame.src = "/photon-site/index.html";
+          return;
+        }
+        try {
+          await navigator.serviceWorker.register("/photon-sw.js", {
+            scope: "/photon-site/",
+            type: "module",
+          });
+          await navigator.serviceWorker.ready;
+          state.textContent = "service worker active · assets decode from Photon";
+          frame.src = "/photon-site/index.html";
+        } catch (error) {
+          state.textContent = `service worker failed: ${error.message || error}`;
+          frame.src = "/photon-site/index.html";
+        }
+      }
+      boot();
+    </script>
+  </body>
+</html>

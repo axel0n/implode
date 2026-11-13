@@ -1,11 +1,12 @@
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdtemp, rm, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { performance } from "node:perf_hooks";
+import { existsSync } from "node:fs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -20,6 +21,31 @@ const MODES = new Set([
   "photon-stream",
   "photon-browse",
 ]);
+const WEB_MODES = new Set(["photon-stream", "photon-browse"]);
+const DEFAULT_SITE = resolve(ROOT, "..", "voidex", "website");
+const WEB_ROOT = resolve(
+  process.env.WEB_ROOT || (existsSync(DEFAULT_SITE) ? DEFAULT_SITE : PUBLIC),
+);
+const WEB_EXTENSIONS = new Set([
+  ".html",
+  ".htm",
+  ".css",
+  ".js",
+  ".mjs",
+  ".json",
+  ".svg",
+  ".txt",
+  ".xml",
+  ".map",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".ico",
+  ".woff",
+  ".woff2",
+]);
+const webCache = new Map();
 
 const exeCandidates = [
   process.env.IMPLODE_EXE,
@@ -170,11 +196,148 @@ async function compare(buffer, inputName, mode) {
   }
 }
 
+const WEB_SKIP_DIRS = new Set([
+  ".git",
+  ".vercel",
+  "node_modules",
+  "dist",
+  "target",
+  "build",
+  "coverage",
+]);
+
+const WEB_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+async function walkWeb(root, dir = root, out = []) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!WEB_SKIP_DIRS.has(entry.name)) await walkWeb(root, path, out);
+    } else if (entry.isFile() && WEB_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
+      out.push(path);
+    }
+  }
+  return out;
+}
+
+function insideWebRoot(relativePath) {
+  const target = resolve(WEB_ROOT, relativePath);
+  return target === WEB_ROOT || target.startsWith(`${WEB_ROOT}\\`) || target.startsWith(`${WEB_ROOT}/`);
+}
+
+async function ensureWebManifest(mode) {
+  if (!WEB_MODES.has(mode)) throw new Error(`unknown web mode: ${mode}`);
+  if (webCache.has(mode)) return webCache.get(mode);
+
+  const files = await walkWeb(WEB_ROOT);
+  if (!files.length) throw new Error(`no web assets found under ${WEB_ROOT}`);
+  const work = await mkdtemp(join(tmpdir(), "implode-web-"));
+  const assets = [];
+  const payloads = new Map();
+  try {
+    for (const path of files.slice(0, 80)) {
+      const inputStat = await stat(path);
+      if (inputStat.size === 0 || inputStat.size > 8 * 1024 * 1024) continue;
+      const original = await readFile(path);
+      const relativePath = relative(WEB_ROOT, path).replaceAll("\\", "/");
+      const archive = join(work, `asset-${assets.length}.vdx`);
+      const result = await run(implodeExe, [
+        "compress",
+        path,
+        "-o",
+        archive,
+        "-f",
+        "--mode",
+        mode,
+        "--level",
+        "2",
+      ]);
+      if (result.code !== 0) {
+        throw new Error(
+          `${relativePath}: ${(result.stderr || result.stdout || "implode failed").trim()}`,
+        );
+      }
+      const photonBytes = await readFile(archive);
+      const brotliStart = performance.now();
+      const brotli = brotliCompressSync(original, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: original.length,
+        },
+      });
+      const brotliMs = performance.now() - brotliStart;
+      assets.push({
+        path: relativePath,
+        type: WEB_TYPES[extname(path).toLowerCase()] || "application/octet-stream",
+        inputBytes: original.length,
+        photonBytes: photonBytes.length,
+        brotliBytes: brotli.length,
+        photonMs: result.ms,
+        brotliMs,
+        verified:
+          result.stdout.includes("round-trip verified") ||
+          result.stderr.includes("round-trip verified"),
+      });
+      payloads.set(relativePath, photonBytes);
+      if (assets.reduce((sum, asset) => sum + asset.inputBytes, 0) > 32 * 1024 * 1024) break;
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  assets.sort((a, b) => a.path.localeCompare(b.path));
+  const totals = assets.reduce(
+    (sum, asset) => ({
+      inputBytes: sum.inputBytes + asset.inputBytes,
+      photonBytes: sum.photonBytes + asset.photonBytes,
+      brotliBytes: sum.brotliBytes + asset.brotliBytes,
+    }),
+    { inputBytes: 0, photonBytes: 0, brotliBytes: 0 },
+  );
+  const manifest = {
+    root: WEB_ROOT,
+    mode,
+    assets,
+    totals,
+    wasmBytes: (await stat(join(PUBLIC, "implode_wasm.wasm"))).size,
+  };
+  webCache.set(mode, { manifest, payloads });
+  return { manifest, payloads };
+}
+
 async function serveStatic(res, pathname) {
   const assets = {
     "/": ["index.html", "text/html; charset=utf-8"],
     "/app.js": ["app.js", "text/javascript; charset=utf-8"],
     "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+    "/photon-decoder.js": ["photon-decoder.js", "text/javascript; charset=utf-8"],
+    "/photon-sw.js": ["photon-sw.js", "text/javascript; charset=utf-8"],
+    "/photon-demo.html": ["photon-demo.html", "text/html; charset=utf-8"],
+    "/implode_wasm.wasm": ["implode_wasm.wasm", "application/wasm"],
   };
   const asset = assets[pathname];
   if (!asset) return false;
@@ -195,6 +358,58 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (req.method === "GET" && (await serveStatic(res, url.pathname))) return;
+    if (req.method === "GET" && url.pathname.startsWith("/photon-site/")) {
+      const relativePath =
+        decodeURIComponent(url.pathname.slice("/photon-site/".length)) || "index.html";
+      if (!insideWebRoot(relativePath)) throw new Error("invalid site path");
+      const target = resolve(WEB_ROOT, relativePath);
+      const bytes = await readFile(target);
+      res.writeHead(200, {
+        "content-type": WEB_TYPES[extname(target).toLowerCase()] || "application/octet-stream",
+        "content-length": String(bytes.length),
+        "cache-control": "no-store",
+      });
+      res.end(bytes);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/web-assets") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { manifest } = await ensureWebManifest(mode);
+      json(res, 200, { ok: true, ...manifest });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-asset") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const assetPath = url.searchParams.get("path") || "";
+      if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
+      const { manifest, payloads } = await ensureWebManifest(mode);
+      const asset = manifest.assets.find((item) => item.path === assetPath);
+      const payload = payloads.get(assetPath);
+      if (!asset || !payload) throw new Error(`asset not found: ${assetPath}`);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(payload.length),
+        "x-photon-mode": mode,
+        "x-original-type": asset.type,
+        "x-original-bytes": String(asset.inputBytes),
+        "cache-control": "no-store",
+      });
+      res.end(payload);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/raw-asset") {
+      const assetPath = url.searchParams.get("path") || "";
+      if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
+      const target = resolve(WEB_ROOT, assetPath);
+      const bytes = await readFile(target);
+      res.writeHead(200, {
+        "content-type": WEB_TYPES[extname(target).toLowerCase()] || "application/octet-stream",
+        "content-length": String(bytes.length),
+        "cache-control": "no-store",
+      });
+      res.end(bytes);
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/api/health") {
       const version = await run(implodeExe, ["--version"], 15_000);
       json(res, 200, {

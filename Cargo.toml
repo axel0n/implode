@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["implode-core", "implode-cli", "sec"]
+members = ["implode-core", "implode-cli", "sec", "browser/wasm"]
 # libFuzzer targets: built by `cargo fuzz` on nightly, never by the workspace build.
 exclude = ["fuzz"]
 
@@ -15,7 +15,7 @@ description = "Implode Engine - a general purpose data compression library power
 [workspace.dependencies]
 implode-core = { path = "implode-core", version = "0.4.1" }
 rayon = "1.10"
-twox-hash = "1.6"
+twox-hash = { version = "1.6", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1.0"
 proptest = "1.5"

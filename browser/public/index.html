@@ -56,6 +56,46 @@
         </div>
       </section>
 
+      <section class="weblab">
+        <div class="weblab-head">
+          <div>
+            <p class="eyebrow">PHOTON // WEB ASSET PIPELINE</p>
+            <h2>Compress the site, not just a file.</h2>
+            <p class="lede tight">
+              Precompress the real HTML, CSS, JS, JSON, SVG, and text files from the
+              local website. Then fetch a Photon payload and decode it in the browser
+              with the WASM decoder.
+            </p>
+          </div>
+          <div class="web-actions">
+            <button id="run-web" class="primary">Benchmark site assets</button>
+            <a class="ghost" href="/photon-demo.html">Open service-worker demo</a>
+            <span id="web-root" class="web-root">local website root</span>
+          </div>
+        </div>
+        <div id="web-summary" class="web-summary hidden">
+          <div><span>original</span><strong id="web-original">—</strong></div>
+          <div><span>photon</span><strong id="web-photon">—</strong></div>
+          <div><span>brotli 11</span><strong id="web-brotli">—</strong></div>
+          <div><span>transfer winner</span><strong id="web-winner">—</strong></div>
+        </div>
+        <div id="web-table-wrap" class="web-table-wrap hidden">
+          <table>
+            <thead>
+              <tr>
+                <th>asset</th>
+                <th>original</th>
+                <th>photon</th>
+                <th>brotli</th>
+                <th>vs brotli</th>
+                <th>decode</th>
+              </tr>
+            </thead>
+            <tbody id="web-table"></tbody>
+          </table>
+        </div>
+      </section>
+
       <section id="results" class="results hidden">
         <div class="result-head">
           <div>
@@ -104,6 +144,6 @@
       <span>ratio + wall-clock comparison · same machine · local process</span>
     </footer>
 
-    <script src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

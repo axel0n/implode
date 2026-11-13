@@ -11,6 +11,10 @@ Notable changes, newest first. The container format is defined by
   page that runs the local Implode CLI and Node's built-in Brotli 11 encoder on the
   same file, then reports compressed size, ratio, wall time, verification, and the
   winner. Includes built-in text/binary samples and runs only on `127.0.0.1`.
+- **Photon web asset pipeline + browser decoder.** The browser lab scans a real
+  website's HTML/CSS/JS/JSON/SVG assets, precompresses each with Photon, compares
+  payloads to Brotli 11, and fetches Photon payloads that are decoded client-side
+  through `implode_wasm.wasm`. `browser/build.ps1` produces the raw-WASM decoder.
 
 ### CLI and archive UX
 

@@ -77,3 +77,6 @@ bench-cache/results.csv
 # npm package staging
 /npm/implode-cli/implode.exe
 /npm/implode-cli/*.tgz
+
+# browser WASM build artifact (built by browser/build.ps1)
+/browser/public/implode_wasm.wasm
