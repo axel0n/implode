@@ -405,25 +405,70 @@ async function ensureSitePack(mode) {
         [zlibConstants.BROTLI_PARAM_SIZE_HINT]: pack.length,
       },
     });
+
+    // Shared web dictionary candidate. It is trained once on the site corpus
+    // and embedded once in this pack, never repeated per asset.
+    const dictPath = join(work, "site.dict");
+    const dictArchive = join(work, "site-dict.vdx");
+    let dictionaryBytes = 0;
+    let dictPack = null;
+    try {
+      const corpus = ordered.map((asset) => resolve(WEB_ROOT, asset.path));
+      const trained = await run(implodeExe, [
+        "dict-train",
+        ...corpus,
+        "-o",
+        dictPath,
+        "--size",
+        "32768",
+      ]);
+      if (trained.code === 0) {
+        dictionaryBytes = (await stat(dictPath)).size;
+        const packed = await run(implodeExe, [
+          "compress",
+          source,
+          "-o",
+          dictArchive,
+          "-f",
+          "--mode",
+          mode,
+          "--level",
+          "2",
+          "--no-metadata",
+          "--dict",
+          dictPath,
+        ]);
+        if (packed.code === 0) {
+          dictPack = await readFile(dictArchive);
+        }
+      }
+    } catch {
+      // The dictionary candidate is optional; a failed trainer must not break
+      // the ordinary pack path.
+    }
+
     const perAssetBrotliBytes = manifest.totals.brotliBytes;
-    const best = Math.min(photon.length, brotli.length, perAssetBrotliBytes);
-    const strategy =
-      best === photon.length
-        ? "photon-pack"
-        : best === brotli.length
-          ? "brotli-pack"
-          : "per-asset";
+    const candidates = [
+      ["photon-pack", photon.length],
+      ["brotli-pack", brotli.length],
+      ["dict-pack", dictPack?.length ?? Number.POSITIVE_INFINITY],
+      ["per-asset", perAssetBrotliBytes],
+    ];
+    const [strategy] = candidates.sort((a, b) => a[1] - b[1])[0];
     const data = {
       manifestBytes,
       packOriginalBytes: pack.length,
       photonPack: photon,
       brotliPack: brotli,
+      dictPack,
       stats: {
         mode,
         assets: entries.length,
         packOriginalBytes: pack.length,
         photonPackBytes: photon.length,
         brotliPackBytes: brotli.length,
+        dictionaryBytes,
+        dictPackBytes: dictPack?.length ?? null,
         perAssetBrotliBytes,
         strategy,
         layout: "type-grouped",
@@ -542,6 +587,20 @@ const server = createServer(async (req, res) => {
         "cache-control": "no-store",
       });
       res.end(brotliPack);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-dict-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { dictPack, stats } = await ensureSitePack(mode);
+      if (!dictPack) throw new Error("dictionary pack is not available");
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(dictPack.length),
+        "x-pack-strategy": "dict-pack",
+        "x-pack-assets": String(stats.assets),
+        "cache-control": "no-store",
+      });
+      res.end(dictPack);
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-asset") {

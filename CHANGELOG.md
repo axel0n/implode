@@ -31,8 +31,9 @@ Notable changes, newest first. The container format is defined by
   per-asset brotli **448.8 KB**. The service worker uses the winning pack, warms
   it during install, and caches decoded assets in `photon-site-assets-v2`.
   Current browser pack timing: **9-12 ms** native (brotli pack) vs **63-84 ms** cold
-  Photon pack. Shared site dictionaries (1-32 KiB) were measured and rejected
-  because their total did not beat the pack.
+  Photon pack. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
+  smaller 1-16 KiB dictionaries were also measured and rejected because their total
+  did not beat the pack.
 
 ### CLI and archive UX
 

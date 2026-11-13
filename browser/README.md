@@ -67,9 +67,12 @@ it natively in about **9 ms**. The service worker caches decoded assets in
 `photon-site-assets-v2` and warms the chosen pack during install.
 
 The Photon pack still beats per-asset Brotli on size (444.7 KB vs 448.8 KB) and is
-the fallback if Brotli's pack is unavailable. A shared site-trained dictionary was
-also measured at 1, 2, 4, 8, 16, and 32 KiB; even with the dictionary served once,
-its total never beat the packed result, so it is not enabled.
+the fallback if Brotli's pack is unavailable. A shared site-trained dictionary is
+built as a fourth candidate: 32 KiB dictionary, 470.9 KiB pack, 49 ms
+fetch+decode. Even with the dictionary counted once, its total did not beat the
+packed result, so it is reported but not selected. Smaller 1, 2, 4, 8, and 16 KiB
+dictionaries were also measured and rejected. The pack layout is type-grouped
+(HTML/CSS/JS neighborhoods), which is the web-specific transform in this build.
 
 A local headless-Chrome run on 2026-11-13 over 44 compressible assets measured:
 

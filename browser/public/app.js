@@ -418,6 +418,11 @@ $("run-pack").addEventListener("click", async () => {
     $("pack-strategy").textContent = stats.strategy;
     $("pack-count").textContent = String(stats.assets);
     $("pack-verified").textContent = stats.verified ? "yes" : "no";
+    $("pack-dict").textContent =
+      stats.dictPackBytes === null ? "—" : formatBytes(stats.dictPackBytes);
+    $("pack-dict-bytes").textContent =
+      stats.dictionaryBytes > 0 ? formatBytes(stats.dictionaryBytes) : "—";
+    $("pack-layout").textContent = stats.layout || "path";
 
     if (stats.strategy === "per-asset") {
       $("pack-speed").textContent = "per-asset wins";
@@ -430,7 +435,12 @@ $("run-pack").addEventListener("click", async () => {
       return;
     }
 
-    const endpoint = stats.strategy === "photon-pack" ? "/photon-pack" : "/brotli-pack";
+    const endpoint =
+      stats.strategy === "photon-pack"
+        ? "/photon-pack"
+        : stats.strategy === "dict-pack"
+          ? "/photon-dict-pack"
+          : "/brotli-pack";
     const fetchStart = performance.now();
     const response = await fetch(`${endpoint}?mode=${encodeURIComponent(webMode())}`);
     if (!response.ok) throw new Error(`pack fetch failed: HTTP ${response.status}`);
@@ -439,7 +449,9 @@ $("run-pack").addEventListener("click", async () => {
 
     const decodeStart = performance.now();
     const decoded =
-      stats.strategy === "photon-pack" ? await decodePhoton(payload) : payload;
+      stats.strategy === "photon-pack" || stats.strategy === "dict-pack"
+        ? await decodePhoton(payload)
+        : payload;
     const decodeMs = performance.now() - decodeStart;
 
     const parseStart = performance.now();
@@ -470,11 +482,23 @@ $("run-pack").addEventListener("click", async () => {
       photonPackMs = performance.now() - photonStart;
     }
 
+    let dictPackMs = null;
+    if (stats.dictPackBytes !== null && stats.strategy !== "dict-pack") {
+      const dictStart = performance.now();
+      const dictResponse = await fetch(`/photon-dict-pack?mode=${encodeURIComponent(webMode())}`);
+      if (!dictResponse.ok) throw new Error(`dict pack failed: HTTP ${dictResponse.status}`);
+      const dictPayload = new Uint8Array(await dictResponse.arrayBuffer());
+      const dictDecoded = await decodePhoton(dictPayload);
+      parsePhotonPack(dictDecoded);
+      dictPackMs = performance.now() - dictStart;
+    }
+
     $("pack-speed").textContent = formatMs(fetchMs + decodeMs + parseMs);
     $("pack-decode").textContent =
       photonPackMs === null
         ? formatMs(decodeMs)
         : `P ${formatMs(photonPackMs)} / B ${formatMs(decodeMs)}`;
+    $("pack-dict-decode").textContent = dictPackMs === null ? "—" : formatMs(dictPackMs);
     status.textContent = `site pack ready · ${stats.strategy}`;
     status.className = "status ok";
     showLog(
@@ -484,11 +508,14 @@ $("run-pack").addEventListener("click", async () => {
         `assets: ${stats.assets}\\n` +
         `photon pack: ${formatBytes(stats.photonPackBytes)}\\n` +
         `brotli pack: ${formatBytes(stats.brotliPackBytes)}\\n` +
+        `dict pack: ${stats.dictPackBytes === null ? "—" : formatBytes(stats.dictPackBytes)}\\n` +
+        `dictionary: ${stats.dictionaryBytes > 0 ? formatBytes(stats.dictionaryBytes) : "—"}\\n` +
         `per-asset brotli: ${formatBytes(stats.perAssetBrotliBytes)}\\n` +
         `payload: ${formatBytes(payload.length)}\\n` +
         `decoded: ${formatBytes(decoded.length)}\\n` +
         `selected fetch: ${formatMs(fetchMs)} · decode: ${formatMs(decodeMs)} · parse: ${formatMs(parseMs)}\\n` +
         `photon pack fetch+decode: ${photonPackMs === null ? "selected" : formatMs(photonPackMs)}\\n` +
+        `dict pack fetch+decode: ${dictPackMs === null ? "not measured" : formatMs(dictPackMs)}\\n` +
         `verified: ${stats.verified ? "yes" : "no"}`,
     );
   } catch (error) {
