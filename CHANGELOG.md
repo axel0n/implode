@@ -16,11 +16,15 @@ Notable changes, newest first. The container format is defined by
   payloads to Brotli 11, and fetches Photon payloads that are decoded client-side
   through `implode_wasm.wasm`. `browser/build.ps1` produces the raw-WASM decoder.
   `/photon-demo.html` registers a module service worker that intercepts
-  `/photon-site/` requests and returns decoded payloads as normal site responses.
-  The **Run browser speed test** measures per-asset fetch plus decode, split into
-  Photon fetch/WASM decode and Brotli fetch/native decode. A 53-asset local run
-  measured 3.34 MB / 153 ms for Photon vs 2.98 MB / 106 ms for Brotli; the loss is
-  reported rather than hidden.
+  `/photon-site/` requests and returns decoded payloads as normal site responses;
+  already-compressed images/fonts fall back to the normal route.
+- **Small-web-asset and decoder work.** `implode compress --no-metadata` skips
+  source TLVs so the compact container stays compact. Compact now accepts Photon
+  single-chunk profiles and up to 1 MiB, dropping the fixed header/chunk table for
+  web assets. The WASM decoder profile is stripped/debug-free/`opt-level=s`:
+  **2.36 MB -> 573 KB**, with 38 KB CSS decode at ~0.92 ms in the Node probe.
+  A 44-asset browser run measured 485.6 KB / 168 ms for Photon (93 fetch + 76
+  decode) vs 448.8 KB / 107 ms for Brotli; the loss is still reported honestly.
 
 ### CLI and archive UX
 

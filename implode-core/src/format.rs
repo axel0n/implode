@@ -17,10 +17,11 @@ pub const MAGIC: [u8; 4] = *b"VDX1";
 /// is compact and anything starting with `VDX1` is a full header.
 pub const COMPACT_MAGIC: [u8; 2] = *b"vx";
 
-/// Largest original size eligible for the compact container: files up to 10 KiB.
+/// Largest original size eligible for the compact container: files up to 1 MiB.
 /// (Compact overhead is ~15 B at any size, so the gate is about keeping the
-/// *feature* tiny-file-only, not about a size-dependent cost.)
-pub const COMPACT_MAX_ORIGINAL: u64 = 10 * 1024;
+/// *feature* to single-chunk files, not about a size-dependent cost. The larger
+/// ceiling matters for web assets, which are usually one sub-MiB chunk.)
+pub const COMPACT_MAX_ORIGINAL: u64 = 1024 * 1024;
 
 /// Format version this build reads and writes.
 ///
@@ -584,7 +585,9 @@ impl Header {
             return None;
         }
         let cm = (self.content_type as u8) | ((self.mode as u8) << 3);
-        if self.content_type as u8 > 0x07 || self.mode as u8 > 0x03 {
+        // Modes 4/5 are Photon's single-chunk profiles and fit the same nibble.
+        // BytePlane4 is multi-chunk, so it never reaches here.
+        if self.content_type as u8 > 0x07 || self.mode as u8 > 0x06 {
             return None; // future enum values ride the full header until compact learns them
         }
         let mut out = Vec::with_capacity(16);
@@ -963,6 +966,18 @@ mod tests {
         assert_eq!(back.chunks[0].original_offset, 0);
         // Informational TLVs are gone by design; decode never reads them.
         assert!(back.extra.is_empty());
+    }
+
+    #[test]
+    fn compact_accepts_photon_web_sized_single_chunks() {
+        let mut h = tiny_sample();
+        h.mode = Mode::PhotonStreaming;
+        h.original_size = 512 * 1024;
+        h.chunks[0].original_size = (512 * 1024) as u32;
+        let bytes = h.to_compact_bytes().expect("Photon single chunk fits compact");
+        let (back, _) = Header::from_bytes(&bytes).unwrap();
+        assert_eq!(back.mode, Mode::PhotonStreaming);
+        assert_eq!(back.original_size, 512 * 1024);
     }
 
     #[test]

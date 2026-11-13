@@ -97,7 +97,7 @@ compressed_size 24–32, xxh64 checksum 32–40, chunk_count 40–44, tlv_len 44
 region (`PIPELINE`, `DICT_FINGERPRINT`, …; unknown tags skipped), then the chunk table:
 16-byte entries (`u64` original offset, `u32` original size, `u32` compressed size)
 exactly tiling the body. Format 2 adds the compact `vx` container for tiny
-single-chunk files (original ≤ 10 KiB, no dict, no lossy): `vx` | flags | content∪mode
+single-chunk files (original ≤ 1 MiB, no dict, no lossy): `vx` | flags | content∪mode
 | varint orig | varint body | varint dict_id(0) | u64 checksum | body — ~15 B
 overhead, no chunk table, informational TLVs dropped (decode never reads them).
 `dict_id`: 0 none, 1 text (64 KiB), 2 prose (64 KiB), 3 code

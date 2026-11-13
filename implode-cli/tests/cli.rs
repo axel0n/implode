@@ -176,6 +176,37 @@ fn source_name_and_timestamp_survive_round_trip() {
 }
 
 #[test]
+fn no_metadata_web_assets_keep_the_compact_container() {
+    let tmp = TempDir::new("compact-web");
+    let dir = tmp.path();
+    let body = b"<section><h1>Photon web asset</h1><p>compact container test</p></section>\n"
+        .repeat(400);
+    write_file(&dir.join("web.html"), &body);
+
+    let compressed = run(
+        dir,
+        &[
+            "compress",
+            "web.html",
+            "-o",
+            "web.vdx",
+            "-f",
+            "--mode",
+            "photon-stream",
+            "--no-metadata",
+        ],
+    );
+    assert_ok(&compressed, "compress web asset without metadata");
+    let bytes = fs::read(dir.join("web.vdx")).unwrap();
+    assert_eq!(&bytes[..2], b"vx", "web asset should use the compact container");
+    assert!(bytes.len() < body.len(), "web asset should shrink");
+
+    let decompressed = run(dir, &["decompress", "web.vdx", "-o", "back.html", "-f"]);
+    assert_ok(&decompressed, "decompress compact web asset");
+    assert_eq!(fs::read(dir.join("back.html")).unwrap(), body);
+}
+
+#[test]
 fn list_extract_stdout_and_bundle_destination_errors() {
     let tmp = TempDir::new("bundle");
     let dir = tmp.path();

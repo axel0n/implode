@@ -903,7 +903,7 @@ per-worker scratch alive longer than the old per-chunk `Vec` did. It is still un
 New `compress_stream*` / `decompress_stream` (see `docs/FORMAT.md` §6). Header decision:
 known length + `Seek` writer patches a placeholder header (no body buffering, no format
 change); a non-seekable writer or an unknown length buffers the body, capped at 256 MiB
-(`DEFAULT_MAX_BUFFERED_BODY`), and returns `Error::TooLarge` past it. Inputs ≤ 10 KiB use the
+(`DEFAULT_MAX_BUFFERED_BODY`), and returns `Error::TooLarge` past it. Inputs <= 1 MiB use the
 buffer path because the compact header's length depends on the data.
 
 The CLI now streams both directions (`<out>.tmp` + rename, `--progress`, Ctrl+C → cancel
@@ -934,7 +934,7 @@ chunk per window and measured ~3x slower at 1 GB; the window is now exactly `wor
 is still inside the `workers + 2` in-flight bound. Rayon's split over one round is even.
 
 Streaming output is byte-identical to the buffer API for every mode/size tested (0, 1, 1000,
-10240, 10241, 1 MiB, 5 MiB; `-j4`), except `-j1` above the mode target, where the buffer API
+10240, 10241, 1 MiB, 1 MiB+1, 5 MiB; `-j4`), except `-j1` above the mode target, where the buffer API
 emits one whole-file chunk and streaming re-tiles at the mode target to stay bounded — a valid
 container with more chunks, documented in `docs/FORMAT.md` §6. The CLI at default settings
 produced the same 2 104 170-byte container as the pre-change binary (SHA-256 `BBFBFEF5…C99CF`).

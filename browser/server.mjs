@@ -45,6 +45,20 @@ const WEB_EXTENSIONS = new Set([
   ".woff",
   ".woff2",
 ]);
+// Already-compressed media and fonts bypass Photon and are served verbatim.
+// Packaging them only adds container overhead and decoder work.
+const WEB_PRECOMPRESS_EXTENSIONS = new Set([
+  ".html",
+  ".htm",
+  ".css",
+  ".js",
+  ".mjs",
+  ".json",
+  ".svg",
+  ".txt",
+  ".xml",
+  ".map",
+]);
 const webCache = new Map();
 
 const exeCandidates = [
@@ -254,8 +268,10 @@ async function ensureWebManifest(mode) {
   if (!WEB_MODES.has(mode)) throw new Error(`unknown web mode: ${mode}`);
   if (webCache.has(mode)) return webCache.get(mode);
 
-  const files = await walkWeb(WEB_ROOT);
-  if (!files.length) throw new Error(`no web assets found under ${WEB_ROOT}`);
+  const files = (await walkWeb(WEB_ROOT)).filter((path) =>
+    WEB_PRECOMPRESS_EXTENSIONS.has(extname(path).toLowerCase()),
+  );
+  if (!files.length) throw new Error(`no compressible web assets found under ${WEB_ROOT}`);
   const work = await mkdtemp(join(tmpdir(), "implode-web-"));
   const assets = [];
   const payloads = new Map();
@@ -276,6 +292,7 @@ async function ensureWebManifest(mode) {
         mode,
         "--level",
         "2",
+        "--no-metadata",
       ]);
       if (result.code !== 0) {
         throw new Error(

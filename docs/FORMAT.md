@@ -99,15 +99,15 @@ A decoder must check, before decoding anything:
 
 ### 1.4 Compact header (`vx`)
 
-Files with a single chunk that is the whole input, at most **10240** bytes, no dictionary, no
-lossy transform, and no `LOSSY_PARAMS`, `DICT_FINGERPRINT`, `DICT_PAYLOAD`,
+Files with a single chunk that is the whole input, at most **1,048,576** bytes, no dictionary,
+no lossy transform, and no `LOSSY_PARAMS`, `DICT_FINGERPRINT`, `DICT_PAYLOAD`,
 `SOURCE_MTIME`, `SOURCE_MODE`, or `SOURCE_NAME` record, use a two-byte-magic form:
 
 | offset | size | field |
 | --- | --- | --- |
 | 0 | 2 | magic `vx` |
 | 2 | 1 | flags |
-| 3 | 1 | `content_type | (mode << 3)` (mode 0..=5) |
+| 3 | 1 | `content_type | (mode << 3)` (mode 0..=6) |
 | 4 | varint | original size |
 | .. | varint | compressed size |
 | .. | varint | dictionary id |
@@ -400,9 +400,9 @@ byte is encoded. The writer uses that, in order of preference:
 Two small exceptions where streaming delegates to the buffer path, because the choice depends
 on the data rather than the length:
 
-* **Inputs of 10 KiB or less** use the compact container (`COMPACT_MAX_ORIGINAL` = 10240),
-  whose header length varies with the original size's varint. The input is tiny; buffering it
-  costs nothing.
+* **Inputs of 1 MiB or less** use the compact container (`COMPACT_MAX_ORIGINAL` = 1048576),
+  whose header length varies with the original size's varint. The maximum buffered input is
+  still bounded at 1 MiB; compact is what keeps small web assets from paying a full header.
 * **An unrecognised container (passthrough)** is one verbatim chunk with a passthrough header;
   streaming writes it in blocks (seekable) or buffers it within the limit above.
 

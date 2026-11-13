@@ -77,12 +77,13 @@ machine. Do **not** commit the third-party corpus source trees or `.tools/` bina
   with `--preserve-container` as the no-external-tool exact fallback.
 - **Browser benchmark**: `node browser/server.mjs` serves a local drag-and-drop
   UI comparing the CLI against Brotli 11 (`browser/README.md`). It also scans the
-  local Voidex website, precompresses assets with Photon, and decodes payloads in
-  the browser via `browser/wasm` (`implode_wasm.wasm`). The speed test measures
-  fetch+decode per asset: 53 assets, Photon 3.34 MB / 153 ms (97 fetch + 57 WASM
-  decode) vs Brotli 2.98 MB / 106 ms native; decoder load 8 ms warm. Photon loses
-  both size and localhost speed on this site; next browser work is per-asset
-  overhead and decoder size.
+  local Voidex website, precompresses text assets with Photon, and decodes
+  payloads in the browser via `browser/wasm` (`implode_wasm.wasm`). The speed
+  test measures fetch+decode per asset: 44 assets, Photon 485.6 KB / 168 ms (93
+  fetch + 76 WASM decode) vs Brotli 448.8 KB / 107 ms native; decoder load 7 ms
+  warm. WASM is 573 KB after the stripped wasm-release profile; web assets use
+  `--no-metadata` + compact containers. Photon still loses size and localhost
+  speed; next browser work is the data model, not overhead.
 - **Next**: Hadron 20 % target (#88: self-dictionary, BCJ/record transforms) and
   Fast encoder speed.
 - **Tests**: core suites green; dedicated black-box CLI suite at

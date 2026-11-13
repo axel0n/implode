@@ -28,9 +28,9 @@
 //! 3. **Length unknown**: even the chunk *count* is unknown until the input ends, so chunks
 //!    are a fixed [`chunk_size`] and the body is buffered, with the same bound.
 //!
-//! Inputs at or below [`COMPACT_MAX_ORIGINAL`] (10 KiB) take the compact container, whose
+//! Inputs at or below [`COMPACT_MAX_ORIGINAL`] (1 MiB) take the compact container, whose
 //! header length depends on the *compressed* size, so they are handed to the buffer API
-//! after being read — the buffer is then at most 10 KiB.
+//! after being read — the buffer is then at most 1 MiB.
 //!
 //! No case changes the format. Cases 1-3 write exactly the bytes the buffer API writes for
 //! the same chunk plan; `tests/streaming.rs` asserts that byte for byte.
@@ -1280,10 +1280,11 @@ mod tests {
 
     #[test]
     fn streamed_output_is_byte_identical_to_the_buffer_api() {
-        // Sizes that cross every interesting boundary: empty, the compact container limit
-        // (10240) and just past it, then multi-chunk. Neutron's DP parse is far too slow
-        // for a debug build at 5 MiB, so the large case is limited to the cheap modes; the
-        // plan and header paths it exercises are mode-independent.
+        // Sizes that cross every interesting boundary: empty, the old tiny compact
+        // threshold, the current 1 MiB compact limit and just past it, then multi-chunk.
+        // Neutron's DP parse is far too slow for a debug build at 5 MiB, so the large
+        // case is limited to the cheap modes; the plan and header paths it exercises are
+        // mode-independent.
         let cases: &[(Mode, u8, usize)] = &[
             (Mode::Fast, 0, 0),
             (Mode::Fast, 0, 1),
@@ -1291,8 +1292,10 @@ mod tests {
             (Mode::Fast, 0, 10240),
             (Mode::Fast, 0, 10241),
             (Mode::Fast, 0, 1 << 20),
+            (Mode::Fast, 0, (1 << 20) + 1),
             (Mode::Fast, 0, 5 << 20),
             (Mode::Balanced, 0, 10241),
+            (Mode::Balanced, 0, (1 << 20) + 1),
             (Mode::Balanced, 0, 5 << 20),
             (Mode::Neutron, 0, 1000),
             (Mode::Neutron, 0, 10241),

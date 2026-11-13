@@ -9,7 +9,7 @@ async function loadDecoder() {
   if (!decoderPromise) {
     decoderPromise = (async () => {
       const started = performance.now();
-      const response = await fetch("/implode_wasm.wasm", { cache: "force-cache" });
+      const response = await fetch("/implode_wasm.wasm?v=3", { cache: "force-cache" });
       if (!response.ok) throw new Error(`could not load WASM: HTTP ${response.status}`);
       let instance;
       try {

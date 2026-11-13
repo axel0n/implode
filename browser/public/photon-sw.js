@@ -29,10 +29,9 @@ self.addEventListener("fetch", (event) => {
         { cache: "no-store" },
       );
       if (!response.ok) {
-        return new Response(`Photon asset failed: HTTP ${response.status}`, {
-          status: response.status,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        });
+        // Images and fonts are deliberately not Photon-packed; let the normal
+        // site route serve them verbatim.
+        return fetch(event.request);
       }
       const payload = new Uint8Array(await response.arrayBuffer());
       const decoded = await decodePhoton(payload);

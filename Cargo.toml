@@ -35,3 +35,16 @@ panic = "unwind"
 [profile.bench]
 inherits = "release"
 debug = true
+
+# Browser decoder: keep the download small. The wasm bridge only decodes, so
+# unwind tables, debug info, and encoder-heavy debug metadata are dead weight.
+[profile.wasm-release]
+inherits = "release"
+# "s" is the measured sweet spot: 573 KB and ~0.92 ms per 38 KB CSS decode,
+# versus 558 KB / 1.33 ms at "z" and 645 KB / 0.92 ms at opt-level 3.
+opt-level = "s"
+debug = false
+strip = "symbols"
+panic = "abort"
+codegen-units = 1
+lto = "fat"

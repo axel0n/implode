@@ -242,6 +242,10 @@ struct CompressArgs {
     /// Skip the round-trip verification pass.
     #[arg(long)]
     no_verify: bool,
+    /// Do not store source name/mtime/mode TLVs. Useful for web assets, where the
+    /// server owns the URL and metadata only makes the container larger.
+    #[arg(long)]
+    no_metadata: bool,
     /// Overwrite an existing output archive.
     #[arg(short = 'f', long)]
     force: bool,
@@ -643,7 +647,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     opts.max_speed = a.max_speed;
     opts.fast_decode = a.fast_decode;
     opts.name = input_name.clone();
-    if a.input != "-" {
+    if a.input != "-" && !a.no_metadata {
         let input_path = Path::new(&a.input);
         opts.source_name = input_path
             .file_name()
@@ -772,7 +776,9 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     // Windows refuses a rename over a path held open by this process, hence the drop above.
     // It also refuses to replace an existing archive; the new one is complete, so an
     // explicit rerun after changing modes should replace the old file.
-    preserve_compact_source_extension(&tmp, Path::new(&a.input))?;
+    if !a.no_metadata {
+        preserve_compact_source_extension(&tmp, Path::new(&a.input))?;
+    }
     if out_path.exists() {
         std::fs::remove_file(&out_path).map_err(|e| io(out_path.display(), e))?;
     }
@@ -829,6 +835,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
             dict: "none".into(),
             threads: a.threads,
             no_verify: a.no_verify,
+            no_metadata: false,
             force: a.force,
             progress: a.progress,
             max_speed: false,

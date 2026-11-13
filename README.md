@@ -112,8 +112,8 @@ powershell -ExecutionPolicy Bypass -File scripts/package-npm.ps1
 ```
 
 Browser comparison UI against Brotli 11, including a Photon web-asset pipeline
-(HTML/CSS/JS/JSON/SVG from the local Voidex site), in-browser WASM decoding, a
-fetch+decode speed test, and a service-worker site demo:
+(HTML/CSS/JS/JSON/SVG from the local Voidex site), a 573 KB in-browser WASM
+decoder, fetch+decode speed measurement, and a service-worker site demo:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File browser/build.ps1
