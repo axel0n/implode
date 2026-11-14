@@ -549,6 +549,46 @@ $("run-pack").addEventListener("click", async () => {
   }
 });
 
+$("run-routes").addEventListener("click", async () => {
+  const button = $("run-routes");
+  if (button.disabled) return;
+  button.disabled = true;
+  status.textContent = "scanning route dependency graphs...";
+  status.className = "status";
+  try {
+    const response = await fetch("/api/routes?stats=1");
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "route scan failed");
+    $("route-panel").classList.remove("hidden");
+    const body = $("route-table");
+    body.replaceChildren();
+    for (const route of data.stats) {
+      const row = document.createElement("tr");
+      const cells = [
+        route.route,
+        String(route.assets ?? "?"),
+        String(route.nativeAssets?.length ?? 0),
+        route.packBytes ? formatBytes(route.packBytes) : route.error || "—",
+        route.codec || "brotli",
+      ];
+      for (const value of cells) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+    status.textContent = "routes ready · " + data.stats.length;
+    status.className = "status ok";
+  } catch (error) {
+    status.textContent = error.message || String(error);
+    status.className = "status bad";
+    showLog(status.textContent);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 (async () => {
   try {
     const response = await fetch("/api/health");

@@ -92,13 +92,13 @@ The service worker no longer starts with the whole-site pack. It preloads only
 the index dependency graph and loads other routes on demand:
 
 ```text
-index.html route   9 assets   21.9 KiB Brotli, native decode
-docs.html route    7 assets   27.1 KiB Brotli / 24.6 KiB CM
+index.html route   4 assets   12.5 KiB Brotli, native decode
+docs.html route    4 assets   24.3 KiB Brotli / 21.8 KiB CM
 ```
 
 The first route uses native Brotli for fast first paint. Lazy HTML routes use CM
 where its size win is useful; `photon-demo.html` prefetches a route on link hover.
-This avoids shipping 44 assets to the homepage when it only needs nine.
+This avoids shipping 44 assets to the homepage when it only needs four.
 
 A local headless-Chrome run on 2026-11-14 over 44 compressible assets measured:
 

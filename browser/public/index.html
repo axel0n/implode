@@ -71,6 +71,7 @@
             <button id="run-web" class="primary">Benchmark site assets</button>
             <button id="run-speed" class="ghost" disabled>Run browser speed test</button>
             <button id="run-pack" class="ghost">Build site pack</button>
+            <button id="run-routes" class="ghost">Scan routes</button>
             <a class="ghost" href="/photon-demo.html">Open service-worker demo</a>
             <span id="web-root" class="web-root">local website root</span>
           </div>
@@ -102,7 +103,16 @@
           <div><span>dict pack decode</span><strong id="pack-dict-decode">—</strong></div>
           <div><span>pack layout</span><strong id="pack-layout">—</strong></div>
         </div>
-        <div id="web-table-wrap" class="web-table-wrap hidden">
+        <div id="route-panel" class="web-table-wrap hidden">
+          <table>
+            <thead>
+              <tr><th>route</th><th>text assets</th><th>native assets</th><th>route pack</th><th>codec</th></tr>
+            </thead>
+            <tbody id="route-table"></tbody>
+          </table>
+        </div>
+
+<div id="web-table-wrap" class="web-table-wrap hidden">
           <table>
             <thead>
               <tr>
