@@ -108,6 +108,11 @@ docs.html route    4 assets   24.3 KiB Brotli / 21.8 KiB CM
 The first route uses native Brotli for fast first paint. Lazy HTML routes use CM
 where its size win is useful; `photon-demo.html` prefetches a route on link hover.
 This avoids shipping 44 assets to the homepage when it only needs four.
+For lazy CM routes, the client also builds a block manifest: the route pack is
+split into 4 independent CM blocks, decoded by four Web Workers in parallel, and
+the decoded assets are written into `photon-site-assets-v4`. The docs route is
+prefetched on idle and on link hover. A fast lower-memory CM profile was tested
+but was slower on these small routes, so the normal profile remains.
 
 A local headless-Chrome run on 2026-11-14 over 44 compressible assets measured:
 

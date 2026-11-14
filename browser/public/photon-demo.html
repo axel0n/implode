@@ -23,34 +23,98 @@
     <script>
       const state = document.getElementById("state");
       const frame = document.getElementById("site");
+      async function prefetchCmBlocks(route) {
+        try {
+          const manifest = await fetch(
+            "/api/route-blocks?route=" + encodeURIComponent(route),
+            { cache: "no-store" },
+          ).then((response) => response.json());
+          if (!manifest.ok || !manifest.entries?.length) return;
+          const chunks = new Array(manifest.entries.length);
+          await Promise.all(
+            manifest.entries.map(
+              (entry) =>
+                new Promise((resolve, reject) => {
+                  const worker = new Worker("/photon-cm-worker.js", { type: "module" });
+                  worker.onmessage = (event) => {
+                    worker.terminate();
+                    if (event.data.error) reject(new Error(event.data.error));
+                    else {
+                      chunks[event.data.index] = new Uint8Array(event.data.bytes);
+                      resolve();
+                    }
+                  };
+                  worker.onerror = (error) => {
+                    worker.terminate();
+                    reject(error);
+                  };
+                  const url =
+                    "/photon-route-block?route=" +
+                    encodeURIComponent(route) +
+                    "&index=" +
+                    encodeURIComponent(entry.index);
+                  worker.postMessage({ index: entry.index, url });
+                }),
+            ),
+          );
+          const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+          const pack = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            pack.set(chunk, offset);
+            offset += chunk.length;
+          }
+          const { parsePhotonPack } = await import("/photon-pack.js");
+          const decoded = parsePhotonPack(pack);
+          const cache = await caches.open("photon-site-assets-v4");
+          for (const entry of decoded.entries) {
+            await cache.put(
+              new Request(new URL("/photon-site/" + entry.path, location.origin)),
+              new Response(entry.bytes, {
+                headers: { "content-type": entry.type },
+              }),
+            );
+          }
+        } catch {
+          // Prefetch is an optimization; navigation still works through the SW.
+        }
+      }
+
+      function attachPrefetch() {
+        frame.addEventListener("load", () => {
+          try {
+            const doc = frame.contentDocument;
+            if (!doc) return;
+            for (const link of doc.querySelectorAll("a[href]")) {
+              const url = new URL(link.href, frame.contentWindow.location.href);
+              if (url.origin !== location.origin || !url.pathname.startsWith("/photon-site/")) continue;
+              const route = decodeURIComponent(url.pathname.slice("/photon-site/".length));
+              if (!route.endsWith(".html")) continue;
+              link.addEventListener(
+                "mouseenter",
+                () => {
+                  navigator.serviceWorker.ready
+                    .then((registration) => {
+                      registration.active?.postMessage({ type: "prefetch-route", route });
+                    })
+                    .catch(() => {});
+                  if (route !== "index.html") prefetchCmBlocks(route);
+                },
+                { once: true },
+              );
+            }
+            setTimeout(() => prefetchCmBlocks("docs.html"), 2500);
+          } catch {
+            // Cross-origin or unloaded frame; no prefetch.
+          }
+        });
+      }
+
       async function boot() {
+        attachPrefetch();
         if (!("serviceWorker" in navigator)) {
           state.textContent = "service workers are not available";
-          frame.src = "/photon-site/index.html";          frame.addEventListener("load", () => {
-            try {
-              const doc = frame.contentDocument;
-              if (!doc) return;
-              for (const link of doc.querySelectorAll("a[href]")) {
-                const url = new URL(link.href, frame.contentWindow.location.href);
-                if (url.origin !== location.origin || !url.pathname.startsWith("/photon-site/")) continue;
-                const route = decodeURIComponent(url.pathname.slice("/photon-site/".length));
-                if (!route.endsWith(".html")) continue;
-                link.addEventListener(
-                  "mouseenter",
-                  () => {
-                    navigator.serviceWorker.ready
-                      .then((registration) => {
-                        registration.active?.postMessage({ type: "prefetch-route", route });
-                      })
-                      .catch(() => {});
-                  },
-                  { once: true },
-                );
-              }
-            } catch {
-              // Cross-origin or unloaded frame; no prefetch.
-            }
-          });
+          frame.src = "/photon-site/index.html";
           return;
         }
         try {
@@ -69,7 +133,7 @@
           state.textContent = "service worker active · route packs";
           frame.src = "/photon-site/index.html";
         } catch (error) {
-          state.textContent = `service worker failed: ${error.message || error}`;
+          state.textContent = "service worker failed: " + (error.message || error);
           frame.src = "/photon-site/index.html";
         }
       }

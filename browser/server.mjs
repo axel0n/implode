@@ -81,6 +81,7 @@ const WEB_PRECOMPRESS_EXTENSIONS = new Set([
 const webCache = new Map();
 const packCache = new Map();
 const routeCache = new Map();
+const routeBlockCache = new Map();
 
 const exeCandidates = [
   process.env.IMPLODE_EXE,
@@ -774,6 +775,7 @@ async function ensureRoutePack(route, codec = "brotli") {
   }
   const data = {
     payload,
+    pack,
     stats: {
       route: name,
       codec,
@@ -790,6 +792,51 @@ async function ensureRoutePack(route, codec = "brotli") {
   return data;
 }
 
+async function ensureRouteBlocks(route) {
+  const name = routeName(route);
+  if (routeBlockCache.has(name)) return routeBlockCache.get(name);
+  const routePack = await ensureRoutePack(name, "brotli");
+  const pack = routePack.pack;
+  const blocks = 4;
+  const blockSize = Math.ceil(pack.length / blocks);
+  const work = await mkdtemp(join(tmpdir(), "implode-route-blocks-"));
+  const entries = [];
+  try {
+    for (let index = 0; index < blocks; index++) {
+      const offset = index * blockSize;
+      if (offset >= pack.length) break;
+      const length = Math.min(blockSize, pack.length - offset);
+      const input = join(work, "block.bin");
+      const output = join(work, "block.cm");
+      await writeFile(input, pack.subarray(offset, offset + length));
+      const result = await run(photonWebExe, ["c", input, output]);
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+      const payload = await readFile(output);
+      entries.push({
+        index,
+        offset,
+        length,
+        compressedBytes: payload.length,
+        payload,
+      });
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  const data = {
+    route: name,
+    entries,
+    stats: {
+      route: name,
+      blocks: entries.length,
+      originalBytes: pack.length,
+      blockBytes: entries.reduce((sum, entry) => sum + entry.compressedBytes, 0),
+    },
+  };
+  routeBlockCache.set(name, data);
+  return data;
+}
+
 async function serveStatic(res, pathname) {
   const assets = {
     "/": ["index.html", "text/html; charset=utf-8"],
@@ -797,6 +844,7 @@ async function serveStatic(res, pathname) {
     "/styles.css": ["styles.css", "text/css; charset=utf-8"],
     "/photon-decoder.js": ["photon-decoder.js", "text/javascript; charset=utf-8"],
     "/photon-pack.js": ["photon-pack.js", "text/javascript; charset=utf-8"],
+    "/photon-cm-worker.js": ["photon-cm-worker.js", "text/javascript; charset=utf-8"],
     "/photon-sw.js": ["photon-sw.js", "text/javascript; charset=utf-8"],
     "/photon-demo.html": ["photon-demo.html", "text/html; charset=utf-8"],
     "/implode_wasm.wasm": ["implode_wasm.wasm", "application/wasm"],
@@ -881,6 +929,33 @@ const server = createServer(async (req, res) => {
         }
       }
       json(res, 200, { ok: true, routes, stats });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/route-blocks") {
+      const route = url.searchParams.get("route") || "index.html";
+      const data = await ensureRouteBlocks(route);
+      json(res, 200, {
+        ok: true,
+        ...data.stats,
+        entries: data.entries.map(({ payload, ...entry }) => entry),
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-route-block") {
+      const route = url.searchParams.get("route") || "index.html";
+      const block = Number(url.searchParams.get("index") || 0);
+      const data = await ensureRouteBlocks(route);
+      const entry = data.entries.find((item) => item.index === block);
+      if (!entry) throw new Error("route block not found");
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(entry.compressedBytes),
+        "x-block-index": String(entry.index),
+        "x-block-offset": String(entry.offset),
+        "x-block-length": String(entry.length),
+        "cache-control": "no-store",
+      });
+      res.end(entry.payload);
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-route-pack") {

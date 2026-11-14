@@ -45,7 +45,7 @@ Notable changes, newest first. The container format is defined by
   is packed separately. `/index.html` is 4 assets / **12.5 KiB Brotli**; `/docs.html`
   is 4 assets / **24.3 KiB Brotli** or **21.8 KiB CM**. The service worker preloads
   the index route, serves lazy routes on navigation, and prefetches a route on link
-  hover. Images/fonts remain native fallbacks.
+  hover. Lazy CM routes also split into four independent blocks decoded by four Web\n  Workers; decoded assets are cached in `photon-site-assets-v4`. Images/fonts\n  remain native fallbacks.
 
 ### CLI and archive UX
 
