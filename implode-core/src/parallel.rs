@@ -282,6 +282,10 @@ pub struct CompressOptions {
     pub level: u8,
     /// Dictionary to compress against.
     pub dict: Dictionary,
+    /// Embed a custom dictionary payload in the container. Set false when the
+    /// decoder already owns the dictionary (built-in or externally served); the
+    /// fingerprint still rides the header.
+    pub embed_dict: bool,
     /// Lossy parameters, `None` for lossless.
     pub lossy: Option<LossyParams>,
     /// Worker threads, 0 = auto.
@@ -327,6 +331,7 @@ impl Default for CompressOptions {
             mode: Mode::Neutron,
             level: 0,
             dict: Dictionary::default(),
+            embed_dict: true,
             lossy: None,
             threads: 0,
             verify: true,
@@ -695,7 +700,16 @@ pub fn compress_with_observer(
     let mut verified = false;
     if opts.should_verify(total) {
         let tv = std::time::Instant::now();
-        let dopts = DecompressOptions { threads: opts.threads, ..Default::default() };
+        let extra_dicts = if dict.is_empty() {
+            Vec::new()
+        } else {
+            vec![(dict.id, dict.payload.clone())]
+        };
+        let dopts = DecompressOptions {
+            threads: opts.threads,
+            extra_dicts,
+            ..Default::default()
+        };
         let (back, _) = decompress_with(&body, &head, &dopts)?;
         verify_us = tv.elapsed().as_micros() as u64;
         if back != *data {
@@ -1823,7 +1837,7 @@ fn extra_tlvs(route: &Route, opts: &CompressOptions, dict: &Dictionary) -> Vec<(
     ];
     if !dict.is_empty() {
         v.push((tlv::DICT_FINGERPRINT, dict.fingerprint_tlv()));
-        if !dict.is_builtin() {
+        if !dict.is_builtin() && opts.embed_dict {
             v.push((tlv::DICT_PAYLOAD, dict.payload.clone()));
         }
     }

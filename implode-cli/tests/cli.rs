@@ -156,6 +156,60 @@ fn custom_dictionary_is_embedded_and_self_contained() {
 }
 
 #[test]
+fn external_dictionary_is_not_embedded_and_round_trips() {
+    let tmp = TempDir::new("external-dict");
+    let dir = tmp.path();
+    let text = b"html css javascript shared dictionary external test\n";
+    let mut corpus = Vec::new();
+    for _ in 0..200 {
+        corpus.extend_from_slice(text);
+    }
+    write_file(&dir.join("a.txt"), &corpus);
+    write_file(&dir.join("b.txt"), &corpus);
+
+    let trained = run(
+        dir,
+        &[
+            "dict-train",
+            "a.txt",
+            "b.txt",
+            "-o",
+            "custom.dict",
+            "--size",
+            "2048",
+            "--id",
+            "5",
+        ],
+    );
+    assert_ok(&trained, "dict-train for external dictionary");
+
+    let compressed = run(
+        dir,
+        &[
+            "compress",
+            "a.txt",
+            "-o",
+            "a.vdx",
+            "--dict",
+            "custom.dict",
+            "--external-dict",
+            "-f",
+        ],
+    );
+    assert_ok(&compressed, "compress with external dictionary");
+
+    let verified = run(dir, &["verify", "a.vdx", "--dict", "custom.dict"]);
+    assert_ok(&verified, "verify external-dict archive");
+
+    let decompressed = run(
+        dir,
+        &["decompress", "a.vdx", "--dict", "custom.dict", "-o", "back.txt", "-f"],
+    );
+    assert_ok(&decompressed, "decompress external-dict archive");
+    assert_eq!(fs::read(dir.join("back.txt")).unwrap(), corpus);
+}
+
+#[test]
 fn source_name_and_timestamp_survive_round_trip() {
     let tmp = TempDir::new("metadata");
     let dir = tmp.path();

@@ -42,6 +42,11 @@ Notable changes, newest first. The container format is defined by
   in the `.vdx` via a `DICT_PAYLOAD` TLV. `verify` and `decompress` work without
   the original `.dict`; `--dict <file>` is still accepted for older archives.
   `implode info file.dict` now inspects a trained dictionary.
+- **External dictionary payloads.** `implode compress --external-dict --dict file`
+  keeps only the fingerprint in the container, for decoders that already own the
+  dictionary (built-in web dictionaries or a separately cached site dictionary).
+  Compression verification now supplies the encoder dictionary to the round-trip
+  decoder, and the external-dictionary CLI round trip has a regression test.
 - **Timestamps and original names survive ordinary compression.** Single-file
   archives record `SOURCE_MTIME`, `SOURCE_MODE`, and `SOURCE_NAME`; folder bundles
   store the same metadata in `IDXB3` entries. Restores put `.tar.gz`-style names

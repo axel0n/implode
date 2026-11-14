@@ -246,6 +246,10 @@ struct CompressArgs {
     /// server owns the URL and metadata only makes the container larger.
     #[arg(long)]
     no_metadata: bool,
+    /// Do not embed a custom dictionary payload. The decoder must already have
+    /// the dictionary (for example a built-in web dictionary).
+    #[arg(long)]
+    external_dict: bool,
     /// Overwrite an existing output archive.
     #[arg(short = 'f', long)]
     force: bool,
@@ -646,6 +650,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     opts.verify = !a.no_verify;
     opts.max_speed = a.max_speed;
     opts.fast_decode = a.fast_decode;
+    opts.embed_dict = !a.external_dict;
     opts.name = input_name.clone();
     if a.input != "-" && !a.no_metadata {
         let input_path = Path::new(&a.input);
@@ -836,6 +841,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
             threads: a.threads,
             no_verify: a.no_verify,
             no_metadata: false,
+            external_dict: false,
             force: a.force,
             progress: a.progress,
             max_speed: false,
