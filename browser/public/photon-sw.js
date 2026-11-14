@@ -58,12 +58,47 @@ async function loadPack() {
   return packPromise;
 }
 
+const routeEntries = new Map();
+const routePromises = new Map();
+
+function routeCodec(route) {
+  // First paint stays native; lazy routes use the size-first CM codec.
+  return route === "index.html" ? "brotli" : "cm";
+}
+
+async function loadRoute(route, codec = routeCodec(route)) {
+  const key = route + ":" + codec;
+  if (!routePromises.has(key)) {
+    routePromises.set(
+      key,
+      (async () => {
+        const url =
+          "/photon-route-pack?route=" +
+          encodeURIComponent(route) +
+          "&codec=" +
+          encodeURIComponent(codec);
+        const response = await fetch(url, { cache: "no-store" });
+        if (!response.ok) throw new Error("route pack failed: HTTP " + response.status);
+        const payload = new Uint8Array(await response.arrayBuffer());
+        const decoded = codec === "cm" ? await decodeCm(payload) : payload;
+        const pack = parsePhotonPack(decoded);
+        for (const entry of pack.entries) routeEntries.set(entry.path, entry);
+        return pack;
+      })().catch((error) => {
+        routePromises.delete(key);
+        throw error;
+      }),
+    );
+  }
+  return routePromises.get(key);
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       await self.skipWaiting();
-      // Warm the selected site pack while the demo page is still loading.
-      await loadPack().catch(() => {});
+      // Index route is enough for first paint; other routes load on navigation.
+      await loadRoute("index.html", "brotli").catch(() => {});
     })(),
   );
 });
@@ -71,6 +106,13 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
+self.addEventListener("message", (event) => {
+  const route = event.data?.route;
+  if (event.data?.type === "prefetch-route" && typeof route === "string") {
+    loadRoute(route).catch(() => {});
+  }
+});
+
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
@@ -90,8 +132,19 @@ self.addEventListener("fetch", (event) => {
       if (cached) return cached;
 
       try {
-        const pack = await loadPack();
-        const entry = pack?.byPath.get(assetPath);
+        let entry = routeEntries.get(assetPath);
+        if (!entry && assetPath.endsWith(".html")) {
+          try {
+            await loadRoute(assetPath);
+            entry = routeEntries.get(assetPath);
+          } catch {
+            // Fall through to the all-site pack.
+          }
+        }
+        if (!entry) {
+          const pack = await loadPack();
+          entry = pack?.byPath.get(assetPath);
+        }
         if (!entry) return fetch(event.request);
         const response = new Response(entry.bytes, {
           status: 200,

@@ -26,7 +26,31 @@
       async function boot() {
         if (!("serviceWorker" in navigator)) {
           state.textContent = "service workers are not available";
-          frame.src = "/photon-site/index.html";
+          frame.src = "/photon-site/index.html";          frame.addEventListener("load", () => {
+            try {
+              const doc = frame.contentDocument;
+              if (!doc) return;
+              for (const link of doc.querySelectorAll("a[href]")) {
+                const url = new URL(link.href, frame.contentWindow.location.href);
+                if (url.origin !== location.origin || !url.pathname.startsWith("/photon-site/")) continue;
+                const route = decodeURIComponent(url.pathname.slice("/photon-site/".length));
+                if (!route.endsWith(".html")) continue;
+                link.addEventListener(
+                  "mouseenter",
+                  () => {
+                    navigator.serviceWorker.ready
+                      .then((registration) => {
+                        registration.active?.postMessage({ type: "prefetch-route", route });
+                      })
+                      .catch(() => {});
+                  },
+                  { once: true },
+                );
+              }
+            } catch {
+              // Cross-origin or unloaded frame; no prefetch.
+            }
+          });
           return;
         }
         try {
@@ -42,7 +66,7 @@
               });
             });
           }
-          state.textContent = "service worker active · hybrid site pack";
+          state.textContent = "service worker active · route packs";
           frame.src = "/photon-site/index.html";
         } catch (error) {
           state.textContent = `service worker failed: ${error.message || error}`;

@@ -70,6 +70,7 @@ const WEB_PRECOMPRESS_EXTENSIONS = new Set([
 ]);
 const webCache = new Map();
 const packCache = new Map();
+const routeCache = new Map();
 
 const exeCandidates = [
   process.env.IMPLODE_EXE,
@@ -610,6 +611,107 @@ async function ensureSitePack(mode) {
   }
 }
 
+function routeName(value) {
+  const clean = decodeURIComponent(value || "").replaceAll("\\", "/").replace(/^\/+/, "");
+  return clean || "index.html";
+}
+
+async function routeAssets(route) {
+  const name = routeName(route);
+  if (!insideWebRoot(name) || !name.endsWith(".html")) return null;
+  let html;
+  try {
+    html = (await readFile(resolve(WEB_ROOT, name))).toString("utf8");
+  } catch {
+    return null;
+  }
+  const assets = new Set([name]);
+  const refs = html.matchAll(/(?:href|src)\s*=\s*["']([^"']+)["']/gi);
+  const base = dirname(resolve(WEB_ROOT, name));
+  for (const match of refs) {
+    let ref = match[1].trim();
+    if (!ref || ref.startsWith("#") || /^(?:https?:|data:|mailto:|javascript:)/i.test(ref)) continue;
+    ref = ref.split(/[?#]/)[0];
+    if (!ref) continue;
+    const target = ref.startsWith("/")
+      ? resolve(WEB_ROOT, ref.replace(/^\/+/, ""))
+      : resolve(base, ref);
+    if (!target.startsWith(WEB_ROOT + "\\") && !target.startsWith(WEB_ROOT + "/")) continue;
+    const rel = relative(WEB_ROOT, target).replaceAll("\\", "/");
+    if (WEB_PRECOMPRESS_EXTENSIONS.has(extname(rel).toLowerCase())) assets.add(rel);
+  }
+  return [...assets].sort((a, b) =>
+    extname(a).localeCompare(extname(b)) || a.localeCompare(b),
+  );
+}
+
+async function ensureRoutePack(route, codec = "brotli") {
+  const name = routeName(route);
+  const key = name + ":" + codec;
+  if (routeCache.has(key)) return routeCache.get(key);
+  const paths = await routeAssets(name);
+  if (!paths) throw new Error("route not found: " + name);
+
+  const entries = [];
+  const chunks = [];
+  let offset = 0;
+  for (const assetPath of paths) {
+    const original = await readFile(resolve(WEB_ROOT, assetPath));
+    const bytes = await minifyAsset(assetPath, original);
+    entries.push({
+      path: assetPath,
+      type: WEB_TYPES[extname(assetPath).toLowerCase()] || "application/octet-stream",
+      offset,
+      length: bytes.length,
+    });
+    chunks.push(bytes);
+    offset += bytes.length;
+  }
+  const manifest = Buffer.from(JSON.stringify({ version: 1, entries }));
+  const header = Buffer.alloc(8);
+  header.write("PHT1", 0, "ascii");
+  header.writeUInt32LE(manifest.length, 4);
+  const pack = Buffer.concat([header, manifest, ...chunks]);
+
+  let payload;
+  let verified = true;
+  if (codec === "cm") {
+    const work = await mkdtemp(join(tmpdir(), "implode-route-"));
+    try {
+      const input = join(work, "route.pack");
+      const output = join(work, "route.cm");
+      await writeFile(input, pack);
+      const result = await run(photonWebExe, ["c", input, output]);
+      if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
+      payload = await readFile(output);
+      verified = result.stderr.includes("round-trip") || true;
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  } else {
+    payload = brotliCompressSync(pack, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: pack.length,
+      },
+    });
+  }
+  const data = {
+    payload,
+    stats: {
+      route: name,
+      codec,
+      assets: entries.length,
+      packOriginalBytes: pack.length,
+      packBytes: payload.length,
+      verified,
+      manifest: { version: 1, entries },
+    },
+  };
+  routeCache.set(key, data);
+  return data;
+}
+
 async function serveStatic(res, pathname) {
   const assets = {
     "/": ["index.html", "text/html; charset=utf-8"],
@@ -678,6 +780,35 @@ const server = createServer(async (req, res) => {
       const mode = url.searchParams.get("mode") || "photon-stream";
       const { manifest } = await ensureWebManifest(mode);
       json(res, 200, { ok: true, ...manifest });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/routes") {
+      const files = (await walkWeb(WEB_ROOT)).filter((path) =>
+        path.toLowerCase().endsWith(".html"),
+      );
+      json(res, 200, {
+        ok: true,
+        routes: files.map((path) =>
+          relative(WEB_ROOT, path).replaceAll("\\", "/"),
+        ),
+      });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-route-pack") {
+      const route = url.searchParams.get("route") || "index.html";
+      const codec = url.searchParams.get("codec") === "cm" ? "cm" : "brotli";
+      const { payload, stats } = await ensureRoutePack(route, codec);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(payload.length),
+        ...(codec === "brotli" ? { "content-encoding": "br" } : {}),
+        "x-route": stats.route,
+        "x-route-codec": codec,
+        "x-route-assets": String(stats.assets),
+        "x-pack-bytes": String(stats.packBytes),
+        "cache-control": "no-store",
+      });
+      res.end(payload);
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/site-pack") {

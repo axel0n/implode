@@ -49,8 +49,10 @@ from 2.36 MB.
 The **Run browser speed test** button measures per-asset `fetch + decode` in the
 browser. Photon timing is split into HTTP fetch and WASM decode; Brotli timing is
 fetch plus the browser's built-in native decode. The service-worker demo at
-`/photon-demo.html` intercepts `/photon-site/` requests and returns payloads from
-the selected **site pack**; non-pack assets fall back to the normal route.
+`/photon-demo.html` intercepts `/photon-site/` requests and serves **route-scoped
+packs**: the index route stays native Brotli, while lazy routes such as
+`/docs.html` use CM and prefetch on link hover. Non-packed images/fonts fall back
+to the normal route.
 
 ### Site pack and hybrid strategy
 
@@ -83,6 +85,20 @@ total did not beat the packed result, so it is reported but not selected. Smalle
 1, 2, 4, 8, and 16 KiB dictionaries were also measured and rejected. The pack
 layout is type-grouped (HTML/CSS/JS neighborhoods), which is the web-specific
 transform in this build.
+
+### Route-scoped packs
+
+The service worker no longer starts with the whole-site pack. It preloads only
+the index dependency graph and loads other routes on demand:
+
+```text
+index.html route   9 assets   21.9 KiB Brotli, native decode
+docs.html route    7 assets   27.1 KiB Brotli / 24.6 KiB CM
+```
+
+The first route uses native Brotli for fast first paint. Lazy HTML routes use CM
+where its size win is useful; `photon-demo.html` prefetches a route on link hover.
+This avoids shipping 44 assets to the homepage when it only needs nine.
 
 A local headless-Chrome run on 2026-11-14 over 44 compressible assets measured:
 

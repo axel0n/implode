@@ -41,6 +41,11 @@ Notable changes, newest first. The container format is defined by
   **2.1 s cold** for the pack; decoded assets are cached by the service worker so
   repeat navigation is fast. This is a real size win with an explicit first-load
   speed trade.
+- **Route-scoped packs + lazy prefetch.** The dependency graph of each HTML route
+  is packed separately. `/index.html` is 9 assets / **21.9 KiB Brotli**; `/docs.html`
+  is 7 assets / **27.1 KiB Brotli** or **24.6 KiB CM**. The service worker preloads
+  the index route, serves lazy routes on navigation, and prefetches a route on link
+  hover. Images/fonts remain native fallbacks.
 
 ### CLI and archive UX
 
