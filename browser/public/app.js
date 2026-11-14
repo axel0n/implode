@@ -418,6 +418,8 @@ $("run-pack").addEventListener("click", async () => {
     $("pack-strategy").textContent = stats.strategy;
     $("pack-count").textContent = String(stats.assets);
     $("pack-verified").textContent = stats.verified ? "yes" : "no";
+    $("pack-min").textContent =
+      stats.minBrotliPackBytes === null ? "-" : formatBytes(stats.minBrotliPackBytes);
     $("pack-cm").textContent =
       stats.cmPackBytes === null ? "—" : formatBytes(stats.cmPackBytes);
     $("pack-dict").textContent =
@@ -438,8 +440,10 @@ $("run-pack").addEventListener("click", async () => {
     }
 
     const endpoint =
-      stats.strategy === "cm-pack"
-        ? "/photon-cm-pack"
+      stats.strategy === "min-brotli"
+        ? "/photon-min-pack"
+        : stats.strategy === "cm-pack"
+          ? "/photon-cm-pack"
         : stats.strategy === "photon-pack"
           ? "/photon-pack"
           : stats.strategy === "dict-pack"
@@ -463,8 +467,11 @@ $("run-pack").addEventListener("click", async () => {
     const parseStart = performance.now();
     const pack = parsePhotonPack(decoded);
     const parseMs = performance.now() - parseStart;
-    if (decoded.length !== stats.packOriginalBytes) {
-      throw new Error(`pack decoded to ${decoded.length}, expected ${stats.packOriginalBytes}`);
+    const expectedOriginal = stats.strategy === "min-brotli"
+      ? stats.minPackOriginalBytes
+      : stats.packOriginalBytes;
+    if (decoded.length !== expectedOriginal) {
+      throw new Error(`pack decoded to ${decoded.length}, expected ${expectedOriginal}`);
     }
     if (pack.entries.length !== stats.assets) {
       throw new Error(`pack has ${pack.entries.length} entries, expected ${stats.assets}`);

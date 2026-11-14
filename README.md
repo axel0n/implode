@@ -118,7 +118,9 @@ service-worker demo:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File browser/build.ps1
-node browser/server.mjs
+cd browser
+npm install
+node server.mjs
 # open http://127.0.0.1:4173
 ```
 

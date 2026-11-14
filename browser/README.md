@@ -1,7 +1,8 @@
 # Implode browser benchmark
 
-A local, dependency-free web UI comparing the installed Implode CLI against
-Brotli 11 on the same file.
+A local web UI comparing the installed Implode CLI against Brotli 11. The
+site-pack lab uses `esbuild` and `html-minifier-terser` for the minified Brotli
+candidate.
 
 ```powershell
 # one-time WASM target
@@ -10,7 +11,9 @@ rustup target add wasm32-unknown-unknown
 # from the repo root, after a release build
 powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 powershell -ExecutionPolicy Bypass -File browser/build.ps1
-node browser/server.mjs
+cd browser
+npm install
+node server.mjs
 # open http://127.0.0.1:4173
 ```
 
@@ -56,18 +59,22 @@ compressible assets (type-grouped so HTML/CSS/JS neighborhoods stay close in the
 LZ window), then measures the candidates:
 
 ```text
-CM pack           414.1 KB   (real CM, WASM decode ~1.7 s cold)
+CM pack           414.1 KB   (real CM, WASM decode ~2.1 s cold)
+Min Brotli pack   417.8 KB   (native decode ~9 ms)
 photon pack       444.7 KB   (WASM decode ~63-84 ms cold)
 brotli pack       426.1 KB   (native decode ~9-12 ms)
 per-asset brotli  448.8 KB   (44 requests)
 dict pack         470.9 KB   (32 KiB dictionary, 49 ms)
 ```
 
-The server picks the smallest candidate. On the current site the strategy is
-**cm-pack**: the context-mixing codec wins size by about **12 KB** over Brotli,
-but its browser decode is about **1.7 s**. The service worker caches decoded
-assets in `photon-site-assets-v2` and warms the chosen pack during install, so
-repeat navigation is fast; first-load decode is the remaining CM cost.
+The server uses a **speed-first** policy: minified Brotli is native-decoded and
+still beats the unminified Brotli pack, so it wins both size and speed against the
+baseline. On the current site the strategy is **min-brotli**: **417.8 KB / 9 ms**
+versus the unminified Brotli pack **426.1 KB / 9-12 ms**. The CM pack remains the
+absolute size leader at **414.1 KB**, but its WASM decode is about **2.1 s**
+cold; it is reported and available as the size-first option. The service worker
+caches decoded assets in `photon-site-assets-v3` and warms the chosen pack during
+install.
 
 The Photon pack still beats per-asset Brotli on size (444.7 KB vs 448.8 KB). A
 shared site-trained dictionary is built as another candidate: 32 KiB dictionary,
@@ -84,16 +91,17 @@ per-asset Photon   485.6 KB / 168 ms
 per-asset Brotli   448.8 KB / 107-142 ms
 Photon pack        444.7 KB / 61 ms
 Brotli pack        426.1 KB / 9-12 ms
-CM pack            414.1 KB / ~1.7 s cold WASM
+CM pack            414.1 KB / ~2.1 s cold WASM
+Min Brotli pack    417.8 KB / 9 ms
 decoder load       7 ms warm
 wasm               594 KB
 ```
 
 This is a localhost comparison, so it understates the value of smaller payloads
-on a real network. The CM pack is the first real size win over Brotli: **416.2
-KiB vs 426.1 KiB**. Its cost is first-load decode time. The service worker keeps
-the decoded asset cache, so the trade is explicit: smaller first transfer, slower
-first decode, fast repeat navigation.
+on a real network. The speed-first pipeline wins both against the original
+baseline: **417.8 KiB / 9 ms** versus **426.1 KiB / 9-12 ms**. CM remains the
+absolute size leader at **414.1 KiB**, at the cost of first-load decode. The
+service worker keeps the decoded asset cache, so CM repeat navigation is fast.
 
 `IMPLODE_EXE` can point the server at another build. The default lookup is:
 

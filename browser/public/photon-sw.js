@@ -3,7 +3,7 @@ import { parsePhotonPack } from "/photon-pack.js";
 
 const SCOPE = "/photon-site/";
 const MODE = "photon-stream";
-const ASSET_CACHE = "photon-site-assets-v2";
+const ASSET_CACHE = "photon-site-assets-v3";
 
 let statsPromise;
 let packPromise;
@@ -33,8 +33,10 @@ async function loadPack() {
       const endpoint =
         stats.strategy === "cm-pack"
           ? "/photon-cm-pack"
-          : stats.strategy === "photon-pack"
-            ? "/photon-pack"
+          : stats.strategy === "min-brotli"
+            ? "/photon-min-pack"
+            : stats.strategy === "photon-pack"
+              ? "/photon-pack"
             : stats.strategy === "dict-pack"
               ? "/photon-dict-pack"
               : "/brotli-pack";

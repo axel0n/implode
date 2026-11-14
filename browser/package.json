@@ -1,9 +1,13 @@
-{
+﻿{
   "name": "implode-browser-benchmark",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "start": "node server.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "html-minifier-terser": "^7.2.0"
   }
 }

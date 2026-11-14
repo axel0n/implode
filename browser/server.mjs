@@ -8,6 +8,15 @@ import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { performance } from "node:perf_hooks";
 import { existsSync } from "node:fs";
 
+let transformSync = null;
+let htmlMinify = null;
+try {
+  ({ transformSync } = await import("esbuild"));
+  ({ minify: htmlMinify } = await import("html-minifier-terser"));
+} catch {
+  // Minification is optional; the raw pack paths still work.
+}
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const PUBLIC = join(HERE, "public");
@@ -365,6 +374,40 @@ async function ensureWebManifest(mode) {
   return { manifest, payloads };
 }
 
+async function minifyAsset(path, bytes) {
+  const ext = extname(path).toLowerCase();
+  const text = bytes.toString("utf8");
+  try {
+    if ((ext === ".html" || ext === ".htm") && htmlMinify) {
+      return Buffer.from(
+        await htmlMinify(text, {
+          collapseWhitespace: true,
+          removeComments: true,
+          minifyCSS: true,
+          minifyJS: true,
+          removeRedundantAttributes: true,
+          useShortDoctype: true,
+        }),
+      );
+    }
+    if ((ext === ".css" || ext === ".js" || ext === ".mjs") && transformSync) {
+      return Buffer.from(
+        transformSync(text, {
+          loader: ext === ".css" ? "css" : "js",
+          minify: true,
+          legalComments: "none",
+        }).code,
+      );
+    }
+    if (ext === ".json") {
+      return Buffer.from(JSON.stringify(JSON.parse(text)));
+    }
+  } catch {
+    // Never let a minifier failure break the pack.
+  }
+  return bytes;
+}
+
 async function ensureSitePack(mode) {
   if (!WEB_MODES.has(mode)) throw new Error(`unknown web mode: ${mode}`);
   if (packCache.has(mode)) return packCache.get(mode);
@@ -424,6 +467,45 @@ async function ensureSitePack(mode) {
       },
     });
 
+    // Minified Brotli pack: native decode speed with web asset transform.
+    let minBrotli = null;
+    let minPackOriginalBytes = 0;
+    if (transformSync || htmlMinify) {
+      try {
+        const minEntries = [];
+        const minChunks = [];
+        let minOffset = 0;
+        for (const asset of ordered) {
+          const original = await readFile(resolve(WEB_ROOT, asset.path));
+          const bytes = await minifyAsset(asset.path, original);
+          minEntries.push({
+            path: asset.path,
+            type: asset.type,
+            offset: minOffset,
+            length: bytes.length,
+          });
+          minChunks.push(bytes);
+          minOffset += bytes.length;
+        }
+        const minManifest = Buffer.from(
+          JSON.stringify({ version: 1, entries: minEntries }),
+        );
+        const minHeader = Buffer.alloc(8);
+        minHeader.write("PHT1", 0, "ascii");
+        minHeader.writeUInt32LE(minManifest.length, 4);
+        const minPack = Buffer.concat([minHeader, minManifest, ...minChunks]);
+        minPackOriginalBytes = minPack.length;
+        minBrotli = brotliCompressSync(minPack, {
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: minPack.length,
+          },
+        });
+      } catch {
+        minBrotli = null;
+      }
+    }
+
     // Shared web dictionary candidate. It is trained once on the site corpus
     // and embedded once in this pack, never repeated per asset.
     const dictPath = join(work, "site.dict");
@@ -481,12 +563,17 @@ async function ensureSitePack(mode) {
     const perAssetBrotliBytes = manifest.totals.brotliBytes;
     const candidates = [
       ["cm-pack", cmPack?.length ?? Number.POSITIVE_INFINITY],
+      ["min-brotli", minBrotli?.length ?? Number.POSITIVE_INFINITY],
       ["photon-pack", photon.length],
       ["brotli-pack", brotli.length],
       ["dict-pack", dictPack?.length ?? Number.POSITIVE_INFINITY],
       ["per-asset", perAssetBrotliBytes],
     ];
-    const [strategy] = candidates.sort((a, b) => a[1] - b[1])[0];
+    const [smallest] = candidates.sort((a, b) => a[1] - b[1])[0];
+    // Speed-first policy: minified Brotli is native-decoded and still smaller
+    // than the unminified baseline. CM remains the size-first option.
+    const strategy =
+      minBrotli && minBrotli.length < brotli.length ? "min-brotli" : smallest;
     const data = {
       manifestBytes,
       packOriginalBytes: pack.length,
@@ -494,6 +581,7 @@ async function ensureSitePack(mode) {
       brotliPack: brotli,
       dictPack,
       cmPack,
+      minBrotli,
       stats: {
         mode,
         assets: entries.length,
@@ -503,6 +591,8 @@ async function ensureSitePack(mode) {
         dictionaryBytes,
         dictPackBytes: dictPack?.length ?? null,
         cmPackBytes: cmPack?.length ?? null,
+        minBrotliPackBytes: minBrotli?.length ?? null,
+        minPackOriginalBytes,
         perAssetBrotliBytes,
         strategy,
         layout: "type-grouped",
@@ -607,6 +697,21 @@ const server = createServer(async (req, res) => {
         "cache-control": "no-store",
       });
       res.end(photonPack);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-min-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { minBrotli, stats } = await ensureSitePack(mode);
+      if (!minBrotli) throw new Error("minified pack is not available");
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-encoding": "br",
+        "content-length": String(minBrotli.length),
+        "x-pack-strategy": "min-brotli",
+        "x-pack-assets": String(stats.assets),
+        "cache-control": "no-store",
+      });
+      res.end(minBrotli);
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-cm-pack") {

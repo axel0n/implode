@@ -22,23 +22,23 @@ Notable changes, newest first. The container format is defined by
   source TLVs so the compact container stays compact. Compact now accepts Photon
   single-chunk profiles and up to 1 MiB, dropping the fixed header/chunk table for
   web assets. The WASM decoder profile is stripped/debug-free/`opt-level=s`:
-  **2.36 MB -> 573 KB**, with 38 KB CSS decode at ~0.92 ms in the Node probe.
+  **2.36 MB -> 594 KB**, with 38 KB CSS decode at ~0.92 ms in the Node probe.
   A 44-asset browser run measured 485.6 KB / 168 ms for Photon (93 fetch + 76
   decode) vs 448.8 KB / 107 ms for Brotli; the loss is still reported honestly.
 - **Site pack + hybrid strategy.** Web assets are bundled into one `PHT1` pack
-  (type-grouped, manifest-checked), with Photon and Brotli pack candidates. The
-  server selects the smallest: photon pack **444.7 KB**, brotli pack **426.1 KB**,
-  per-asset brotli **448.8 KB**. The service worker uses the winning pack, warms
-  it during install, and caches decoded assets in `photon-site-assets-v2`.
-  Current browser pack timing: **9-12 ms** native (brotli pack) vs **63-84 ms** cold
-  Photon pack. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
+  (type-grouped, manifest-checked), with Photon, Brotli, CM, dictionary, and
+  minified-Brotli pack candidates. The speed-first policy selects minified Brotli:
+  **417.8 KB / 9 ms**, versus unminified Brotli **426.1 KB / 9-12 ms**. CM remains
+  the size-first option at **414.1 KB** but needs ~2.1 s cold WASM decode. The
+  service worker uses the winning pack, warms it during install, and caches
+  decoded assets in `photon-site-assets-v3`. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
   smaller 1-16 KiB dictionaries were also measured and rejected because their total
   did not beat the pack.
 - **Photon Web CM codec.** Added `photon-web`, a real context-mixing web pack
   codec built on `kzx` (order/history models, match model, logistic mixer, range
   coder). The 44-asset pack is **414.1 KiB**, beating the Brotli pack (**426.1
   KiB**) by about 10 KiB. The browser WASM decoder is 594 KiB and takes about
-  **1.7 s cold** for the pack; decoded assets are cached by the service worker so
+  **2.1 s cold** for the pack; decoded assets are cached by the service worker so
   repeat navigation is fast. This is a real size win with an explicit first-load
   speed trade.
 
