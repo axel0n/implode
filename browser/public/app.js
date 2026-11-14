@@ -567,7 +567,7 @@ $("run-routes").addEventListener("click", async () => {
       const cells = [
         route.route,
         String(route.assets ?? "?"),
-        String(route.nativeAssets?.length ?? 0),
+        route.nativeBytes ? formatBytes(route.nativeBytes) : "0 B",
         route.packBytes ? formatBytes(route.packBytes) : route.error || "—",
         route.codec || "brotli",
       ];

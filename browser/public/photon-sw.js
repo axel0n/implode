@@ -3,7 +3,7 @@ import { parsePhotonPack } from "/photon-pack.js";
 
 const SCOPE = "/photon-site/";
 const MODE = "photon-stream";
-const ASSET_CACHE = "photon-site-assets-v3";
+const ASSET_CACHE = "photon-site-assets-v4";
 
 let statsPromise;
 let packPromise;

@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "check-routes": "node check-routes.mjs"
   },
   "dependencies": {
     "esbuild": "^0.28.2",

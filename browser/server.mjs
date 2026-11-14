@@ -719,6 +719,14 @@ async function ensureRoutePack(route, codec = "brotli") {
   const routeData = await routeAssets(name);
   if (!routeData) throw new Error("route not found: " + name);
   const paths = routeData.text;
+  let nativeBytes = 0;
+  for (const nativePath of routeData.native) {
+    try {
+      nativeBytes += (await stat(resolve(WEB_ROOT, nativePath))).size;
+    } catch {
+      // Missing native assets are handled by the normal 404 path.
+    }
+  }
 
   const entries = [];
   const chunks = [];
@@ -775,6 +783,7 @@ async function ensureRoutePack(route, codec = "brotli") {
       verified,
       manifest: { version: 1, entries },
       nativeAssets: routeData.native,
+      nativeBytes,
     },
   };
   routeCache.set(key, data);

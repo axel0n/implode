@@ -10,7 +10,8 @@ fn main() -> io::Result<()> {
     }
     if args[1] == "c" {
         let data = fs::read(&args[2])?;
-        let out = photon_web::compress(&data);
+        let mem = args.get(4).and_then(|value| value.parse().ok()).unwrap_or(16);
+        let out = photon_web::compress_with_mem(&data, mem);
         fs::write(&args[3], &out)?;
         eprintln!(
             "{} -> {} ({:.2}%)",

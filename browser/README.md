@@ -24,6 +24,15 @@ cd browser
 npm start
 ```
 
+Route smoke test:
+
+```powershell
+cd browser
+npm run check-routes
+```
+
+The route check validates every route pack and its entry count.
+
 The server uses Node's built-in `zlib.brotliCompressSync` for the Brotli side
 and invokes the local `implode.exe` for the Implode side. Uploaded bytes stay on
 the machine; the server only listens on `127.0.0.1`.
@@ -75,7 +84,7 @@ baseline. On the current site the strategy is **min-brotli**: **417.8 KB / 9 ms*
 versus the unminified Brotli pack **426.1 KB / 9-12 ms**. The CM pack remains the
 absolute size leader at **414.1 KB**, but its WASM decode is about **2.1 s**
 cold; it is reported and available as the size-first option. The service worker
-caches decoded assets in `photon-site-assets-v3` and warms the chosen pack during
+caches decoded assets in `photon-site-assets-v4` and warms the chosen pack during
 install.
 
 The Photon pack still beats per-asset Brotli on size (444.7 KB vs 448.8 KB). A

@@ -31,7 +31,7 @@ Notable changes, newest first. The container format is defined by
   **417.8 KB / 9 ms**, versus unminified Brotli **426.1 KB / 9-12 ms**. CM remains
   the size-first option at **414.1 KB** but needs ~2.1 s cold WASM decode. The
   service worker uses the winning pack, warms it during install, and caches
-  decoded assets in `photon-site-assets-v3`. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
+  decoded assets in `photon-site-assets-v4`. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
   smaller 1-16 KiB dictionaries were also measured and rejected because their total
   did not beat the pack.
 - **Photon Web CM codec.** Added `photon-web`, a real context-mixing web pack

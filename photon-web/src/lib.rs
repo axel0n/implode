@@ -2,9 +2,14 @@
 
 /// Compress one web pack with the kzx context-mixing codec.
 pub fn compress(data: &[u8]) -> Vec<u8> {
-    // Generic web/text profile, 16-bit model tables. This beats the codec's
-    // PTX sniff on the site pack and keeps decode work bounded.
-    kzx::compress_with(data, Profile::Generic, 16).expect("valid kzx memory parameter")
+    compress_with_mem(data, 16)
+}
+
+/// Compress with an explicit model-memory parameter. Smaller route packs use
+/// a lower value to keep lazy CM decode cheap.
+pub fn compress_with_mem(data: &[u8], mem_log2: u8) -> Vec<u8> {
+    kzx::compress_with(data, Profile::Generic, mem_log2)
+        .expect("valid kzx memory parameter")
 }
 
 /// Decompress a kzx web pack. The pack is untrusted browser input, so both
