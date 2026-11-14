@@ -1,4 +1,4 @@
-import { decodePhoton } from "/photon-decoder.js";
+import { decodeCm, decodePhoton } from "/photon-decoder.js";
 import { parsePhotonPack } from "/photon-pack.js";
 
 const SCOPE = "/photon-site/";
@@ -31,18 +31,22 @@ async function loadPack() {
       const stats = await siteStats();
       if (stats.strategy === "per-asset") return null;
       const endpoint =
-        stats.strategy === "photon-pack"
-          ? "/photon-pack"
-          : stats.strategy === "dict-pack"
-            ? "/photon-dict-pack"
-            : "/brotli-pack";
+        stats.strategy === "cm-pack"
+          ? "/photon-cm-pack"
+          : stats.strategy === "photon-pack"
+            ? "/photon-pack"
+            : stats.strategy === "dict-pack"
+              ? "/photon-dict-pack"
+              : "/brotli-pack";
       const response = await fetch(`${endpoint}?mode=${MODE}`, { cache: "no-store" });
       if (!response.ok) throw new Error(`site pack fetch failed: HTTP ${response.status}`);
       const payload = new Uint8Array(await response.arrayBuffer());
       const decoded =
-        stats.strategy === "photon-pack" || stats.strategy === "dict-pack"
-          ? await decodePhoton(payload)
-          : payload;
+        stats.strategy === "cm-pack"
+          ? await decodeCm(payload)
+          : stats.strategy === "photon-pack" || stats.strategy === "dict-pack"
+            ? await decodePhoton(payload)
+            : payload;
       return parsePhotonPack(decoded);
     })().catch((error) => {
       packPromise = null;

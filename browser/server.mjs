@@ -81,6 +81,24 @@ for (const candidate of exeCandidates) {
   }
 }
 
+const photonWebCandidates = [
+  process.env.PHOTON_WEB_EXE,
+  join(ROOT, "target", "release", "photon-web.exe"),
+].filter(Boolean);
+
+let photonWebExe = photonWebCandidates[0];
+for (const candidate of photonWebCandidates) {
+  try {
+    const info = await stat(candidate);
+    if (info.isFile()) {
+      photonWebExe = candidate;
+      break;
+    }
+  } catch {
+    // Try the next candidate.
+  }
+}
+
 function run(command, args, timeoutMs = 300_000) {
   return new Promise((resolveRun, reject) => {
     const started = performance.now();
@@ -447,8 +465,22 @@ async function ensureSitePack(mode) {
       // the ordinary pack path.
     }
 
+    // Context-mixing web codec candidate. This is the actual Photon Web model:
+    // order/history models, match model, mixer, and range coder from `kzx`.
+    const cmArchive = join(work, "site.cm");
+    let cmPack = null;
+    if (photonWebExe) {
+      try {
+        const packed = await run(photonWebExe, ["c", source, cmArchive]);
+        if (packed.code === 0) cmPack = await readFile(cmArchive);
+      } catch {
+        // Optional candidate; it must not break the ordinary pack path.
+      }
+    }
+
     const perAssetBrotliBytes = manifest.totals.brotliBytes;
     const candidates = [
+      ["cm-pack", cmPack?.length ?? Number.POSITIVE_INFINITY],
       ["photon-pack", photon.length],
       ["brotli-pack", brotli.length],
       ["dict-pack", dictPack?.length ?? Number.POSITIVE_INFINITY],
@@ -461,6 +493,7 @@ async function ensureSitePack(mode) {
       photonPack: photon,
       brotliPack: brotli,
       dictPack,
+      cmPack,
       stats: {
         mode,
         assets: entries.length,
@@ -469,6 +502,7 @@ async function ensureSitePack(mode) {
         brotliPackBytes: brotli.length,
         dictionaryBytes,
         dictPackBytes: dictPack?.length ?? null,
+        cmPackBytes: cmPack?.length ?? null,
         perAssetBrotliBytes,
         strategy,
         layout: "type-grouped",
@@ -573,6 +607,20 @@ const server = createServer(async (req, res) => {
         "cache-control": "no-store",
       });
       res.end(photonPack);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/photon-cm-pack") {
+      const mode = url.searchParams.get("mode") || "photon-stream";
+      const { cmPack, stats } = await ensureSitePack(mode);
+      if (!cmPack) throw new Error("CM pack is not available");
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(cmPack.length),
+        "x-pack-strategy": "cm-pack",
+        "x-pack-assets": String(stats.assets),
+        "cache-control": "no-store",
+      });
+      res.end(cmPack);
       return;
     }
     if (req.method === "GET" && url.pathname === "/brotli-pack") {

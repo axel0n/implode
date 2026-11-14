@@ -1,0 +1,16 @@
+﻿[package]
+name = "photon-web"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "photon_web"
+path = "src/lib.rs"
+
+[[bin]]
+name = "photon-web"
+path = "src/main.rs"
+
+[dependencies]
+kzx = "0.1.1"

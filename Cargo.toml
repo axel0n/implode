@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["implode-core", "implode-cli", "sec", "browser/wasm"]
+members = ["implode-core", "implode-cli", "sec", "browser/wasm", "photon-web"]
 # libFuzzer targets: built by `cargo fuzz` on nightly, never by the workspace build.
 exclude = ["fuzz"]
 

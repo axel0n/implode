@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
+    cargo build -p photon-web --release
     cargo build -p implode-wasm --target wasm32-unknown-unknown --profile wasm-release
     if ($LASTEXITCODE -ne 0) { throw "wasm build failed" }
     Copy-Item -LiteralPath (Join-Path $root "target\wasm32-unknown-unknown\wasm-release\implode_wasm.wasm") `

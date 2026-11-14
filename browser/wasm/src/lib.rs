@@ -72,3 +72,24 @@ pub extern "C" fn error_ptr() -> *const u8 {
 pub extern "C" fn error_len() -> usize {
     ERROR.lock().unwrap().len()
 }
+
+/// Decode a `photon-web` context-mixing pack.
+///
+/// # Safety
+/// `pointer` and `len` must describe readable memory.
+#[no_mangle]
+pub unsafe extern "C" fn cm_decompress(pointer: *const u8, len: usize) -> usize {
+    let bytes = slice::from_raw_parts(pointer, len);
+    match photon_web::decompress(bytes) {
+        Ok(data) => {
+            let mut output = OUTPUT.lock().unwrap();
+            *output = data;
+            output.len()
+        }
+        Err(error) => {
+            let mut message = ERROR.lock().unwrap();
+            *message = format!("{error:?}").into_bytes();
+            0
+        }
+    }
+}

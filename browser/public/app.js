@@ -1,6 +1,6 @@
 "use strict";
 
-import { decodePhoton, photonDecoderLoadMs } from "/photon-decoder.js";
+import { decodeCm, decodePhoton, photonDecoderLoadMs } from "/photon-decoder.js";
 import { parsePhotonPack } from "/photon-pack.js";
 
 const $ = (id) => document.getElementById(id);
@@ -418,6 +418,8 @@ $("run-pack").addEventListener("click", async () => {
     $("pack-strategy").textContent = stats.strategy;
     $("pack-count").textContent = String(stats.assets);
     $("pack-verified").textContent = stats.verified ? "yes" : "no";
+    $("pack-cm").textContent =
+      stats.cmPackBytes === null ? "—" : formatBytes(stats.cmPackBytes);
     $("pack-dict").textContent =
       stats.dictPackBytes === null ? "—" : formatBytes(stats.dictPackBytes);
     $("pack-dict-bytes").textContent =
@@ -436,11 +438,13 @@ $("run-pack").addEventListener("click", async () => {
     }
 
     const endpoint =
-      stats.strategy === "photon-pack"
-        ? "/photon-pack"
-        : stats.strategy === "dict-pack"
-          ? "/photon-dict-pack"
-          : "/brotli-pack";
+      stats.strategy === "cm-pack"
+        ? "/photon-cm-pack"
+        : stats.strategy === "photon-pack"
+          ? "/photon-pack"
+          : stats.strategy === "dict-pack"
+            ? "/photon-dict-pack"
+            : "/brotli-pack";
     const fetchStart = performance.now();
     const response = await fetch(`${endpoint}?mode=${encodeURIComponent(webMode())}`);
     if (!response.ok) throw new Error(`pack fetch failed: HTTP ${response.status}`);
@@ -449,9 +453,11 @@ $("run-pack").addEventListener("click", async () => {
 
     const decodeStart = performance.now();
     const decoded =
-      stats.strategy === "photon-pack" || stats.strategy === "dict-pack"
-        ? await decodePhoton(payload)
-        : payload;
+      stats.strategy === "cm-pack"
+        ? await decodeCm(payload)
+        : stats.strategy === "photon-pack" || stats.strategy === "dict-pack"
+          ? await decodePhoton(payload)
+          : payload;
     const decodeMs = performance.now() - decodeStart;
 
     const parseStart = performance.now();
@@ -493,12 +499,21 @@ $("run-pack").addEventListener("click", async () => {
       dictPackMs = performance.now() - dictStart;
     }
 
+    let cmPackMs = stats.strategy === "cm-pack" ? decodeMs : null;
+    if (stats.cmPackBytes !== null && stats.strategy !== "cm-pack") {
+      const cmStart = performance.now();
+      const cmResponse = await fetch(`/photon-cm-pack?mode=${encodeURIComponent(webMode())}`);
+      if (!cmResponse.ok) throw new Error(`CM pack failed: HTTP ${cmResponse.status}`);
+      const cmPayload = new Uint8Array(await cmResponse.arrayBuffer());
+      const cmDecoded = await decodeCm(cmPayload);
+      parsePhotonPack(cmDecoded);
+      cmPackMs = performance.now() - cmStart;
+    }
+
     $("pack-speed").textContent = formatMs(fetchMs + decodeMs + parseMs);
-    $("pack-decode").textContent =
-      photonPackMs === null
-        ? formatMs(decodeMs)
-        : `P ${formatMs(photonPackMs)} / B ${formatMs(decodeMs)}`;
+    $("pack-decode").textContent = formatMs(decodeMs);
     $("pack-dict-decode").textContent = dictPackMs === null ? "—" : formatMs(dictPackMs);
+    $("pack-cm-decode").textContent = cmPackMs === null ? "—" : formatMs(cmPackMs);
     status.textContent = `site pack ready · ${stats.strategy}`;
     status.className = "status ok";
     showLog(

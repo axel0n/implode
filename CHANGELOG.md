@@ -34,6 +34,13 @@ Notable changes, newest first. The container format is defined by
   Photon pack. A shared 32 KiB site dictionary pack measured 470.9 KiB / 49 ms;
   smaller 1-16 KiB dictionaries were also measured and rejected because their total
   did not beat the pack.
+- **Photon Web CM codec.** Added `photon-web`, a real context-mixing web pack
+  codec built on `kzx` (order/history models, match model, logistic mixer, range
+  coder). The 44-asset pack is **414.1 KiB**, beating the Brotli pack (**426.1
+  KiB**) by about 10 KiB. The browser WASM decoder is 594 KiB and takes about
+  **1.7 s cold** for the pack; decoded assets are cached by the service worker so
+  repeat navigation is fast. This is a real size win with an explicit first-load
+  speed trade.
 
 ### CLI and archive UX
 
