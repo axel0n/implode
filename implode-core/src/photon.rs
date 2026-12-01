@@ -35,7 +35,9 @@ impl<R: Read + Seek> PhotonFile<R> {
             let mut buf = vec![0u8; header_len.max(first.len())];
             buf[..first.len()].copy_from_slice(&first);
             if header_len > first.len() {
-                reader.read_exact(&mut buf[first.len()..]).map_err(io_error)?;
+                reader
+                    .read_exact(&mut buf[first.len()..])
+                    .map_err(io_error)?;
             }
             Header::from_bytes(&buf)?
         } else {
@@ -59,7 +61,13 @@ impl<R: Read + Seek> PhotonFile<R> {
                 .ok_or_else(|| Error::TooLarge("chunk body overflows".into()))?;
         }
         let dict = crate::parallel::resolve_dictionary(&header, &[])?;
-        Ok(Self { reader, header, body_offset: header_len as u64, chunk_offsets, dict })
+        Ok(Self {
+            reader,
+            header,
+            body_offset: header_len as u64,
+            chunk_offsets,
+            dict,
+        })
     }
 
     /// Parsed container header.
@@ -166,7 +174,10 @@ impl<R: Read + Seek> PhotonFile<R> {
 }
 
 fn io_error(source: std::io::Error) -> Error {
-    Error::Io { path: "<photon reader>".into(), source }
+    Error::Io {
+        path: "<photon reader>".into(),
+        source,
+    }
 }
 
 #[cfg(test)]

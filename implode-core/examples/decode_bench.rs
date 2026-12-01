@@ -14,7 +14,9 @@ use std::time::Instant;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let path = args.next().unwrap_or_else(|| "corpus/text/all.bin".to_string());
+    let path = args
+        .next()
+        .unwrap_or_else(|| "corpus/text/all.bin".to_string());
     let iters: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(200);
 
     let data = std::fs::read(&path).expect("read corpus");
@@ -45,7 +47,11 @@ fn main() {
         std::hint::black_box(&v);
     }
     let alloc = t.elapsed().as_secs_f64() / iters as f64;
-    println!("alloc+zero {:.2} ms ({:.0} MB/s)", alloc * 1e3, data.len() as f64 / alloc / 1e6);
+    println!(
+        "alloc+zero {:.2} ms ({:.0} MB/s)",
+        alloc * 1e3,
+        data.len() as f64 / alloc / 1e6
+    );
 
     let mut times = Vec::with_capacity(iters);
     for _ in 0..iters {

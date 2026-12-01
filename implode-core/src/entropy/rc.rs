@@ -31,7 +31,13 @@ pub struct RangeEncoder {
 
 impl Default for RangeEncoder {
     fn default() -> Self {
-        RangeEncoder { low: 0, range: 0xFFFF_FFFF, cache: 0, cache_size: 1, out: Vec::new() }
+        RangeEncoder {
+            low: 0,
+            range: 0xFFFF_FFFF,
+            cache: 0,
+            cache_size: 1,
+            out: Vec::new(),
+        }
     }
 }
 
@@ -84,9 +90,9 @@ impl RangeEncoder {
     }
 
     /// Encode one bit under an **external** probability `p` (not updated here). Used by the
-/// mixed-order literal model, which combines several model probabilities itself.
-#[inline]
-pub fn encode_bit_raw(&mut self, p: u16, bit: u32) {
+    /// mixed-order literal model, which combines several model probabilities itself.
+    #[inline]
+    pub fn encode_bit_raw(&mut self, p: u16, bit: u32) {
         let bound = (self.range >> PROB_BITS) * (p as u32);
         if bit == 0 {
             self.range = bound;
@@ -128,7 +134,12 @@ impl<'a> RangeDecoder<'a> {
             code = (code << 8) | data.get(pos).copied().unwrap_or(0) as u32;
             pos += 1;
         }
-        RangeDecoder { range: 0xFFFF_FFFF, code, data, pos }
+        RangeDecoder {
+            range: 0xFFFF_FFFF,
+            code,
+            data,
+            pos,
+        }
     }
 
     #[inline]
@@ -232,12 +243,13 @@ impl MixedLitModel {
         let move_bits = self.move_bits;
         let mut symbol = 1usize;
         let mut b = byte;
-        let step = |idx: usize, bit: u32, m1: &mut Vec<u16>, m2: &mut Vec<u16>, rc: &mut RangeEncoder| {
-            let p = ((m1[b1 + idx] as u32 + m2[b2 + idx] as u32) / 2) as u16;
-            rc.encode_bit_raw(p, bit);
-            Self::update(&mut m1[b1 + idx], bit, move_bits);
-            Self::update(&mut m2[b2 + idx], bit, move_bits);
-        };
+        let step =
+            |idx: usize, bit: u32, m1: &mut Vec<u16>, m2: &mut Vec<u16>, rc: &mut RangeEncoder| {
+                let p = ((m1[b1 + idx] as u32 + m2[b2 + idx] as u32) / 2) as u16;
+                rc.encode_bit_raw(p, bit);
+                Self::update(&mut m1[b1 + idx], bit, move_bits);
+                Self::update(&mut m2[b2 + idx], bit, move_bits);
+            };
         if let Some(mb) = matched {
             let mut match_byte = mb;
             loop {
@@ -245,7 +257,13 @@ impl MixedLitModel {
                 match_byte <<= 1;
                 let bit = (b >> 7) & 1;
                 b <<= 1;
-                step(((1 + match_bit as usize) << 8) + symbol, bit as u32, &mut self.m1, &mut self.m2, rc);
+                step(
+                    ((1 + match_bit as usize) << 8) + symbol,
+                    bit as u32,
+                    &mut self.m1,
+                    &mut self.m2,
+                    rc,
+                );
                 symbol = (symbol << 1) | bit as usize;
                 if match_bit != bit || symbol >= 0x100 {
                     break;
@@ -326,7 +344,11 @@ impl LitModel {
 
     /// A fresh model adapting at `move_bits`.
     pub fn new_with_move(n_ctx: usize, move_bits: u32) -> LitModel {
-        LitModel { probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 0x300], n_ctx, move_bits }
+        LitModel {
+            probs: vec![PROB_TOTAL as u16 / 2; n_ctx * 0x300],
+            n_ctx,
+            move_bits,
+        }
     }
 
     /// Context count.
@@ -548,7 +570,12 @@ impl MixedLitModel3 {
         matched: Option<u8>,
     ) -> u8 {
         let (o1, o2, o3) = (ctx1 * 0x300, ctx2 * 0x300, ctx3 * 0x300);
-        let Self { m1, m2, m3, move_bits } = self;
+        let Self {
+            m1,
+            m2,
+            m3,
+            move_bits,
+        } = self;
         let mut symbol = 1usize;
         macro_rules! step {
             ($idx:expr) => {{
@@ -672,7 +699,9 @@ impl SplitLitModel3 {
             ctx2 * self.m2.stride,
             ctx3 * self.m3.stride,
         );
-        let Self { m1, m2, m3, update, .. } = self;
+        let Self {
+            m1, m2, m3, update, ..
+        } = self;
         let mut symbol = 1usize;
         macro_rules! step {
             ($table:ident, $idx:expr) => {{
@@ -684,9 +713,21 @@ impl SplitLitModel3 {
                     + unsafe { *m3.$table.get_unchecked(o3 + idx) } as u32)
                     / 3) as u16;
                 let bit = rc.decode_bit_raw(p);
-                Self::bump(unsafe { m1.$table.get_unchecked_mut(o1 + idx) }, bit, update);
-                Self::bump(unsafe { m2.$table.get_unchecked_mut(o2 + idx) }, bit, update);
-                Self::bump(unsafe { m3.$table.get_unchecked_mut(o3 + idx) }, bit, update);
+                Self::bump(
+                    unsafe { m1.$table.get_unchecked_mut(o1 + idx) },
+                    bit,
+                    update,
+                );
+                Self::bump(
+                    unsafe { m2.$table.get_unchecked_mut(o2 + idx) },
+                    bit,
+                    update,
+                );
+                Self::bump(
+                    unsafe { m3.$table.get_unchecked_mut(o3 + idx) },
+                    bit,
+                    update,
+                );
                 bit
             }};
         }
@@ -814,7 +855,12 @@ mod tests {
         }
 
         // Sanity: 30k symbols from a small alphabet should code to well under 3 bytes/sym.
-        assert!(payload.len() < data.len(), "adaptive coder did not compress: {} vs {}", payload.len(), data.len());
+        assert!(
+            payload.len() < data.len(),
+            "adaptive coder did not compress: {} vs {}",
+            payload.len(),
+            data.len()
+        );
     }
 
     #[test]
@@ -879,10 +925,20 @@ mod tests {
         let mut x: u32 = 7;
         for i in 0..40_000 {
             x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-            data.push(if i % 2 == 0 { (x >> 24) as u8 } else { (i % 11) as u8 });
+            data.push(if i % 2 == 0 {
+                (x >> 24) as u8
+            } else {
+                (i % 11) as u8
+            });
         }
         let matched: Vec<Option<u8>> = (0..data.len())
-            .map(|i| if i % 2 == 1 { Some((i % 11) as u8) } else { None })
+            .map(|i| {
+                if i % 2 == 1 {
+                    Some((i % 11) as u8)
+                } else {
+                    None
+                }
+            })
             .collect();
 
         let mut enc = RangeEncoder::new();
@@ -895,9 +951,17 @@ mod tests {
         let mut dm = LitModel::new(n_ctx);
         let mut dec = RangeDecoder::new(&payload);
         for (i, &b) in data.iter().enumerate() {
-            assert_eq!(dm.decode(&mut dec, i % n_ctx, matched[i]), b, "matched literal mismatch");
+            assert_eq!(
+                dm.decode(&mut dec, i % n_ctx, matched[i]),
+                b,
+                "matched literal mismatch"
+            );
         }
-        assert!(payload.len() < data.len(), "matched literals should compress: {}", payload.len());
+        assert!(
+            payload.len() < data.len(),
+            "matched literals should compress: {}",
+            payload.len()
+        );
     }
 
     #[test]
@@ -937,7 +1001,11 @@ mod tests {
         for &b in &data {
             let ctx1 = (prev as usize) % c1;
             let ctx2 = prev as usize;
-            assert_eq!(dm.decode(&mut dec, ctx1, ctx2, None), b, "mixed literal mismatch");
+            assert_eq!(
+                dm.decode(&mut dec, ctx1, ctx2, None),
+                b,
+                "mixed literal mismatch"
+            );
             prev = b;
         }
     }
@@ -951,7 +1019,11 @@ mod tests {
         let mut p2 = 0u8;
         for _ in 0..60_000 {
             x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-            let b = if (x >> 27) < 6 { b'a' + ((x >> 8) % 26) as u8 } else { p1 };
+            let b = if (x >> 27) < 6 {
+                b'a' + ((x >> 8) % 26) as u8
+            } else {
+                p1
+            };
             data.push(b);
             p2 = p1;
             p1 = b;
@@ -960,7 +1032,14 @@ mod tests {
         let mut em = MixedLitModel3::new_with_move(c1, c2, c3, 4);
         let (mut p1, mut p2) = (0u8, 0u8);
         for &b in &data {
-            em.encode(&mut enc, (p1 as usize) % c1, p1 as usize, ((p1 as usize) << 4) | (p2 >> 4) as usize, b, None);
+            em.encode(
+                &mut enc,
+                (p1 as usize) % c1,
+                p1 as usize,
+                ((p1 as usize) << 4) | (p2 >> 4) as usize,
+                b,
+                None,
+            );
             p2 = p1;
             p1 = b;
         }
@@ -970,7 +1049,13 @@ mod tests {
         let (mut p1, mut p2) = (0u8, 0u8);
         for &b in &data {
             assert_eq!(
-                dm.decode(&mut dec, (p1 as usize) % c1, p1 as usize, ((p1 as usize) << 4) | (p2 >> 4) as usize, None),
+                dm.decode(
+                    &mut dec,
+                    (p1 as usize) % c1,
+                    p1 as usize,
+                    ((p1 as usize) << 4) | (p2 >> 4) as usize,
+                    None
+                ),
                 b
             );
             p2 = p1;

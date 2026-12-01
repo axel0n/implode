@@ -36,7 +36,14 @@ fn pack(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn unpack(file: &[u8]) -> implode_core::Result<Vec<u8>> {
-    decompress(file, &DecompressOptions { threads: 1, ..Default::default() }).map(|(v, _)| v)
+    decompress(
+        file,
+        &DecompressOptions {
+            threads: 1,
+            ..Default::default()
+        },
+    )
+    .map(|(v, _)| v)
 }
 
 fn round_trip(bytes: &[u8], what: &str) {
@@ -133,7 +140,12 @@ fn container_stores_no_input_name() {
     let evil = "../../../../etc/passwd";
     let a = compress(
         &data,
-        &CompressOptions { threads: 1, verify: false, name: evil.into(), ..Default::default() },
+        &CompressOptions {
+            threads: 1,
+            verify: false,
+            name: evil.into(),
+            ..Default::default()
+        },
     )
     .unwrap()
     .0;
@@ -151,7 +163,12 @@ fn container_stores_no_input_name() {
     // Whatever the routing hint did, the payload is the payload.
     let b = compress(
         &data,
-        &CompressOptions { threads: 1, verify: false, name: "innocent.txt".into(), ..Default::default() },
+        &CompressOptions {
+            threads: 1,
+            verify: false,
+            name: "innocent.txt".into(),
+            ..Default::default()
+        },
     )
     .unwrap()
     .0;
@@ -165,7 +182,10 @@ fn container_stores_no_input_name() {
 fn truncated_container_is_an_error_not_a_panic() {
     let data = noise(64 * 1024);
     let packed = pack(&data);
-    assert!(packed.len() > FIXED_HEADER_LEN + CHUNK_ENTRY_LEN, "need a real container");
+    assert!(
+        packed.len() > FIXED_HEADER_LEN + CHUNK_ENTRY_LEN,
+        "need a real container"
+    );
     for n in 0..packed.len() {
         match unpack(&packed[..n]) {
             Ok(v) => panic!("a {n}-byte prefix decoded to {} bytes", v.len()),
@@ -190,22 +210,31 @@ fn declared_size_bombs_are_errors() {
     // The chunk table sits after the fixed header and the TLV records; `tlv_len` is a field
     // of the fixed layout, so its offset comes from the format's own table rather than a
     // number copied into the test.
-    let tlv_at = Header::FIXED_LAYOUT.iter().find(|(n, _, _)| *n == "tlv_len").unwrap().1;
-    let tlv_len =
-        u32::from_le_bytes(packed[tlv_at..tlv_at + 4].try_into().unwrap()) as usize;
+    let tlv_at = Header::FIXED_LAYOUT
+        .iter()
+        .find(|(n, _, _)| *n == "tlv_len")
+        .unwrap()
+        .1;
+    let tlv_len = u32::from_le_bytes(packed[tlv_at..tlv_at + 4].try_into().unwrap()) as usize;
     let table_start = FIXED_HEADER_LEN + tlv_len;
 
     // 1. The file-level declared original size (offset 16 in the fixed header, u64 LE).
     let mut evil = packed.clone();
     evil[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert!(unpack(&evil).is_err(), "a 2^64-1 original size was accepted");
+    assert!(
+        unpack(&evil).is_err(),
+        "a 2^64-1 original size was accepted"
+    );
 
     // 2. A chunk entry's original size (offset 8 within the entry, u32 LE).
     for i in 0..n_chunks {
         let mut evil = packed.clone();
         let at = table_start + i * CHUNK_ENTRY_LEN + 8;
         evil[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(unpack(&evil).is_err(), "chunk {i} claiming 4 GiB was accepted");
+        assert!(
+            unpack(&evil).is_err(),
+            "chunk {i} claiming 4 GiB was accepted"
+        );
     }
 
     // 3. A chunk entry's *compressed* size (offset 12), which is what slices the body: a
@@ -213,7 +242,10 @@ fn declared_size_bombs_are_errors() {
     let last = table_start + (n_chunks - 1) * CHUNK_ENTRY_LEN + 12;
     let mut evil = packed.clone();
     evil[last..last + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(unpack(&evil).is_err(), "a chunk claiming the whole address space was accepted");
+    assert!(
+        unpack(&evil).is_err(),
+        "a chunk claiming the whole address space was accepted"
+    );
 
     // 4. Small-but-wrong declared sizes are ordinary corruption: still an error, still no
     //    panic, on every chunk.
@@ -221,7 +253,10 @@ fn declared_size_bombs_are_errors() {
         let mut evil = packed.clone();
         let at = table_start + i * CHUNK_ENTRY_LEN + 8;
         evil[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
-        assert!(unpack(&evil).is_err(), "chunk {i} claiming 1 byte was accepted");
+        assert!(
+            unpack(&evil).is_err(),
+            "chunk {i} claiming 1 byte was accepted"
+        );
     }
 }
 
@@ -229,14 +264,31 @@ fn declared_size_bombs_are_errors() {
 /// lossless on byte strings no filter or matcher was designed for.
 #[test]
 fn arbitrary_bytes_are_lossless_in_every_mode() {
-    for bytes in [vec![], vec![0u8], b"\xff".to_vec(), noise(1), noise(4096), vec![0u8; 4096]] {
+    for bytes in [
+        vec![],
+        vec![0u8],
+        b"\xff".to_vec(),
+        noise(1),
+        noise(4096),
+        vec![0u8; 4096],
+    ] {
         for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
-            let opts = CompressOptions { mode, threads: 1, verify: false, ..Default::default() };
+            let opts = CompressOptions {
+                mode,
+                threads: 1,
+                verify: false,
+                ..Default::default()
+            };
             let packed = compress(&bytes, &opts).expect("compress").0;
-            let back =
-                decompress(&packed, &DecompressOptions { threads: 1, ..Default::default() })
-                    .expect("decompress")
-                    .0;
+            let back = decompress(
+                &packed,
+                &DecompressOptions {
+                    threads: 1,
+                    ..Default::default()
+                },
+            )
+            .expect("decompress")
+            .0;
             assert_eq!(back, bytes, "{mode:?} changed {} bytes", bytes.len());
         }
     }
@@ -276,14 +328,21 @@ fn stream_path_recompresses_an_archive_without_staging_files() {
         assert_eq!(back, bytes, "{name}: stream decode changed the bytes");
         assert_eq!(drep.original_size, bytes.len() as u64, "{name}");
         assert!(drep.checksum_verified, "{name}: checksum was not checked");
-        assert!(back.capacity() <= bytes.len() + (4 << 20), "{name}: decode overshot");
+        assert!(
+            back.capacity() <= bytes.len() + (4 << 20),
+            "{name}: decode overshot"
+        );
 
         // Recompress the decoded bytes and decode again: the round trip is stable in memory.
         let (second, _) =
             compress_stream_to_vec(&back, &opts, &mut Control::new()).expect("recompress");
         let mut again = Vec::new();
-        decompress_stream(&second[..], &mut again, &mut Control::new()).expect("decode recompressed");
-        assert_eq!(again, bytes, "{name}: recompressed round trip changed the bytes");
+        decompress_stream(&second[..], &mut again, &mut Control::new())
+            .expect("decode recompressed");
+        assert_eq!(
+            again, bytes,
+            "{name}: recompressed round trip changed the bytes"
+        );
 
         // Every truncation of the streamed container is an error, never a panic or a short
         // "success": the stream path must be as strict as the buffer path.
@@ -307,7 +366,11 @@ fn stream_decoder_rejects_size_bombs_before_allocating() {
     let packed = pack(&data);
     let (header, _) = Header::from_bytes(&packed).unwrap();
     assert_eq!(header.chunks.len(), 1, "64 KiB should be one chunk");
-    let tlv_at = Header::FIXED_LAYOUT.iter().find(|(n, _, _)| *n == "tlv_len").unwrap().1;
+    let tlv_at = Header::FIXED_LAYOUT
+        .iter()
+        .find(|(n, _, _)| *n == "tlv_len")
+        .unwrap()
+        .1;
     let tlv_len = u32::from_le_bytes(packed[tlv_at..tlv_at + 4].try_into().unwrap()) as usize;
     let table_start = FIXED_HEADER_LEN + tlv_len;
     let size_at = table_start + 8; // original_size within the single chunk entry
@@ -322,7 +385,10 @@ fn stream_decoder_rejects_size_bombs_before_allocating() {
     let mut sink = Vec::new();
     let err = decompress_stream(&evil[..], &mut sink, &mut Control::new()).unwrap_err();
     assert!(matches!(err, Error::TooLarge(_)), "got {err:?}");
-    assert!(sink.is_empty(), "output was written before the limits were checked");
+    assert!(
+        sink.is_empty(),
+        "output was written before the limits were checked"
+    );
 
     // The same container with an explicit 1 MiB cap: the claim is only 4 GiB, still refused,
     // and a *valid* 64 KiB container is refused too when the cap is below its real size.

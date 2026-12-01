@@ -1,4 +1,4 @@
-﻿use kzx::{Limits, Profile};
+use kzx::{Limits, Profile};
 
 /// Compress one web pack with the kzx context-mixing codec.
 pub fn compress(data: &[u8]) -> Vec<u8> {
@@ -8,8 +8,7 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
 /// Compress with an explicit model-memory parameter. Smaller route packs use
 /// a lower value to keep lazy CM decode cheap.
 pub fn compress_with_mem(data: &[u8], mem_log2: u8) -> Vec<u8> {
-    kzx::compress_with(data, Profile::Generic, mem_log2)
-        .expect("valid kzx memory parameter")
+    kzx::compress_with(data, Profile::Generic, mem_log2).expect("valid kzx memory parameter")
 }
 
 /// Decompress a kzx web pack. The pack is untrusted browser input, so both
@@ -25,8 +24,8 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, kzx::Error> {
 mod tests {
     #[test]
     fn cm_round_trip() {
-        let data = b"<html><style>.x{color:red}</style><script>let x=1;</script></html>"
-            .repeat(128);
+        let data =
+            b"<html><style>.x{color:red}</style><script>let x=1;</script></html>".repeat(128);
         let packed = super::compress(&data);
         let back = super::decompress(&packed).unwrap();
         assert_eq!(back, data);

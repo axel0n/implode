@@ -27,7 +27,12 @@ fn label(f: &Filter) -> String {
         Filter::None => "none".to_string(),
         Filter::Delta(d) => format!("delta-{d}"),
         Filter::Numbers(w) => format!("numbers-{w}"),
-        Filter::Transpose { width, stride, head, .. } => {
+        Filter::Transpose {
+            width,
+            stride,
+            head,
+            ..
+        } => {
             format!("transpose-{width}-{stride}-{head}")
         }
         Filter::EvenOdd => "even-odd".to_string(),
@@ -37,7 +42,9 @@ fn label(f: &Filter) -> String {
         Filter::PrefixTranspose { width, rows, .. } => format!("prefix-{width}-{rows}"),
         Filter::PrefixSplit { width, rows, .. } => format!("split-{width}-{rows}"),
         Filter::IndentStrip { rows, .. } => format!("indent-{rows}"),
-        Filter::RecordTranspose { record_size, rows, .. } => format!("record-{record_size}-{rows}"),
+        Filter::RecordTranspose {
+            record_size, rows, ..
+        } => format!("record-{record_size}-{rows}"),
         Filter::WordToken => "word-token".to_string(),
         Filter::WordDict(words) => format!("word-dict-{}", words.len()),
     }
@@ -60,11 +67,20 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--mode" => mode = parse_mode(&args.next().expect("--mode needs a value")),
-            "--level" => level = args.next().expect("--level needs a value").parse().expect("level"),
+            "--level" => {
+                level = args
+                    .next()
+                    .expect("--level needs a value")
+                    .parse()
+                    .expect("level")
+            }
             f => files.push(f.to_string()),
         }
     }
-    assert!(!files.is_empty(), "usage: filter_search <file>... [--mode fast] [--level 0]");
+    assert!(
+        !files.is_empty(),
+        "usage: filter_search <file>... [--mode fast] [--level 0]"
+    );
 
     println!("file,chunk,chunk_bytes,config,payload_bytes,chooser,best");
     for f in &files {
@@ -73,8 +89,11 @@ fn main() {
         // Mirror parallel.rs prefilter_of: audio pipeline for audio, generic else.
         let generic = GenericTextBinaryPipeline::new(level);
         let audio = AudioPipeline::new(level);
-        let chooser: &dyn ContentPipeline =
-            if route.content == ContentType::Audio { &audio } else { &generic };
+        let chooser: &dyn ContentPipeline = if route.content == ContentType::Audio {
+            &audio
+        } else {
+            &generic
+        };
         let engine = GenericTextBinaryPipeline::new(level);
         let dict = Dictionary::default();
         let total = data.len();

@@ -8,9 +8,7 @@ use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::execute;
 use crossterm::queue;
-use crossterm::style::{
-    Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor,
-};
+use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType};
 use implode_core::parallel::{self, CompressOptions};
 use implode_core::progress::ChunkProgress;
@@ -37,13 +35,21 @@ pub fn run() -> Result<()> {
     clear_screen(&mut stdout)?;
     execute!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+        SetForegroundColor(Color::Rgb {
+            r: 96,
+            g: 165,
+            b: 250
+        }),
         SetAttribute(Attribute::Bold),
         Print(LOGO),
         ResetColor,
         SetAttribute(Attribute::Reset),
         Print("\r\n"),
-        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        SetForegroundColor(Color::Rgb {
+            r: 230,
+            g: 232,
+            b: 238
+        }),
         Print("axel0n · Paul, the developer of Implode\r\n\r\n"),
         ResetColor,
         SetForegroundColor(Color::DarkGrey),
@@ -56,7 +62,11 @@ pub fn run() -> Result<()> {
     loop {
         execute!(
             stdout,
-            SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+            SetForegroundColor(Color::Rgb {
+                r: 96,
+                g: 165,
+                b: 250
+            }),
             Print("implode ▸ "),
             ResetColor
         )?;
@@ -75,7 +85,11 @@ pub fn run() -> Result<()> {
             Err(error) => {
                 execute!(
                     stdout,
-                    SetForegroundColor(Color::Rgb { r: 255, g: 100, b: 100 }),
+                    SetForegroundColor(Color::Rgb {
+                        r: 255,
+                        g: 100,
+                        b: 100
+                    }),
                     Print(format!("error: {error}\r\n")),
                     ResetColor
                 )?;
@@ -152,7 +166,11 @@ fn dispatch(line: &str) -> Result<bool> {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| crate::default_extract_destination(&input));
             let written = crate::explorer::extract_to(&input, &destination, force)?;
-            println!("restored {} item(s) to {}", written.len(), destination.display());
+            println!(
+                "restored {} item(s) to {}",
+                written.len(),
+                destination.display()
+            );
             return Ok(false);
         }
         "open" | "ls" => {
@@ -469,15 +487,39 @@ fn draw_progress(
     } else {
         format!("{}/{}", state.chunks_done, state.chunks_total)
     };
-    let river_rows = if height >= 24 { 3 } else if height >= 20 { 2 } else { 1 };
-    let heat_rows = if height >= 24 { 4 } else if height >= 20 { 3 } else { 1 };
+    let river_rows = if height >= 24 {
+        3
+    } else if height >= 20 {
+        2
+    } else {
+        1
+    };
+    let heat_rows = if height >= 24 {
+        4
+    } else if height >= 20 {
+        3
+    } else {
+        1
+    };
     let gap = usize::from(height >= 18);
     let status_color = if failed {
-        Color::Rgb { r: 255, g: 100, b: 100 }
+        Color::Rgb {
+            r: 255,
+            g: 100,
+            b: 100,
+        }
     } else if finished {
-        Color::Rgb { r: 126, g: 231, b: 170 }
+        Color::Rgb {
+            r: 126,
+            g: 231,
+            b: 170,
+        }
     } else {
-        Color::Rgb { r: 170, g: 180, b: 198 }
+        Color::Rgb {
+            r: 170,
+            g: 180,
+            b: 198,
+        }
     };
     let mut row = 0usize;
 
@@ -485,9 +527,17 @@ fn draw_progress(
     queue!(
         stdout,
         SetAttribute(Attribute::Bold),
-        SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+        SetForegroundColor(Color::Rgb {
+            r: 96,
+            g: 165,
+            b: 250
+        }),
         Print(" IMPLODE "),
-        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        SetForegroundColor(Color::Rgb {
+            r: 230,
+            g: 232,
+            b: 238
+        }),
         Print("// "),
         Print(clip(name, width.saturating_sub(12))),
         SetAttribute(Attribute::Reset),
@@ -538,7 +588,11 @@ fn draw_progress(
     queue!(
         stdout,
         ResetColor,
-        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        SetForegroundColor(Color::Rgb {
+            r: 230,
+            g: 232,
+            b: 238
+        }),
         Print(format!(" {:>5.1}%", percent * 100.0))
     )?;
     row += 1;
@@ -548,7 +602,11 @@ fn draw_progress(
     line_clear(stdout, row)?;
     queue!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 126, g: 184, b: 255 }),
+        SetForegroundColor(Color::Rgb {
+            r: 126,
+            g: 184,
+            b: 255
+        }),
         SetAttribute(Attribute::Bold),
         Print(" BYTE RIVER"),
         SetAttribute(Attribute::Reset),
@@ -564,10 +622,7 @@ fn draw_progress(
             queue!(stdout, Print(" "))?;
             for column in 0..cols {
                 let source = (column * entropy.len() / cols + tick * 2 + band * 11) % entropy.len();
-                let wave = ((tick as f64 * 0.23
-                    + column as f64 * 0.19
-                    + band as f64 * 1.4)
-                    .sin()
+                let wave = ((tick as f64 * 0.23 + column as f64 * 0.19 + band as f64 * 1.4).sin()
                     * 0.5
                     + 0.5) as f32;
                 let value = (entropy[source] as f32 * (0.35 + 0.65 * wave)) as u8;
@@ -585,7 +640,11 @@ fn draw_progress(
     line_clear(stdout, row)?;
     queue!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 126, g: 231, b: 170 }),
+        SetForegroundColor(Color::Rgb {
+            r: 126,
+            g: 231,
+            b: 170
+        }),
         SetAttribute(Attribute::Bold),
         Print(" CHUNK SAVINGS"),
         SetAttribute(Attribute::Reset),
@@ -605,16 +664,16 @@ fn draw_progress(
         } else {
             1.0 - chunk.output_bytes as f64 / chunk.input_bytes as f64
         };
-        queue!(
-            stdout,
-            SetForegroundColor(savings_color(saved)),
-            Print("█")
-        )?;
+        queue!(stdout, SetForegroundColor(savings_color(saved)), Print("█"))?;
     }
     for _ in visible.len()..cols {
         queue!(
             stdout,
-            SetForegroundColor(Color::Rgb { r: 48, g: 54, b: 68 }),
+            SetForegroundColor(Color::Rgb {
+                r: 48,
+                g: 54,
+                b: 68
+            }),
             Print("░")
         )?;
     }
@@ -625,7 +684,11 @@ fn draw_progress(
     line_clear(stdout, row)?;
     queue!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 255, g: 209, b: 102 }),
+        SetForegroundColor(Color::Rgb {
+            r: 255,
+            g: 209,
+            b: 102
+        }),
         SetAttribute(Attribute::Bold),
         Print(" ENTROPY HEATMAP"),
         SetAttribute(Attribute::Reset),
@@ -642,10 +705,7 @@ fn draw_progress(
             queue!(stdout, Print(" "))?;
             for column in 0..cols {
                 let source = (column * entropy.len() / cols + band * 9 + tick / 2) % entropy.len();
-                let pulse = ((tick as f64 * 0.31
-                    + column as f64 * 0.14
-                    + band as f64 * 1.9)
-                    .sin()
+                let pulse = ((tick as f64 * 0.31 + column as f64 * 0.14 + band as f64 * 1.9).sin()
                     * 0.5
                     + 0.5) as f32;
                 let value = (entropy[source] as f32 * (0.55 + 0.45 * pulse)) as u8;
@@ -653,7 +713,11 @@ fn draw_progress(
                 if !finished && column == playhead {
                     queue!(
                         stdout,
-                        SetForegroundColor(Color::Rgb { r: 255, g: 255, b: 255 }),
+                        SetForegroundColor(Color::Rgb {
+                            r: 255,
+                            g: 255,
+                            b: 255
+                        }),
                         Print("│")
                     )?;
                 } else {
@@ -680,7 +744,11 @@ fn draw_progress(
     );
     queue!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+        SetForegroundColor(Color::Rgb {
+            r: 230,
+            g: 232,
+            b: 238
+        }),
         Print(clip(&stats, width)),
         ResetColor
     )?;
@@ -691,7 +759,11 @@ fn draw_progress(
         stdout,
         SetForegroundColor(Color::DarkGrey),
         Print(" archive "),
-        SetForegroundColor(Color::Rgb { r: 126, g: 184, b: 255 }),
+        SetForegroundColor(Color::Rgb {
+            r: 126,
+            g: 184,
+            b: 255
+        }),
         Print(clip(output, width.saturating_sub(10))),
         ResetColor
     )?;
@@ -701,10 +773,7 @@ fn draw_progress(
     queue!(
         stdout,
         SetForegroundColor(Color::DarkGrey),
-        Print(clip(
-            " verify on  ·  lossless  ·  Implode .vdx",
-            width
-        )),
+        Print(clip(" verify on  ·  lossless  ·  Implode .vdx", width)),
         ResetColor
     )?;
     stdout.flush()?;
@@ -712,11 +781,7 @@ fn draw_progress(
 }
 
 fn line_clear(stdout: &mut io::Stdout, row: usize) -> Result<()> {
-    queue!(
-        stdout,
-        MoveTo(0, row as u16),
-        Clear(ClearType::CurrentLine)
-    )?;
+    queue!(stdout, MoveTo(0, row as u16), Clear(ClearType::CurrentLine))?;
     Ok(())
 }
 

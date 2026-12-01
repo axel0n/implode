@@ -35,8 +35,8 @@ use crate::checksum::xxh64;
 use crate::dict::Dictionary;
 use crate::filters::Filter;
 use crate::format::{
-    flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, CHUNK_ENTRY_LEN, FIXED_HEADER_LEN,
-    FORMAT_VERSION,
+    flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, CHUNK_ENTRY_LEN,
+    FIXED_HEADER_LEN, FORMAT_VERSION,
 };
 use crate::pipeline::generic::{decode_chunk_with, GenericTextBinaryPipeline, Stats};
 use crate::pipeline::{ContentPipeline, ImagePipeline, ModelPipeline, VideoPipeline};
@@ -104,7 +104,11 @@ pub fn plan_chunks_fast(total: usize, target: usize, threads: usize) -> Vec<Chun
     if total == 0 {
         return vec![Chunk { offset: 0, len: 0 }];
     }
-    let t = if threads == 0 { rayon::current_num_threads().max(1) } else { threads };
+    let t = if threads == 0 {
+        rayon::current_num_threads().max(1)
+    } else {
+        threads
+    };
     let n = if threads == 0 {
         total.div_ceil(target)
     } else {
@@ -135,7 +139,10 @@ pub fn chunk_floor_bytes(mode: Mode, max_speed: bool) -> Option<usize> {
     if max_speed {
         return None;
     }
-    match std::env::var("IMPLODE_CHUNK_MIN_MB").ok().and_then(|s| s.parse::<usize>().ok()) {
+    match std::env::var("IMPLODE_CHUNK_MIN_MB")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+    {
         Some(0) => None,
         // An explicit override is taken at face value: the caller is measuring.
         Some(mb) => Some(mb << 20),
@@ -209,17 +216,26 @@ pub fn plan_chunks_with(
         threads
     };
     if std::env::var_os("IMPLODE_ONE_CHUNK").is_some_and(|v| v == "1") {
-        return vec![Chunk { offset: 0, len: total }];
+        return vec![Chunk {
+            offset: 0,
+            len: total,
+        }];
     }
     if total <= PARALLEL_THRESHOLD || t <= 1 {
-        return vec![Chunk { offset: 0, len: total }];
+        return vec![Chunk {
+            offset: 0,
+            len: total,
+        }];
     }
     // Up to the memory cap, one chunk is the better parallel plan: windowed parsing
     // lends the idle workers to the chunk, keeps full-chunk history/models, and
     // measured strictly better than a chunk boundary on both bytes and wall. A floor
     // of zero is the explicit "no floor / old behaviour" escape.
     if floor.is_some_and(|f| f > 0) && total <= ONE_CHUNK_MAX {
-        return vec![Chunk { offset: 0, len: total }];
+        return vec![Chunk {
+            offset: 0,
+            len: total,
+        }];
     }
     let target = chunk_size(mode);
     // Explicit thread counts pin the chunk count up (never fewer chunks than workers);
@@ -355,7 +371,11 @@ impl Default for CompressOptions {
 impl CompressOptions {
     /// Options for `mode` at `level`, everything else default.
     pub fn new(mode: Mode, level: u8) -> Self {
-        CompressOptions { mode, level: level.min(9), ..Default::default() }
+        CompressOptions {
+            mode,
+            level: level.min(9),
+            ..Default::default()
+        }
     }
 
     /// Whether this run should re-decompress and compare.
@@ -363,8 +383,7 @@ impl CompressOptions {
     /// `verify` is the caller's switch; `verify_max_bytes` is the size ceiling
     /// that keeps the default from doubling the cost of a multi-gigabyte input.
     pub fn should_verify(&self, input_len: usize) -> bool {
-        self.verify
-            && (self.verify_max_bytes == 0 || input_len as u64 <= self.verify_max_bytes)
+        self.verify && (self.verify_max_bytes == 0 || input_len as u64 <= self.verify_max_bytes)
     }
 }
 
@@ -575,12 +594,18 @@ pub fn compress_with_observer(
             compressed_size: total as u64,
             checksum: original_checksum,
             dict_id: 0,
-            chunks: vec![ChunkEntry { original_offset: 0, original_size: total as u32, compressed_size }],
+            chunks: vec![ChunkEntry {
+                original_offset: 0,
+                original_size: total as u32,
+                compressed_size,
+            }],
             extra: passthrough_tlvs(&route, opts),
         };
         // Tiny files ride the compact container (drops the chunk table and the
         // informational TLVs; decode never reads them).
-        let head = header.to_compact_bytes().unwrap_or_else(|| header.to_bytes());
+        let head = header
+            .to_compact_bytes()
+            .unwrap_or_else(|| header.to_bytes());
         let file_size = head.len() + body.len();
         if let Some(observer) = observer.as_ref() {
             observer(ChunkProgress {
@@ -596,7 +621,11 @@ pub fn compress_with_observer(
             file_size,
             header_len: head.len(),
             chunks: 1,
-            stats: Stats { stored_raw: true, coded_bytes: total as u64, ..Default::default() },
+            stats: Stats {
+                stored_raw: true,
+                coded_bytes: total as u64,
+                ..Default::default()
+            },
             compress_us: t0.elapsed().as_micros() as u64,
             verify_us: 0,
             threads: 1,
@@ -632,7 +661,14 @@ pub fn compress_with_observer(
     };
     let nthreads = worker_count(opts.threads, plan.len());
     let total_for_ldm = prepared.len();
-    let enc = ChunkEncoder::new(route.content, opts, dict, plan.len() == 1, nthreads, total_for_ldm);
+    let enc = ChunkEncoder::new(
+        route.content,
+        opts,
+        dict,
+        plan.len() == 1,
+        nthreads,
+        total_for_ldm,
+    );
 
     let chunks_total = plan.len() as u64;
     let encode_one = |(index, c): (usize, &Chunk)| {
@@ -914,7 +950,8 @@ fn compress_byte_plane(
     let mut stats = Stats::default();
     let mut offset = 0u64;
     for (plane_index, result) in encoded.into_iter().enumerate() {
-        let (payload, st) = result.map_err(|e| Error::Internal(format!("plane {plane_index}: {e}")))?;
+        let (payload, st) =
+            result.map_err(|e| Error::Internal(format!("plane {plane_index}: {e}")))?;
         if let Err(e) = decode_chunk_with(&payload, &Dictionary::default(), false) {
             return Err(Error::Internal(format!("plane {plane_index} payload: {e}")));
         }
@@ -935,7 +972,10 @@ fn compress_byte_plane(
     if std::env::var_os("IMPLODE_BYTEPLANE_DEBUG").is_some() {
         eprintln!(
             "byteplane chunks: {:?}",
-            chunks.iter().map(|c| (c.original_size, c.compressed_size)).collect::<Vec<_>>()
+            chunks
+                .iter()
+                .map(|c| (c.original_size, c.compressed_size))
+                .collect::<Vec<_>>()
         );
     }
 
@@ -962,7 +1002,10 @@ fn compress_byte_plane(
     let mut verified = false;
     if opts.should_verify(total) {
         let tv = std::time::Instant::now();
-        let dopts = DecompressOptions { threads: opts.threads, ..Default::default() };
+        let dopts = DecompressOptions {
+            threads: opts.threads,
+            ..Default::default()
+        };
         let (back, _) = decompress_with(&body, &head, &dopts)?;
         verify_us = tv.elapsed().as_micros() as u64;
         if back != data {
@@ -1310,11 +1353,7 @@ pub fn trial_filter(
     }
     if chosen.is_none()
         || !wide_prefix(&chosen)
-        || (level < 4
-            && !matches!(
-                mode,
-                Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing
-            ))
+        || (level < 4 && !matches!(mode, Mode::Neutron | Mode::Hadron | Mode::PhotonBrowsing))
     {
         return Ok(chosen);
     }
@@ -1426,8 +1465,16 @@ fn trial_filter_inner(
         let candidate = if let Filter::PrefixSplit { width: 0, .. } = candidate {
             const PREFIX_TRIAL_SAMPLE: usize = 1 << 20;
             let sample = &slice[..slice.len().min(PREFIX_TRIAL_SAMPLE)];
-            let none =
-                encode_chunk(engine, sample, dict, Mode::Fast, 0, 0, sample.len(), Filter::None)?;
+            let none = encode_chunk(
+                engine,
+                sample,
+                dict,
+                Mode::Fast,
+                0,
+                0,
+                sample.len(),
+                Filter::None,
+            )?;
             if trace {
                 eprintln!(
                     "prefix trial sample={} none={}",
@@ -1441,8 +1488,7 @@ fn trial_filter_inner(
                     Some(f) => f,
                     None => continue,
                 };
-                let cand =
-                    encode_chunk(engine, sample, dict, Mode::Fast, 0, 0, sample.len(), f)?;
+                let cand = encode_chunk(engine, sample, dict, Mode::Fast, 0, 0, sample.len(), f)?;
                 let cand_len = cand.payload.len() as u64;
                 if trace {
                     eprintln!("  width={width} cand={cand_len}");
@@ -1480,13 +1526,15 @@ fn trial_filter_inner(
             if cand2_len * 100 <= none2_len * 99 {
                 // Width accepted; rank the full-chunk descriptor against the
                 // other survivors on a common sample in stage B.
-                passing.push(
-                    crate::filters::prefix_filter_for(slice, width).unwrap_or(Filter::None),
-                );
+                passing
+                    .push(crate::filters::prefix_filter_for(slice, width).unwrap_or(Filter::None));
                 continue;
             } else {
                 if trace {
-                    eprintln!("prefix L2 failed: cand2_len={cand2_len} >= none2_len*0.99={}", none2_len * 99 / 100);
+                    eprintln!(
+                        "prefix L2 failed: cand2_len={cand2_len} >= none2_len*0.99={}",
+                        none2_len * 99 / 100
+                    );
                 }
                 continue;
             }
@@ -1503,8 +1551,7 @@ fn trial_filter_inner(
         let candidate = if let Filter::IndentStrip { .. } = candidate {
             const INDENT_TRIAL_SAMPLE: usize = 512 << 10;
             let sample = &slice[..slice.len().min(INDENT_TRIAL_SAMPLE)];
-            let none =
-                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
+            let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -1542,8 +1589,7 @@ fn trial_filter_inner(
         let candidate = if let Filter::RecordTranspose { .. } = candidate {
             const RECORD_TRIAL_SAMPLE: usize = 4 << 20; // 4 MiB
             let sample = &slice[..slice.len().min(RECORD_TRIAL_SAMPLE)];
-            let none =
-                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
+            let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
             let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
             if trace {
                 eprintln!(
@@ -1580,8 +1626,7 @@ fn trial_filter_inner(
         // offset zero: a first-64-KiB trial rejected git.elf even though the
         // full chunk saves 6%. Sample the middle for BCJ; the verdict is
         // still a real encode.
-        let sample = if matches!(candidate, Filter::X86Bcj)
-            && slice.len() > 4 * FILTER_TRIAL_SAMPLE
+        let sample = if matches!(candidate, Filter::X86Bcj) && slice.len() > 4 * FILTER_TRIAL_SAMPLE
         {
             let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
             &slice[mid..mid + FILTER_TRIAL_SAMPLE]
@@ -1597,7 +1642,16 @@ fn trial_filter_inner(
         if trial_candidate.is_none() {
             continue;
         }
-        let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, trial_candidate)?;
+        let cand = encode_chunk(
+            engine,
+            sample,
+            dict,
+            mode,
+            tlevel,
+            0,
+            total,
+            trial_candidate,
+        )?;
         let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
         let cand_len = cand.payload.len() as u64;
         let none_len = none.payload.len() as u64;
@@ -1610,8 +1664,7 @@ fn trial_filter_inner(
             const WORD_SAMPLE: usize = 1 << 20;
             let sample = &slice[..slice.len().min(WORD_SAMPLE)];
             let none = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, Filter::None)?;
-            let cand =
-                encode_chunk(engine, sample, dict, mode, tlevel, 0, total, word.clone())?;
+            let cand = encode_chunk(engine, sample, dict, mode, tlevel, 0, total, word.clone())?;
             if trace {
                 eprintln!(
                     "word trial sample={} none={} cand={}",
@@ -1709,16 +1762,23 @@ fn trial_deint(
     // 1) resolve the inner transform on the split sample.
     let inner = match inner {
         Filter::PrefixSplit { .. } => {
-            let split_none =
-                encode_chunk(engine, &split, dict, Mode::Fast, 0, 0, split.len(), Filter::None)?;
+            let split_none = encode_chunk(
+                engine,
+                &split,
+                dict,
+                Mode::Fast,
+                0,
+                0,
+                split.len(),
+                Filter::None,
+            )?;
             let mut best: Option<(u64, u32)> = None;
             for width in [8u32, 16, 24, 32, 40, 48, 64] {
                 let f = match crate::filters::prefix_split_filter_for(&split, width) {
                     Some(f) => f,
                     None => continue,
                 };
-                let cand =
-                    encode_chunk(engine, &split, dict, Mode::Fast, 0, 0, split.len(), f)?;
+                let cand = encode_chunk(engine, &split, dict, Mode::Fast, 0, 0, split.len(), f)?;
                 let n = cand.payload.len() as u64;
                 if trace {
                     eprintln!(
@@ -1812,7 +1872,12 @@ fn rebuild_for_sample(f: &Filter, sample: &[u8]) -> Filter {
         Filter::RecordTranspose { .. } => {
             crate::filters::record_transpose_gate(sample).unwrap_or_else(|| f.clone())
         }
-        Filter::Transpose { width, stride, head, .. } => Filter::Transpose {
+        Filter::Transpose {
+            width,
+            stride,
+            head,
+            ..
+        } => Filter::Transpose {
             width: *width,
             stride: *stride,
             head: *head,
@@ -1835,7 +1900,10 @@ fn generic_pipeline_for(content: ContentType, level: u8) -> Box<dyn ContentPipel
 fn extra_tlvs(route: &Route, opts: &CompressOptions, dict: &Dictionary) -> Vec<(u16, Vec<u8>)> {
     let mut v = vec![
         (tlv::PIPELINE, route.pipeline.as_bytes().to_vec()),
-        (tlv::SOURCE_FORMAT, routing::extension(&opts.name).into_bytes()),
+        (
+            tlv::SOURCE_FORMAT,
+            routing::extension(&opts.name).into_bytes(),
+        ),
         (
             tlv::ENCODER,
             match opts.mode {
@@ -1880,7 +1948,10 @@ fn source_tlvs(opts: &CompressOptions) -> Vec<(u16, Vec<u8>)> {
 fn passthrough_tlvs(route: &Route, opts: &CompressOptions) -> Vec<(u16, Vec<u8>)> {
     let mut v = vec![
         (tlv::PIPELINE, route.pipeline.as_bytes().to_vec()),
-        (tlv::SOURCE_FORMAT, routing::extension(&opts.name).into_bytes()),
+        (
+            tlv::SOURCE_FORMAT,
+            routing::extension(&opts.name).into_bytes(),
+        ),
         (
             tlv::ENCODER,
             format!("implode-core/0.1 {} passthrough", opts.mode.as_str()).into_bytes(),
@@ -1918,7 +1989,11 @@ pub fn decompress(file: &[u8], opts: &DecompressOptions) -> Result<(Vec<u8>, Sta
 /// That is not a formality: a passthrough file can be truncated, hand-edited, or produced
 /// by a different tool, and "return whatever bytes follow the header" would silently hand
 /// back a partial file as though it were the whole one.
-fn decompress_passthrough(body: &[u8], header: &Header, opts: &DecompressOptions) -> Result<(Vec<u8>, Stats)> {
+fn decompress_passthrough(
+    body: &[u8],
+    header: &Header,
+    opts: &DecompressOptions,
+) -> Result<(Vec<u8>, Stats)> {
     if body.len() as u64 != header.original_size {
         return Err(format_err(format!(
             "passthrough container declares {} original bytes but carries {}",
@@ -1940,7 +2015,9 @@ fn decompress_passthrough(body: &[u8], header: &Header, opts: &DecompressOptions
         || header.chunks[0].original_size as u64 != header.original_size
         || header.chunks[0].compressed_size as u64 != body.len() as u64
     {
-        return Err(format_err("passthrough container has a malformed chunk table"));
+        return Err(format_err(
+            "passthrough container has a malformed chunk table",
+        ));
     }
 
     let out = body.to_vec();
@@ -1973,10 +2050,7 @@ fn decompress_passthrough(body: &[u8], header: &Header, opts: &DecompressOptions
 /// offsets in the stream are then resolved against different history, which does not
 /// reliably raise an error; it usually just produces plausible wrong bytes. The
 /// fingerprint TLV turns that silent failure into a loud one for the cost of eight bytes.
-pub(crate) fn resolve_dictionary(
-    header: &Header,
-    extra: &[(u32, Vec<u8>)],
-) -> Result<Dictionary> {
+pub(crate) fn resolve_dictionary(header: &Header, extra: &[(u32, Vec<u8>)]) -> Result<Dictionary> {
     if let Some(payload) = header.tlv(tlv::DICT_PAYLOAD) {
         if header.dict_id == 0 {
             return Err(format_err(
@@ -2015,7 +2089,11 @@ pub(crate) fn check_dict_fingerprint(header: &Header, dict: &Dictionary) -> Resu
 }
 
 /// Decompress given the body and the already-parsed header bytes.
-pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Result<(Vec<u8>, Stats)> {
+pub fn decompress_with(
+    body: &[u8],
+    head: &[u8],
+    opts: &DecompressOptions,
+) -> Result<(Vec<u8>, Stats)> {
     let (header, _) = Header::from_bytes(head)?;
 
     // A passthrough container has no chunk *payload* to decode: the body is the original
@@ -2063,13 +2141,20 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     // producer: counting all CPUs as "chunk workers" made `2 * nthreads <= CPUs` false
     // and silently forced the inline loop, which is the slowest option on a single-chunk
     // file. Reserve one worker for the chunk and one for the producer instead.
-    let nthreads = if n == 1 { 1 } else { worker_count(opts.threads, n) };
+    let nthreads = if n == 1 {
+        1
+    } else {
+        worker_count(opts.threads, n)
+    };
     // A metadata producer per decoding thread, but only when the machine can hold both: the
     // split measured -15 % decode both at -j1 and with two chunks at -j8 (BENCHMARKS.md
     // 2026-10-18 (2)). Past that, doubling the thread count is oversubscription rather than
     // overlap, so the workers keep the inline loop and only their own core. Tiny outputs
     // are dominated by thread setup rather than by the loop.
-    let pipe_meta = nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    let pipe_meta = nthreads * 2
+        <= std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
         && header.original_size >= (1 << 20);
     // Chunks are laid out in the body in table order, so the offset of chunk `i` is the
     // prefix sum of the sizes before it. `cumulative` is that prefix sum, computed once,
@@ -2092,9 +2177,7 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     //    file (1 KiB of body claiming 87 TB); `max_output_bytes` is the absolute ceiling an
     //    application should set when it knows its own budget.
     let declared_total: u64 = header.chunks.iter().map(|c| c.original_size as u64).sum();
-    if declared_total != header.original_size
-        && header.tlv(tlv::BYTE_PLANE4).is_none()
-    {
+    if declared_total != header.original_size && header.tlv(tlv::BYTE_PLANE4).is_none() {
         return Err(format_err(format!(
             "chunk table covers {declared_total} original bytes but the header declares {}",
             header.original_size
@@ -2140,11 +2223,12 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     // `try_reserve` rather than `with_capacity`: a declared size that cannot be met is an
     // error, not an abort.
     let mut out: Vec<u8> = Vec::new();
-    out.try_reserve_exact(declared_total as usize).map_err(|_| {
-        Error::TooLarge(format!(
-            "cannot allocate {declared_total} bytes for the decoded output"
-        ))
-    })?;
+    out.try_reserve_exact(declared_total as usize)
+        .map_err(|_| {
+            Error::TooLarge(format!(
+                "cannot allocate {declared_total} bytes for the decoded output"
+            ))
+        })?;
     out.resize(declared_total as usize, 0);
     let mut windows: Vec<&mut [u8]> = Vec::with_capacity(n);
     let mut rest: &mut [u8] = &mut out;
@@ -2201,7 +2285,10 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     // whole input. Every pipeline in this build is identity, and `postprocess` takes the
     // buffer by value, so identity hands it straight back instead of copying the output a
     // second time. The call site is already correct for a pipeline that is not identity.
-    let opts2 = CompressOptions { level: 0, ..Default::default() };
+    let opts2 = CompressOptions {
+        level: 0,
+        ..Default::default()
+    };
     let mut out = generic_pipeline_for(header.content_type, opts2.level).postprocess(out)?;
 
     if let Some(spec) = header.tlv(tlv::BYTE_PLANE4) {
@@ -2258,13 +2345,15 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dict::{DICT_CODE, DICT_TEXT, DICT_PROSE, NO_DICT};
+    use crate::dict::{DICT_CODE, DICT_PROSE, DICT_TEXT, NO_DICT};
 
     fn text(n: usize) -> Vec<u8> {
         let mut v = Vec::new();
         let mut i = 0usize;
         while v.len() < n {
-            v.extend_from_slice(format!("the quick brown fox {i} jumps over the lazy dog\n").as_bytes());
+            v.extend_from_slice(
+                format!("the quick brown fox {i} jumps over the lazy dog\n").as_bytes(),
+            );
             i += 1;
         }
         v.truncate(n);
@@ -2304,7 +2393,10 @@ mod tests {
         let (decoded, _) = decompress_with(
             &encoded[header_len..],
             &encoded[..header_len],
-            &DecompressOptions { verify_checksum: true, ..Default::default() },
+            &DecompressOptions {
+                verify_checksum: true,
+                ..Default::default()
+            },
         )
         .unwrap();
         assert_eq!(decoded, data);
@@ -2333,12 +2425,18 @@ mod tests {
         assert!(!d.should_verify(1024 * MIB));
 
         // Caller opt-out.
-        let off = CompressOptions { verify: false, ..Default::default() };
+        let off = CompressOptions {
+            verify: false,
+            ..Default::default()
+        };
         assert!(!off.should_verify(1));
         assert!(!off.should_verify(1024 * MIB));
 
         // Caller forcing it for a big input.
-        let always = CompressOptions { verify_max_bytes: 0, ..Default::default() };
+        let always = CompressOptions {
+            verify_max_bytes: 0,
+            ..Default::default()
+        };
         assert!(always.should_verify(1024 * MIB));
     }
 
@@ -2348,7 +2446,11 @@ mod tests {
         for mode in Mode::ALL {
             // No floor: the raw mechanism, "never fewer chunks than threads".
             let p = plan_chunks_with(total, mode, 4, None);
-            assert!(p.len() >= 4, "{mode:?}: expected >= 4 chunks, got {}", p.len());
+            assert!(
+                p.len() >= 4,
+                "{mode:?}: expected >= 4 chunks, got {}",
+                p.len()
+            );
             let mut at = 0usize;
             for c in &p {
                 assert_eq!(c.offset, at, "{mode:?}: chunk table is not contiguous");
@@ -2436,7 +2538,10 @@ mod tests {
                 plan_chunks_with(total, mode, 8, chunk_floor_bytes(mode, true)),
                 plan_chunks_with(total, mode, 8, None),
             );
-            assert!(chunk_floor_bytes(mode, true).is_none(), "--max-speed disables the floor");
+            assert!(
+                chunk_floor_bytes(mode, true).is_none(),
+                "--max-speed disables the floor"
+            );
         }
     }
 
@@ -2448,8 +2553,16 @@ mod tests {
         let old = plan_chunks_with(total, Mode::Balanced, 8, None);
         assert!(old.len() >= 8, "expected >= 8 chunks, got {}", old.len());
         if DEFAULT_CHUNK_MIN_MB > 0 {
-            let floored = plan_chunks_with(total, Mode::Balanced, 8, chunk_floor_bytes(Mode::Balanced, false));
-            assert!(floored.len() < old.len(), "the floor should remove forced splits");
+            let floored = plan_chunks_with(
+                total,
+                Mode::Balanced,
+                8,
+                chunk_floor_bytes(Mode::Balanced, false),
+            );
+            assert!(
+                floored.len() < old.len(),
+                "the floor should remove forced splits"
+            );
         }
     }
 
@@ -2480,7 +2593,10 @@ mod tests {
         // locally: self-matches are scarce, so only a dictionary holding the
         // pieces wins. Proves the trial measures rather than defaults.
         let dict = Dictionary::builtin(DICT_CODE);
-        assert!(dict.payload.len() >= 8192, "code dict too small for the test");
+        assert!(
+            dict.payload.len() >= 8192,
+            "code dict too small for the test"
+        );
         let mut data = Vec::new();
         let mut off = 0usize;
         while data.len() < 70 << 10 {
@@ -2491,7 +2607,10 @@ mod tests {
         let mut base = CompressOptions::new(Mode::Balanced, 2);
         base.threads = 1;
         let d = select_dict(&data, &base);
-        assert_eq!(d.id, DICT_CODE, "dict-only redundancy must pick the code dict");
+        assert_eq!(
+            d.id, DICT_CODE,
+            "dict-only redundancy must pick the code dict"
+        );
     }
 
     #[test]
@@ -2503,7 +2622,11 @@ mod tests {
         }
         let total = PARALLEL_THRESHOLD * 3;
         let p = plan_chunks_with(total, Mode::Balanced, 0, None);
-        assert!(p.len() >= 2, "auto threads should parallelize 12 MiB, got {}", p.len());
+        assert!(
+            p.len() >= 2,
+            "auto threads should parallelize 12 MiB, got {}",
+            p.len()
+        );
         let mut at = 0usize;
         for c in &p {
             assert_eq!(c.offset, at, "chunk table is not contiguous");
@@ -2579,7 +2702,11 @@ mod tests {
         let data = text(50_000);
         for mode in Mode::ALL {
             for level in [0u8, 5, 9] {
-                let o = CompressOptions { mode, level, ..CompressOptions::new(mode, level) };
+                let o = CompressOptions {
+                    mode,
+                    level,
+                    ..CompressOptions::new(mode, level)
+                };
                 let (f, rep) = compress(&data, &o).expect("compress");
                 assert!(rep.verified, "{mode:?}/{level} skipped verification");
                 let (back, _) = decompress(&f, &DecompressOptions::default()).expect("decompress");
@@ -2630,9 +2757,15 @@ mod tests {
         let mut o = CompressOptions::new(Mode::Balanced, 0);
         o.dict = dict.clone();
         let (f, _) = compress(&data, &o).unwrap();
-        assert_eq!(Dictionary::load(dict.id, &[]).unwrap().payload, dict.payload);
+        assert_eq!(
+            Dictionary::load(dict.id, &[]).unwrap().payload,
+            dict.payload
+        );
         let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
-        assert_eq!(back, data, "the built-in dict must be available to the decoder");
+        assert_eq!(
+            back, data,
+            "the built-in dict must be available to the decoder"
+        );
     }
 
     #[test]
@@ -2698,7 +2831,10 @@ mod tests {
         let png = b"\x89PNG\r\n\x1a\n followed by already coded bytes".to_vec();
         let (f, rep) = compress(&png, &CompressOptions::new(Mode::Neutron, 9)).unwrap();
         assert!(rep.route.passthrough);
-        assert!(rep.file_size < png.len() + 200, "passthrough should not grow the file much");
+        assert!(
+            rep.file_size < png.len() + 200,
+            "passthrough should not grow the file much"
+        );
         let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
         assert_eq!(back, png);
         let (h, _) = Header::from_bytes(&f).unwrap();

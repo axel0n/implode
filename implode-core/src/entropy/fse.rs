@@ -29,7 +29,10 @@ impl FseTable {
     pub fn new(model: &Model, table_log: u32) -> FseTable {
         assert!(table_log <= 12, "FSE prototype caps table log at 12");
         let l = 1usize << table_log;
-        assert_eq!(l, PROB_TOTAL as usize, "FSE prototype uses the rANS table size");
+        assert_eq!(
+            l, PROB_TOTAL as usize,
+            "FSE prototype uses the rANS table size"
+        );
         let alphabet = model.alphabet;
         let mut next = model.freq.clone();
         let mut symbol = vec![0u8; l];
@@ -55,7 +58,12 @@ impl FseTable {
             }
             ordered[s].sort_unstable_by_key(|&(n, _)| n);
         }
-        FseTable { symbol, nb_bits, new_state, ordered }
+        FseTable {
+            symbol,
+            nb_bits,
+            new_state,
+            ordered,
+        }
     }
 
     /// The previous state and the bits to emit for `symbol` when the next state is
@@ -121,9 +129,15 @@ pub struct FseDecoder<'a> {
 impl<'a> FseDecoder<'a> {
     pub fn new(data: &'a [u8]) -> crate::Result<FseDecoder<'a>> {
         if data.len() < 2 {
-            return Err(crate::format_err("FSE stream is shorter than its state word"));
+            return Err(crate::format_err(
+                "FSE stream is shorter than its state word",
+            ));
         }
-        Ok(FseDecoder { data, bit: 16, state: u16::from_le_bytes([data[0], data[1]]) })
+        Ok(FseDecoder {
+            data,
+            bit: 16,
+            state: u16::from_le_bytes([data[0], data[1]]),
+        })
     }
 
     #[inline]
@@ -164,12 +178,7 @@ fn get_u32(data: &[u8], pos: &mut usize) -> crate::Result<u32> {
 /// Block-adaptive FSE literals. The stream carries, per block: symbol count, the
 /// `classes` normalised models, and the FSE payload. `ctxs[i]` selects the class for
 /// symbol `i`; the class count is part of the stream.
-pub fn encode_blocks(
-    symbols: &[u8],
-    ctxs: &[u8],
-    classes: usize,
-    block_len: usize,
-) -> Vec<u8> {
+pub fn encode_blocks(symbols: &[u8], ctxs: &[u8], classes: usize, block_len: usize) -> Vec<u8> {
     assert_eq!(symbols.len(), ctxs.len());
     assert!(classes >= 1 && classes <= 16);
     let blocks = symbols.len().div_ceil(block_len.max(1));
@@ -184,14 +193,18 @@ pub fn encode_blocks(
         for i in start..end {
             hists[(ctxs[i] as usize) % classes][symbols[i] as usize] += 1;
         }
-        let models: Vec<Model> =
-            hists.iter().map(|h| Model::from_histogram(256, h)).collect();
+        let models: Vec<Model> = hists
+            .iter()
+            .map(|h| Model::from_histogram(256, h))
+            .collect();
         let tables: Vec<FseTable> = models.iter().map(|m| FseTable::new(m, TABLE_LOG)).collect();
         let mut tables_bytes = Vec::new();
         for m in &models {
             m.write(&mut tables_bytes);
         }
-        let payload = encode(&symbols[start..end], |i| &tables[(ctxs[start + i] as usize) % classes]);
+        let payload = encode(&symbols[start..end], |i| {
+            &tables[(ctxs[start + i] as usize) % classes]
+        });
         put_u32(&mut out, n as u32);
         put_u32(&mut out, tables_bytes.len() as u32);
         out.extend_from_slice(&tables_bytes);
@@ -343,11 +356,17 @@ mod tests {
                 let base = t.new_state[u] as usize;
                 for b in 0..(1 << nb) {
                     assert!(base + b < TABLE_SIZE);
-                    assert!(!cov[base + b], "state {base}+{b} covered twice for symbol {s}");
+                    assert!(
+                        !cov[base + b],
+                        "state {base}+{b} covered twice for symbol {s}"
+                    );
                     cov[base + b] = true;
                 }
             }
-            assert!(cov.iter().all(|&v| v), "symbol {s} does not cover every target state");
+            assert!(
+                cov.iter().all(|&v| v),
+                "symbol {s} does not cover every target state"
+            );
         }
     }
 }

@@ -55,7 +55,10 @@ struct HeapItem {
 
 impl Ord for HeapItem {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.freq.cmp(&self.freq).then_with(|| other.idx.cmp(&self.idx))
+        other
+            .freq
+            .cmp(&self.freq)
+            .then_with(|| other.idx.cmp(&self.idx))
     }
 }
 impl PartialOrd for HeapItem {
@@ -79,8 +82,16 @@ fn raw_code_lengths(freqs: &[u32; 256]) -> [u32; 256] {
 
     for (sym, &freq) in freqs.iter().enumerate() {
         if freq > 0 {
-            nodes.push(ArenaNode { freq: freq as u64, sym: sym as i32, left: -1, right: -1 });
-            heap.push(HeapItem { freq: freq as u64, idx: nodes.len() - 1 });
+            nodes.push(ArenaNode {
+                freq: freq as u64,
+                sym: sym as i32,
+                left: -1,
+                right: -1,
+            });
+            heap.push(HeapItem {
+                freq: freq as u64,
+                idx: nodes.len() - 1,
+            });
         }
     }
 
@@ -100,8 +111,16 @@ fn raw_code_lengths(freqs: &[u32; 256]) -> [u32; 256] {
         let a = heap.pop().unwrap();
         let b = heap.pop().unwrap();
         let freq = nodes[a.idx].freq + nodes[b.idx].freq;
-        nodes.push(ArenaNode { freq, sym: -1, left: a.idx as i32, right: b.idx as i32 });
-        heap.push(HeapItem { freq, idx: nodes.len() - 1 });
+        nodes.push(ArenaNode {
+            freq,
+            sym: -1,
+            left: a.idx as i32,
+            right: b.idx as i32,
+        });
+        heap.push(HeapItem {
+            freq,
+            idx: nodes.len() - 1,
+        });
     }
 
     let root = heap.pop().unwrap().idx;
@@ -268,8 +287,8 @@ pub fn build_huffman_codes(freqs: &[u32; 256]) -> ([(u32, u32); 256], u32) {
     }
 
     let balanced = balanced_lengths(freqs);
-    let codes = canonical_from_lengths(&balanced)
-        .expect("balanced lengths are always a valid prefix code");
+    let codes =
+        canonical_from_lengths(&balanced).expect("balanced lengths are always a valid prefix code");
     (codes, balanced.iter().copied().max().unwrap_or(0))
 }
 
@@ -306,7 +325,11 @@ pub struct HuffmanCodec {
 const MAX_FAST_BITS: u32 = 12;
 
 /// Build the fast lookup table for canonical codes. Returns the table and its width.
-fn build_fast_table(enc: &[(u32, u32); 256], codes: &[(u32, u32); 256], max_len: u32) -> (Vec<u16>, u32) {
+fn build_fast_table(
+    enc: &[(u32, u32); 256],
+    codes: &[(u32, u32); 256],
+    max_len: u32,
+) -> (Vec<u16>, u32) {
     let fb = max_len.min(MAX_FAST_BITS);
     let mut fast = vec![0u16; 1usize << fb];
     for sym in 0..256 {
@@ -336,7 +359,13 @@ impl HuffmanCodec {
         }
         let (fast, fast_bits) = build_fast_table(&enc, &codes, max_len);
         let used = codes.iter().filter(|(_, len)| *len > 0).count() as u32;
-        Self { enc, fast, fast_bits, max_len, used }
+        Self {
+            enc,
+            fast,
+            fast_bits,
+            max_len,
+            used,
+        }
     }
 
     /// Number of symbols present in the alphabet.
@@ -396,7 +425,13 @@ impl HuffmanCodec {
         let max_len = lengths.iter().copied().max().unwrap_or(0);
         let (fast, fast_bits) = build_fast_table(&enc, &codes, max_len);
         let used = codes.iter().filter(|(_, len)| *len > 0).count() as u32;
-        Self { enc, fast, fast_bits, max_len, used }
+        Self {
+            enc,
+            fast,
+            fast_bits,
+            max_len,
+            used,
+        }
     }
 
     /// Write one symbol into an in-progress bit stream. Errors if the symbol is absent
@@ -480,14 +515,23 @@ pub struct HuffmanBitReader<'a> {
 impl<'a> HuffmanBitReader<'a> {
     /// A reader over `data`.
     pub fn new(data: &'a [u8]) -> Self {
-        HuffmanBitReader { data, pos: 0, buf: 0, nbits: 0 }
+        HuffmanBitReader {
+            data,
+            pos: 0,
+            buf: 0,
+            nbits: 0,
+        }
     }
 
     /// Refill until at least `need` (<= 32) bits are buffered.
     #[inline(always)]
     fn ensure(&mut self, need: u32) {
         while self.nbits < need {
-            let b = if self.pos < self.data.len() { self.data[self.pos] } else { 0 };
+            let b = if self.pos < self.data.len() {
+                self.data[self.pos]
+            } else {
+                0
+            };
             self.pos += 1;
             self.buf |= (b as u64) << self.nbits;
             self.nbits += 8;
@@ -570,7 +614,12 @@ impl HuffmanDual {
             }
         }
 
-        HuffmanDual { table, bits, max_len, enc: codec.enc }
+        HuffmanDual {
+            table,
+            bits,
+            max_len,
+            enc: codec.enc,
+        }
     }
 
     /// Decode one symbol, or two when the table resolves a pair. Returns `(first, second)`
@@ -634,7 +683,13 @@ pub fn serialize_tables(codecs: &[HuffmanCodec], out: &mut Vec<u8>) {
     for c in codecs {
         let lengths = c.lengths();
         let used: Vec<(u32, u32)> = (0..256)
-            .filter_map(|s| if lengths[s] > 0 { Some((s as u32, lengths[s])) } else { None })
+            .filter_map(|s| {
+                if lengths[s] > 0 {
+                    Some((s as u32, lengths[s]))
+                } else {
+                    None
+                }
+            })
             .collect();
         crate::entropy::rans::put_varint(out, used.len() as u64);
         let mut last: i64 = -1;
@@ -659,7 +714,9 @@ pub fn deserialize_tables(data: &[u8], n_ctx: usize) -> Result<(Vec<HuffmanCodec
             let delta = crate::entropy::rans::get_varint(&mut p)? as i64;
             let sym = last + 1 + delta;
             if !(0..256).contains(&sym) {
-                return Err(Error::CorruptStream("huffman table symbol out of range".into()));
+                return Err(Error::CorruptStream(
+                    "huffman table symbol out of range".into(),
+                ));
             }
             if p.is_empty() {
                 return Err(Error::CorruptStream("huffman table truncated".into()));
@@ -667,7 +724,9 @@ pub fn deserialize_tables(data: &[u8], n_ctx: usize) -> Result<(Vec<HuffmanCodec
             let len = p[0] as u32;
             p = &p[1..];
             if len == 0 || len > MAX_CODE_LEN {
-                return Err(Error::CorruptStream("huffman code length out of range".into()));
+                return Err(Error::CorruptStream(
+                    "huffman code length out of range".into(),
+                ));
             }
             lengths[sym as usize] = len;
             last = sym;

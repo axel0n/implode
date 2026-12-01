@@ -129,8 +129,7 @@ fn decode_metadata(metadata: &[u8]) -> EntryMetadata {
 
 pub fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()> {
     if metadata.modified > 0 {
-        let time =
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(metadata.modified as u64);
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(metadata.modified as u64);
         if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
             let _ = file.set_modified(time);
         }
@@ -168,7 +167,9 @@ pub fn default_archive_path(inputs: &[PathBuf]) -> PathBuf {
         Some(path) => path,
         None => return PathBuf::from("archive.vdx"),
     };
-    let parent = first.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = first
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
     let stem = if inputs.len() > 1 {
         "archive".to_string()
     } else if first.is_dir() {
@@ -193,7 +194,10 @@ pub fn default_archive_path(inputs: &[PathBuf]) -> PathBuf {
     // Do not make `foo.vdx` a request to overwrite itself when the user
     // compresses an already-compressed container.
     if candidate == *first {
-        let filename = format!("{}.vdx", first.file_name().unwrap_or_default().to_string_lossy());
+        let filename = format!(
+            "{}.vdx",
+            first.file_name().unwrap_or_default().to_string_lossy()
+        );
         match parent {
             Some(parent) => parent.join(filename),
             None => PathBuf::from(filename),
@@ -283,10 +287,16 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
                 size: 0,
                 metadata: metadata_for(input)?,
             });
-            for item in walkdir::WalkDir::new(input).min_depth(1).follow_links(false) {
+            for item in walkdir::WalkDir::new(input)
+                .min_depth(1)
+                .follow_links(false)
+            {
                 let item = item?;
                 if item.file_type().is_symlink() {
-                    bail!("symbolic links are not supported: {}", item.path().display());
+                    bail!(
+                        "symbolic links are not supported: {}",
+                        item.path().display()
+                    );
                 }
                 let relative = item
                     .path()
@@ -454,11 +464,7 @@ pub fn unpack(bytes: &[u8], destination: &Path) -> Result<Vec<String>> {
     unpack_with(bytes, destination, true)
 }
 
-pub fn unpack_with(
-    bytes: &[u8],
-    destination: &Path,
-    overwrite: bool,
-) -> Result<Vec<String>> {
+pub fn unpack_with(bytes: &[u8], destination: &Path, overwrite: bool) -> Result<Vec<String>> {
     unpack_selected_with(bytes, destination, &[], overwrite)
 }
 
@@ -481,9 +487,11 @@ pub fn unpack_selected_with(
         .filter(|name| !name.is_empty())
         .collect();
     for name in &selected {
-        if !contents.entries.iter().any(|entry| {
-            entry.path == *name || entry.path.starts_with(&format!("{name}/"))
-        }) {
+        if !contents
+            .entries
+            .iter()
+            .any(|entry| entry.path == *name || entry.path.starts_with(&format!("{name}/")))
+        {
             bail!("bundle entry not found: {name}");
         }
     }
@@ -491,9 +499,9 @@ pub fn unpack_selected_with(
     let mut written = Vec::new();
     for entry in contents.entries {
         if !selected.is_empty()
-            && !selected.iter().any(|name| {
-                entry.path == *name || entry.path.starts_with(&format!("{name}/"))
-            })
+            && !selected
+                .iter()
+                .any(|name| entry.path == *name || entry.path.starts_with(&format!("{name}/")))
         {
             continue;
         }
@@ -562,7 +570,10 @@ fn reject_symlink_components(destination: &Path, relative: &Path) -> Result<()> 
         current.push(component.as_os_str());
         match std::fs::symlink_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                bail!("refusing to write through a symbolic link: {}", current.display())
+                bail!(
+                    "refusing to write through a symbolic link: {}",
+                    current.display()
+                )
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

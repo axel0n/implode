@@ -90,7 +90,10 @@ pub enum Error {
     /// The caller cancelled the operation. No partial output should be kept.
     Cancelled,
     /// I/O failure, with the path preserved for a useful message.
-    Io { path: String, source: std::io::Error },
+    Io {
+        path: String,
+        source: std::io::Error,
+    },
 }
 
 impl PartialEq for Error {
@@ -117,8 +120,14 @@ impl Eq for Error {}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::BadMagic(m) => write!(f, "not a .vdx container: bad magic {m:?} (expected \"VDX1\")"),
-            Error::UnsupportedVersion(v) => write!(f, "unsupported .vdx format version {v} (this build reads v1)"),
+            Error::BadMagic(m) => write!(
+                f,
+                "not a .vdx container: bad magic {m:?} (expected \"VDX1\")"
+            ),
+            Error::UnsupportedVersion(v) => write!(
+                f,
+                "unsupported .vdx format version {v} (this build reads v1)"
+            ),
             Error::Format(m) => write!(f, "invalid .vdx container: {m}"),
             Error::CorruptStream(m) => write!(f, "corrupt compressed stream: {m}"),
             Error::Internal(m) => write!(f, "implode internal error: {m}"),
@@ -142,13 +151,19 @@ impl std::error::Error for Error {
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Error::Io { path: "<io>".into(), source: e }
+        Error::Io {
+            path: "<io>".into(),
+            source: e,
+        }
     }
 }
 
 /// Convenience: attach a path to an [`Error::Io`].
 pub fn io_err(path: impl Into<String>, e: std::io::Error) -> Error {
-    Error::Io { path: path.into(), source: e }
+    Error::Io {
+        path: path.into(),
+        source: e,
+    }
 }
 
 /// Convenience: build an [`Error::Format`].

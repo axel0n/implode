@@ -38,7 +38,9 @@ pub struct ImagePipeline {
 impl ImagePipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        ImagePipeline { level: level.min(9) }
+        ImagePipeline {
+            level: level.min(9),
+        }
     }
 }
 

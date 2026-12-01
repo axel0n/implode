@@ -39,7 +39,9 @@ pub struct ModelPipeline {
 impl ModelPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        ModelPipeline { level: level.min(9) }
+        ModelPipeline {
+            level: level.min(9),
+        }
     }
 }
 
@@ -71,7 +73,11 @@ mod tests {
         let p = ModelPipeline::new(0);
         // v0.1 is lossless end to end, so lossy params are accepted and ignored rather
         // than silently applied. Silently *applying* them is the thing to avoid.
-        let lossy = LossyParams { precision: crate::Precision::Int8, quality: 50, ..Default::default() };
+        let lossy = LossyParams {
+            precision: crate::Precision::Int8,
+            quality: 50,
+            ..Default::default()
+        };
         let data = b"f32 weight blob".to_vec();
         let pre = p.preprocess(&data, Mode::Balanced, Some(lossy)).unwrap();
         assert_eq!(pre, data);

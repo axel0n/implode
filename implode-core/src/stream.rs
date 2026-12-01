@@ -53,8 +53,8 @@ use crate::checksum::Xxh64;
 use crate::format::{ChunkEntry, Header, COMPACT_MAX_ORIGINAL, FIXED_HEADER_LEN};
 use crate::parallel::{
     assemble_header, assemble_passthrough_header, chunk_floor_bytes, chunk_size, header_bytes,
-    merge_stats, plan_chunks_with, with_pool, worker_count, Chunk, ChunkEncoder,
-    CompressOptions, CompressReport, DEFAULT_MAX_EXPANSION_RATIO,
+    merge_stats, plan_chunks_with, with_pool, worker_count, Chunk, ChunkEncoder, CompressOptions,
+    CompressReport, DEFAULT_MAX_EXPANSION_RATIO,
 };
 use crate::pipeline::generic::{decode_chunk_with, Stats};
 use crate::progress::ChunkProgress;
@@ -365,7 +365,10 @@ pub fn compress_stream<R: Read, W: Write>(
     ctl: &mut Control,
 ) -> Result<CompressReport> {
     let mut w = writer;
-    let mut out = Out::Buffer { w: &mut w, body: Vec::with_capacity(1 << 20) };
+    let mut out = Out::Buffer {
+        w: &mut w,
+        body: Vec::with_capacity(1 << 20),
+    };
     compress_body(reader, &mut out, opts, ctl)
 }
 
@@ -385,7 +388,10 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
     let mut out = if ctl.input_len.is_some() {
         Out::Patch { w: &mut w }
     } else {
-        Out::Buffer { w: &mut w, body: Vec::with_capacity(1 << 20) }
+        Out::Buffer {
+            w: &mut w,
+            body: Vec::with_capacity(1 << 20),
+        }
     };
     compress_body(reader, &mut out, opts, ctl)
 }
@@ -433,7 +439,10 @@ fn stream_plan(
     // cost (+2.8 % / +7.5 % on the same files). `--max-speed` keeps the old
     // chunks-for-throughput behaviour; `IMPLODE_ONE_CHUNK` stays an explicit escape.
     if !max_speed && !one_chunk_forced && total <= STREAM_ONE_CHUNK_MAX {
-        return vec![Chunk { offset: 0, len: total }];
+        return vec![Chunk {
+            offset: 0,
+            len: total,
+        }];
     }
     let plan = plan_chunks_with(total, mode, threads, chunk_floor_bytes(mode, max_speed));
     if plan.len() == 1 && total > STREAM_ONE_CHUNK_MAX && !one_chunk_forced {
@@ -493,8 +502,14 @@ fn compress_body<R: Read>(
     // decisions the buffer API makes on the whole input.
     let first_want = match ctl.input_len {
         Some(total) => {
-            stream_plan(total as usize, opts.mode, ctl.threads, opts.max_speed, opts.fast_decode)[0]
-                .len
+            stream_plan(
+                total as usize,
+                opts.mode,
+                ctl.threads,
+                opts.max_speed,
+                opts.fast_decode,
+            )[0]
+            .len
         }
         None => target,
     };
@@ -526,7 +541,10 @@ fn compress_body<R: Read>(
         let header = assemble_passthrough_header(&route, opts, total, hasher.finish());
         let head = header_bytes(&header)?;
         out.pre_head(&head)?;
-        if ctl.max_buffered_body > 0 && out.buffers() && out.body_len() as usize > ctl.max_buffered_body {
+        if ctl.max_buffered_body > 0
+            && out.buffers()
+            && out.body_len() as usize > ctl.max_buffered_body
+        {
             return Err(Error::TooLarge(format!(
                 "buffered body over the {} byte limit (Control::max_buffered_body); use \
                  compress_stream_seek with a known input length",
@@ -605,9 +623,15 @@ fn compress_body<R: Read>(
     }
 
     // --- the real path ---
-    let plan = ctl
-        .input_len
-        .map(|t| stream_plan(t as usize, opts.mode, ctl.threads, opts.max_speed, opts.fast_decode));
+    let plan = ctl.input_len.map(|t| {
+        stream_plan(
+            t as usize,
+            opts.mode,
+            ctl.threads,
+            opts.max_speed,
+            opts.fast_decode,
+        )
+    });
     let plan_len = plan.as_ref().map(|p| p.len()).unwrap_or(usize::MAX);
     let nthreads = worker_count(ctl.threads, plan_len);
     let total_for_ldm = ctl.input_len.map(|t| t as usize);
@@ -920,10 +944,17 @@ pub fn decompress_stream<R: Read, W: Write>(
     // One chunk cannot use inter-chunk parallelism, but it can still afford the
     // metadata producer. Asking for all CPUs as "chunk workers" made the pipe gate
     // false and forced the inline loop, which was the slowest decode path.
-    let nthreads = if n == 1 { 1 } else { worker_count(ctl.threads, n) };
+    let nthreads = if n == 1 {
+        1
+    } else {
+        worker_count(ctl.threads, n)
+    };
     // One even round per window; see the note in `compress_body`.
     let window = nthreads.max(1);
-    let pipe_meta = nthreads * 2 <= std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    let pipe_meta = nthreads * 2
+        <= std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
         && header.original_size >= (1 << 20);
     let mut hasher = Xxh64::new();
     let mut stats = Stats::default();
@@ -940,16 +971,16 @@ pub fn decompress_stream<R: Read, W: Write>(
         let mut payloads: Vec<Vec<u8>> = Vec::with_capacity(count);
         for c in &header.chunks[done..done + count] {
             let mut buf: Vec<u8> = Vec::new();
-            read_to_len(&mut reader, &mut buf, c.compressed_size as usize).map_err(|e| {
-                match e {
+            read_to_len(&mut reader, &mut buf, c.compressed_size as usize).map_err(
+                |e| match e {
                     Error::Format(_) => Error::Format(format!(
                         "body ends inside chunk {} (wanted {} bytes)",
                         done + payloads.len(),
                         c.compressed_size
                     )),
                     other => other,
-                }
-            })?;
+                },
+            )?;
             bytes_in += buf.len() as u64;
             payloads.push(buf);
         }
@@ -1136,7 +1167,10 @@ fn read_header(reader: &mut impl Read) -> Result<(Header, usize)> {
 }
 
 fn io_error(e: std::io::Error) -> Error {
-    Error::Io { path: "<stream>".to_string(), source: e }
+    Error::Io {
+        path: "<stream>".to_string(),
+        source: e,
+    }
 }
 
 /// Read exactly `len` bytes into `out` (which may already hold a prefix), appending.
@@ -1208,7 +1242,9 @@ mod tests {
         let mut v = Vec::with_capacity(n);
         let mut i = 0u64;
         while v.len() < n {
-            v.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+            v.extend_from_slice(
+                format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+            );
             i += 1;
         }
         v.truncate(n);
@@ -1234,10 +1270,22 @@ mod tests {
     #[test]
     fn j1_keeps_medium_inputs_in_one_chunk_and_bounds_large_ones() {
         // Up to the cap a serial stream pays one set of models, not two.
-        assert_eq!(stream_plan(8 << 20, Mode::Balanced, 1, false, false).len(), 1);
-        assert_eq!(stream_plan(STREAM_ONE_CHUNK_MAX, Mode::Balanced, 1, false, false).len(), 1);
+        assert_eq!(
+            stream_plan(8 << 20, Mode::Balanced, 1, false, false).len(),
+            1
+        );
+        assert_eq!(
+            stream_plan(STREAM_ONE_CHUNK_MAX, Mode::Balanced, 1, false, false).len(),
+            1
+        );
         // Past it, chunks are bounded but still far larger than the mode target.
-        let p = stream_plan(STREAM_ONE_CHUNK_MAX + (1 << 20), Mode::Balanced, 1, false, false);
+        let p = stream_plan(
+            STREAM_ONE_CHUNK_MAX + (1 << 20),
+            Mode::Balanced,
+            1,
+            false,
+            false,
+        );
         assert!(p.len() >= 2);
         assert!(p.iter().all(|c| c.len <= STREAM_ONE_CHUNK_MAX));
     }
@@ -1268,8 +1316,9 @@ mod tests {
             let mut ctl = Control::new()
                 .with_threads(threads)
                 .with_input_len(data.len() as u64);
-            let rep = compress_stream_seek(&mut Cursor::new(data.clone()), &mut out, &opts, &mut ctl)
-                .unwrap();
+            let rep =
+                compress_stream_seek(&mut Cursor::new(data.clone()), &mut out, &opts, &mut ctl)
+                    .unwrap();
             assert_eq!(rep.chunks, 1, "the probe must stay a single chunk");
             let mut back = Vec::new();
             let mut ctl = Control::new();
@@ -1324,7 +1373,13 @@ mod tests {
     #[test]
     fn round_trip_through_streams() {
         let data = text(2 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 2, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 2,
+            ..Default::default()
+        };
         let mut ctl = Control::new();
         ctl.verify = true;
         let (file, report) = compress_stream_to_vec(&data, &opts, &mut ctl).unwrap();
@@ -1340,7 +1395,13 @@ mod tests {
     #[test]
     fn progress_is_monotonic_and_total_is_known() {
         let data = text(9 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 0, threads: 2, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 0,
+            threads: 2,
+            ..Default::default()
+        };
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Progress>::new()));
         let sink_seen = seen.clone();
         let mut ctl = Control::new()
@@ -1368,7 +1429,13 @@ mod tests {
         // there is no chunk boundary to notice the token at: the cancel has to reach the parse
         // loop. 25 ms is a fifth of the way into a release-mode parse (and 1 % of a debug one).
         let data = text(4 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 0, threads: 1, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 0,
+            threads: 1,
+            ..Default::default()
+        };
         let token = Arc::new(AtomicBool::new(false));
         let t = token.clone();
         let waiter = std::thread::spawn(move || {
@@ -1386,7 +1453,13 @@ mod tests {
     #[test]
     fn cancel_stops_the_run() {
         let data = text(5 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 1, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 1,
+            ..Default::default()
+        };
         let token = Arc::new(AtomicBool::new(false));
         let t = token.clone();
         let mut ctl = Control::new()
@@ -1406,7 +1479,13 @@ mod tests {
     #[test]
     fn cancel_stops_a_decode() {
         let data = text(5 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 1, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 1,
+            ..Default::default()
+        };
         let (file, _) = compress_stream_to_vec(&data, &opts, &mut Control::new()).unwrap();
         let token = Arc::new(AtomicBool::new(false));
         let t = token.clone();
@@ -1426,7 +1505,13 @@ mod tests {
     #[test]
     fn decode_limits_reject_a_declared_bomb_before_allocating() {
         let data = text(1 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 1, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 1,
+            ..Default::default()
+        };
         let (file, _) = compress_stream_to_vec(&data, &opts, &mut Control::new()).unwrap();
         let mut ctl = Control::new().with_threads(1);
         ctl.max_output_bytes = 1024;
@@ -1442,13 +1527,22 @@ mod tests {
     #[test]
     fn unknown_length_still_round_trips() {
         let data = text(9 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 2, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 2,
+            ..Default::default()
+        };
         let mut ctl = Control::new().with_threads(2);
         let mut sink = std::io::Cursor::new(Vec::<u8>::new());
         let report = compress_stream_seek(&data[..], &mut sink, &opts, &mut ctl).unwrap();
         let file = sink.into_inner();
         assert_eq!(report.original_size, data.len());
-        assert!(report.chunks > 1, "12 MiB at a 4 MiB target is more than one chunk");
+        assert!(
+            report.chunks > 1,
+            "12 MiB at a 4 MiB target is more than one chunk"
+        );
         let mut back: Vec<u8> = Vec::new();
         decompress_stream(&file[..], &mut back, &mut Control::new()).unwrap();
         assert_eq!(back, data);
@@ -1459,11 +1553,20 @@ mod tests {
         // A gzip magic routes to passthrough: the bytes are wrapped, not recompressed.
         let mut data = vec![0x1f, 0x8b, 0x08, 0x00];
         data.extend_from_slice(&text(200_000));
-        let opts = CompressOptions { name: "thing.gz".into(), mode: Mode::Balanced, level: 1, threads: 2, ..Default::default() };
+        let opts = CompressOptions {
+            name: "thing.gz".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 2,
+            ..Default::default()
+        };
         let (file, report) = compress_stream_to_vec(&data, &opts, &mut Control::new()).unwrap();
         assert_eq!(report.chunks, 1);
         let (want, _) = crate::parallel::compress(&data, &opts).unwrap();
-        assert_eq!(file, want, "passthrough streaming must match the buffer API");
+        assert_eq!(
+            file, want,
+            "passthrough streaming must match the buffer API"
+        );
         let mut back: Vec<u8> = Vec::new();
         decompress_stream(&file[..], &mut back, &mut Control::new()).unwrap();
         assert_eq!(back, data);
@@ -1472,7 +1575,13 @@ mod tests {
     #[test]
     fn a_truncated_body_is_an_error_not_a_panic() {
         let data = text(2 << 20);
-        let opts = CompressOptions { name: "sample.txt".into(), mode: Mode::Balanced, level: 1, threads: 1, ..Default::default() };
+        let opts = CompressOptions {
+            name: "sample.txt".into(),
+            mode: Mode::Balanced,
+            level: 1,
+            threads: 1,
+            ..Default::default()
+        };
         let (file, _) = compress_stream_to_vec(&data, &opts, &mut Control::new()).unwrap();
         let short = &file[..file.len() - 10];
         let mut back: Vec<u8> = Vec::new();

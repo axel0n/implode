@@ -197,7 +197,11 @@ impl Model {
     /// up with at least one slot and `freq[s] >= 1` for all `s`. The result always sums to
     /// exactly [`PROB_TOTAL`].
     pub fn from_histogram(alphabet: usize, hist: &[u32]) -> Model {
-        assert_eq!(hist.len(), alphabet, "histogram length must match the alphabet");
+        assert_eq!(
+            hist.len(),
+            alphabet,
+            "histogram length must match the alphabet"
+        );
         assert!(alphabet > 0, "alphabet must be non-empty");
         assert!(
             (alphabet as u32) * UNIFORM_PRIOR <= PROB_TOTAL,
@@ -327,19 +331,27 @@ impl Model {
     /// knowing their lengths up front.
     pub fn read_split(mut b: &[u8]) -> Result<(Model, &[u8])> {
         if b.len() < 2 {
-            return Err(Error::CorruptStream("truncated frequency table header".into()));
+            return Err(Error::CorruptStream(
+                "truncated frequency table header".into(),
+            ));
         }
         let alphabet = u16::from_le_bytes([b[0], b[1]]) as usize;
         b = &b[2..];
         if alphabet == 0 {
-            return Err(Error::CorruptStream("frequency table with zero alphabet".into()));
+            return Err(Error::CorruptStream(
+                "frequency table with zero alphabet".into(),
+            ));
         }
         if (alphabet as u32) * UNIFORM_PRIOR > PROB_TOTAL {
-            return Err(Error::CorruptStream("frequency table alphabet too large".into()));
+            return Err(Error::CorruptStream(
+                "frequency table alphabet too large".into(),
+            ));
         }
         let n = get_varint(&mut b)? as usize;
         if n > alphabet {
-            return Err(Error::CorruptStream("frequency table lists more symbols than the alphabet".into()));
+            return Err(Error::CorruptStream(
+                "frequency table lists more symbols than the alphabet".into(),
+            ));
         }
         let mut hist = vec![0u32; alphabet];
         let mut last_sym: i64 = -1;
@@ -347,13 +359,17 @@ impl Model {
             let dsym = get_varint(&mut b)? as i64;
             let sym = last_sym + 1 + dsym;
             if sym < 0 || sym as usize >= alphabet {
-                return Err(Error::CorruptStream("frequency table symbol out of range".into()));
+                return Err(Error::CorruptStream(
+                    "frequency table symbol out of range".into(),
+                ));
             }
             // A raw count larger than 2^31 would already dominate any plausible chunk and
             // is a corruption signal, not a real histogram.
             let c = get_varint(&mut b)?;
             if c > (1u64 << 31) {
-                return Err(Error::CorruptStream("frequency table count is implausibly large".into()));
+                return Err(Error::CorruptStream(
+                    "frequency table count is implausibly large".into(),
+                ));
             }
             hist[sym as usize] = c as u32;
             last_sym = sym;
@@ -365,7 +381,9 @@ impl Model {
     pub fn read(b: &[u8]) -> Result<Model> {
         let (m, rest) = Model::read_split(b)?;
         if !rest.is_empty() {
-            return Err(Error::CorruptStream("trailing bytes after frequency table".into()));
+            return Err(Error::CorruptStream(
+                "trailing bytes after frequency table".into(),
+            ));
         }
         Ok(m)
     }
@@ -447,12 +465,11 @@ impl RansEncoder {
     /// state word is mandatory and would have to be a state that no sequence produces).
     /// Callers with nothing to say should drop the stream entirely — every stream in the
     /// chunk format is length-prefixed, so a zero-length stream is unambiguous.
-    pub fn put_run<'m>(
-        &mut self,
-        syms: &[usize],
-        model_of: impl Fn(usize) -> &'m Model,
-    ) {
-        assert!(!syms.is_empty(), "a rANS run must contain at least one symbol");
+    pub fn put_run<'m>(&mut self, syms: &[usize], model_of: impl Fn(usize) -> &'m Model) {
+        assert!(
+            !syms.is_empty(),
+            "a rANS run must contain at least one symbol"
+        );
         assert!(!self.seeded, "a RansEncoder carries exactly one run");
         self.seeded = true;
 
@@ -478,7 +495,10 @@ impl RansEncoder {
     #[inline]
     fn step(&mut self, model: &Model, sym: usize) {
         let f = model.freq[sym] as u32;
-        debug_assert!(f > 0, "every symbol has a slot (UNIFORM_PRIOR guarantees it)");
+        debug_assert!(
+            f > 0,
+            "every symbol has a slot (UNIFORM_PRIOR guarantees it)"
+        );
         let x_max = f << RENORM_SHIFT;
         let c = model.start[sym] as u32;
 
@@ -556,7 +576,9 @@ impl<'a> RansDecoder<'a> {
     /// encoder produced them. See the module docs.
     pub fn new(data: &'a [u8]) -> Result<RansDecoder<'a>> {
         if data.len() < STATE_BYTES {
-            return Err(Error::CorruptStream("rANS payload shorter than its state word".into()));
+            return Err(Error::CorruptStream(
+                "rANS payload shorter than its state word".into(),
+            ));
         }
         let state = ((data[0] as u32) << 24)
             | ((data[1] as u32) << 16)
@@ -571,7 +593,12 @@ impl<'a> RansDecoder<'a> {
                 "rANS state word {state} is below the normalisation floor {STATE_LO}"
             )));
         }
-        Ok(RansDecoder { data, pos: STATE_BYTES, state, end: data.len() })
+        Ok(RansDecoder {
+            data,
+            pos: STATE_BYTES,
+            state,
+            end: data.len(),
+        })
     }
 
     /// True when every renorm byte has been consumed, i.e. the stream is exhausted.
@@ -599,7 +626,9 @@ impl<'a> RansDecoder<'a> {
         let mut x = self.state;
         while x < STATE_LO {
             if self.pos >= self.end {
-                return Err(Error::CorruptStream("rANS stream truncated during renorm".into()));
+                return Err(Error::CorruptStream(
+                    "rANS stream truncated during renorm".into(),
+                ));
             }
             x = (x << 8) | self.data[self.pos] as u32;
             self.pos += 1;
@@ -628,8 +657,7 @@ impl<'a> RansDecoder<'a> {
             return Err(Error::CorruptStream(format!(
                 "rANS stream not exactly consumed ({} of {} renorm bytes read): \
                  model disagrees with encoder",
-                self.pos,
-                self.end
+                self.pos, self.end
             )));
         }
         Ok(())
@@ -651,7 +679,11 @@ pub struct BitWriter {
 impl BitWriter {
     /// A new, empty writer.
     pub fn new() -> BitWriter {
-        BitWriter { acc: 0, nbits: 0, out: Vec::new() }
+        BitWriter {
+            acc: 0,
+            nbits: 0,
+            out: Vec::new(),
+        }
     }
 
     /// Append `n` low bits of `v` (max 32 at a time).
@@ -846,8 +878,7 @@ mod tests {
         enc.put_run(&syms, |_| &model);
         let p = enc.finish().unwrap();
 
-        let entropy_bits: f64 =
-            (0..256).map(|s| model.price_bits(s) * hist[s] as f64).sum();
+        let entropy_bits: f64 = (0..256).map(|s| model.price_bits(s) * hist[s] as f64).sum();
         let entropy_bytes = entropy_bits / 8.0;
         assert!(
             p.len() as f64 <= entropy_bytes * 1.02 + 4.0,
@@ -877,7 +908,11 @@ mod tests {
         let mut dec = RansDecoder::new(&p).unwrap();
         for i in 0..600usize {
             let want = syms[i];
-            let got = if i % 3 == 0 { dec.decode(&m0).unwrap() } else { dec.decode(&m1).unwrap() };
+            let got = if i % 3 == 0 {
+                dec.decode(&m0).unwrap()
+            } else {
+                dec.decode(&m1).unwrap()
+            };
             assert_eq!(got as usize, want, "symbol {i}");
         }
         dec.expect_end().unwrap();
@@ -916,7 +951,10 @@ mod tests {
                 assert_eq!(got as usize, want, "alphabet={alphabet} symbol {i}");
             }
             dec.expect_end().unwrap();
-            assert!(max_burst <= 2, "alphabet={alphabet}: renorm burst was {max_burst} bytes");
+            assert!(
+                max_burst <= 2,
+                "alphabet={alphabet}: renorm burst was {max_burst} bytes"
+            );
             assert_eq!(p.len(), STATE_BYTES + renorm_bytes, "alphabet={alphabet}");
         }
     }
@@ -943,7 +981,10 @@ mod tests {
         let m = Model::from_histogram(4, &[1, 1, 1, 1]);
         let enc = RansEncoder::default();
         assert!(enc.is_empty());
-        assert!(enc.finish().is_err(), "finishing without a run must be an error");
+        assert!(
+            enc.finish().is_err(),
+            "finishing without a run must be an error"
+        );
         // A one-symbol run is the smallest legal stream.
         let mut enc = RansEncoder::default();
         enc.put_run(&[2], |_| &m);
@@ -1033,7 +1074,8 @@ mod tests {
     fn uniform_prior_costs_almost_nothing() {
         // The prior is a 1/(n+alpha) smoothing; quantify that on a realistic text
         // histogram so the safety is known to be cheap.
-        let text = b"the quick brown fox jumps over the lazy dog, and then the fox sleeps. ".repeat(40);
+        let text =
+            b"the quick brown fox jumps over the lazy dog, and then the fox sleeps. ".repeat(40);
         let hist = hist_of(&text, 256);
         let with_prior = Model::from_histogram(256, &hist);
         // Recompute what a zero-prior model would give, for comparison.
@@ -1054,7 +1096,10 @@ mod tests {
         }
         let _ = &mut norm;
         // Total literal entropy must be within 1% of the byte count of input literals.
-        let approx_bits: f64 = (0..256).filter(|&s| hist[s] > 0).map(|s| with_prior.price_bits(s) * hist[s] as f64).sum();
+        let approx_bits: f64 = (0..256)
+            .filter(|&s| hist[s] > 0)
+            .map(|s| with_prior.price_bits(s) * hist[s] as f64)
+            .sum();
         let naive = text.len() as f64 * 8.0;
         assert!(
             approx_bits < naive * 0.60,
@@ -1078,7 +1123,11 @@ mod tests {
         assert_eq!(back.start, m.start);
         assert_eq!(back.slot2sym, m.slot2sym);
         assert_eq!(back.hist, m.hist);
-        assert!(buf.len() < 512, "table wire form should be compact, got {}", buf.len());
+        assert!(
+            buf.len() < 512,
+            "table wire form should be compact, got {}",
+            buf.len()
+        );
     }
 
     #[test]
@@ -1150,7 +1199,10 @@ mod tests {
         }
         let bits = w.nbits_debug();
         let payload = w.finish();
-        assert!(payload.len() * 8 >= bits, "payload must hold every bit written");
+        assert!(
+            payload.len() * 8 >= bits,
+            "payload must hold every bit written"
+        );
         // A non-byte-aligned run must not silently round up to a whole extra byte of
         // nothing, or the extra-bit stream grows for every match.
         assert_eq!(payload.len(), (bits + 7) / 8, "payload is over-padded");

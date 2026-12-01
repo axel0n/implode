@@ -37,7 +37,9 @@ pub struct VideoPipeline {
 impl VideoPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        VideoPipeline { level: level.min(9) }
+        VideoPipeline {
+            level: level.min(9),
+        }
     }
 }
 

@@ -6,9 +6,7 @@ use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
-use crossterm::terminal::{
-    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
-};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 
 use crate::bundle;
 
@@ -61,7 +59,9 @@ fn event_loop(
     let mut status = String::from("↑/↓ move  ·  e extract all  ·  q close");
     loop {
         draw(stdout, path, entries, selected, &status)?;
-        let Event::Key(key) = event::read()? else { continue };
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
         if key.kind != KeyEventKind::Press {
             continue;
         }
@@ -74,9 +74,7 @@ fn event_loop(
                 selected = (selected + 1).min(entries.len().saturating_sub(1));
             }
             KeyCode::Home | KeyCode::Char('g') => selected = 0,
-            KeyCode::End | KeyCode::Char('G') => {
-                selected = entries.len().saturating_sub(1)
-            }
+            KeyCode::End | KeyCode::Char('G') => selected = entries.len().saturating_sub(1),
             KeyCode::Char('e') => {
                 let destination = path
                     .parent()
@@ -119,7 +117,11 @@ fn draw(
     execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
     execute!(
         stdout,
-        SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+        SetForegroundColor(Color::Rgb {
+            r: 96,
+            g: 165,
+            b: 250
+        }),
         SetAttribute(Attribute::Bold),
         Print("IMPLODE"),
         ResetColor,
@@ -150,7 +152,11 @@ fn draw(
         if index == selected {
             execute!(
                 stdout,
-                SetForegroundColor(Color::Rgb { r: 126, g: 184, b: 255 }),
+                SetForegroundColor(Color::Rgb {
+                    r: 126,
+                    g: 184,
+                    b: 255
+                }),
                 SetAttribute(Attribute::Bold),
                 Print(format!("{marker} {kind} {:<7} {}\r\n", size, entry.path)),
                 ResetColor,
@@ -167,7 +173,11 @@ fn draw(
     execute!(
         stdout,
         SetForegroundColor(Color::DarkGrey),
-        Print(format!("{:<width$}\r\n", status, width = width.saturating_sub(1))),
+        Print(format!(
+            "{:<width$}\r\n",
+            status,
+            width = width.saturating_sub(1)
+        )),
         Print("q close · e extract all · ↑↓ navigate"),
         ResetColor
     )?;

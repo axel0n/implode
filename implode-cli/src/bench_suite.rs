@@ -67,8 +67,18 @@ impl BenchUi {
     ) -> Result<()> {
         self.width = usize::from(terminal::size().unwrap_or((100, 30)).0).max(48);
         let width = self.width;
-        let max_time = totals.iter().filter(|t| t.ok).map(|t| t.micros).max().unwrap_or(1);
-        let max_size = totals.iter().filter(|t| t.ok).map(|t| t.bytes).max().unwrap_or(1);
+        let max_time = totals
+            .iter()
+            .filter(|t| t.ok)
+            .map(|t| t.micros)
+            .max()
+            .unwrap_or(1);
+        let max_size = totals
+            .iter()
+            .filter(|t| t.ok)
+            .map(|t| t.bytes)
+            .max()
+            .unwrap_or(1);
         let bars_width = width.saturating_sub(52).max(16);
         let size_bar = (bars_width / 2).max(8);
         let time_bar = (bars_width - size_bar).max(8);
@@ -77,7 +87,11 @@ impl BenchUi {
         line_clear(&mut self.stdout, row)?;
         queue!(
             self.stdout,
-            SetForegroundColor(Color::Rgb { r: 96, g: 165, b: 250 }),
+            SetForegroundColor(Color::Rgb {
+                r: 96,
+                g: 165,
+                b: 250
+            }),
             Print(" IMPLODE // BENCHMRK"),
             ResetColor,
             SetForegroundColor(Color::DarkGrey),
@@ -98,9 +112,17 @@ impl BenchUi {
         let filled = (case as f64 / total_cases.max(1) as f64 * progress_width as f64) as usize;
         for index in 0..progress_width {
             let color = if index < filled {
-                Color::Rgb { r: 46, g: 196, b: 182 }
+                Color::Rgb {
+                    r: 46,
+                    g: 196,
+                    b: 182,
+                }
             } else {
-                Color::Rgb { r: 48, g: 54, b: 68 }
+                Color::Rgb {
+                    r: 48,
+                    g: 54,
+                    b: 68,
+                }
             };
             queue!(
                 self.stdout,
@@ -111,7 +133,10 @@ impl BenchUi {
         queue!(
             self.stdout,
             ResetColor,
-            Print(format!(" {:>5.1}%", case as f64 / total_cases.max(1) as f64 * 100.0))
+            Print(format!(
+                " {:>5.1}%",
+                case as f64 / total_cases.max(1) as f64 * 100.0
+            ))
         )?;
         row += 1;
 
@@ -120,7 +145,11 @@ impl BenchUi {
             self.stdout,
             SetForegroundColor(Color::DarkGrey),
             Print(" case  "),
-            SetForegroundColor(Color::Rgb { r: 230, g: 232, b: 238 }),
+            SetForegroundColor(Color::Rgb {
+                r: 230,
+                g: 232,
+                b: 238
+            }),
             Print(clip(current, width.saturating_sub(8))),
             ResetColor
         )?;
@@ -166,7 +195,15 @@ impl BenchUi {
             for cell in 0..size_bar {
                 queue!(
                     self.stdout,
-                    SetForegroundColor(if cell < size_fill { size_color } else { Color::Rgb { r: 48, g: 54, b: 68 } }),
+                    SetForegroundColor(if cell < size_fill {
+                        size_color
+                    } else {
+                        Color::Rgb {
+                            r: 48,
+                            g: 54,
+                            b: 68,
+                        }
+                    }),
                     Print(if cell < size_fill { "█" } else { "░" })
                 )?;
             }
@@ -178,7 +215,15 @@ impl BenchUi {
             for cell in 0..time_bar {
                 queue!(
                     self.stdout,
-                    SetForegroundColor(if cell < time_fill { color } else { Color::Rgb { r: 48, g: 54, b: 68 } }),
+                    SetForegroundColor(if cell < time_fill {
+                        color
+                    } else {
+                        Color::Rgb {
+                            r: 48,
+                            g: 54,
+                            b: 68,
+                        }
+                    }),
                     Print(if cell < time_fill { "█" } else { "░" })
                 )?;
             }
@@ -207,10 +252,16 @@ impl BenchUi {
                 .unwrap_or(Color::DarkGrey);
             queue!(self.stdout, SetForegroundColor(color), Print("█"))?;
         }
-        for _ in case_winners.len().saturating_sub(width.saturating_sub(18))..width.saturating_sub(18) {
+        for _ in
+            case_winners.len().saturating_sub(width.saturating_sub(18))..width.saturating_sub(18)
+        {
             queue!(
                 self.stdout,
-                SetForegroundColor(Color::Rgb { r: 48, g: 54, b: 68 }),
+                SetForegroundColor(Color::Rgb {
+                    r: 48,
+                    g: 54,
+                    b: 68
+                }),
                 Print("░")
             )?;
         }
@@ -272,9 +323,21 @@ fn human(bytes: u64) -> String {
 
 fn entry_color(entry: Entry) -> Color {
     match entry {
-        Entry::Implode(_) => Color::Rgb { r: 96, g: 165, b: 250 },
-        Entry::Zstd(_) => Color::Rgb { r: 255, g: 209, b: 102 },
-        Entry::Rar => Color::Rgb { r: 255, g: 140, b: 90 },
+        Entry::Implode(_) => Color::Rgb {
+            r: 96,
+            g: 165,
+            b: 250,
+        },
+        Entry::Zstd(_) => Color::Rgb {
+            r: 255,
+            g: 209,
+            b: 102,
+        },
+        Entry::Rar => Color::Rgb {
+            r: 255,
+            g: 140,
+            b: 90,
+        },
     }
 }
 
@@ -311,7 +374,11 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
         println!("{count} deterministic mixed-size files on this PC");
         println!(
             "implode: {}\n",
-            modes.iter().map(|mode| mode.as_str()).collect::<Vec<_>>().join(", ")
+            modes
+                .iter()
+                .map(|mode| mode.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
 
@@ -344,7 +411,9 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
                         .arg(&target)
                         .arg(file)
                         .status();
-                    let size = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+                    let size = std::fs::metadata(&target)
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
                     let _ = std::fs::remove_file(&target);
                     if status.map(|status| status.success()).unwrap_or(false) {
                         Ok(size)
@@ -360,7 +429,9 @@ pub fn run(count: usize, interactive: bool, modes: &[Mode]) -> Result<()> {
                         .arg(&target)
                         .arg(file)
                         .status();
-                    let size = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+                    let size = std::fs::metadata(&target)
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
                     let _ = std::fs::remove_file(&target);
                     if status.map(|status| status.success()).unwrap_or(false) {
                         Ok(size)
@@ -512,8 +583,14 @@ fn generate(root: &Path, count: usize) -> Result<Vec<PathBuf>> {
                 let mut row = 0usize;
                 while data.len() < size {
                     data.extend_from_slice(
-                        format!("{row},{},{},{},zone-{}\n", row * 3, row * 7, (row * 13) % 997, index % 6)
-                            .as_bytes(),
+                        format!(
+                            "{row},{},{},{},zone-{}\n",
+                            row * 3,
+                            row * 7,
+                            (row * 13) % 997,
+                            index % 6
+                        )
+                        .as_bytes(),
                     );
                     row += 1;
                 }

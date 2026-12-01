@@ -554,8 +554,8 @@ fn is_archive_input(path: &Path) -> bool {
     }
     let lower = path.to_string_lossy().to_ascii_lowercase();
     if [
-        ".zip", ".zipx", ".7z", ".rar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
-        ".xz", ".txz", ".lzma", ".zst", ".zstd", ".br", ".brotli", ".tar",
+        ".zip", ".zipx", ".7z", ".rar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz",
+        ".lzma", ".zst", ".zstd", ".br", ".brotli", ".tar",
     ]
     .iter()
     .any(|suffix| lower.ends_with(suffix))
@@ -578,15 +578,17 @@ fn is_archive_input(path: &Path) -> bool {
 }
 
 fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
-    let input_name = if a.input == "-" { "<stdin>".to_string() } else { a.input.clone() };
+    let input_name = if a.input == "-" {
+        "<stdin>".to_string()
+    } else {
+        a.input.clone()
+    };
     if a.input != "-"
         && Path::new(&a.input)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
     {
-        anyhow::bail!(
-            "input is already a .vdx archive; use `implode dc`, `open`, or `info`"
-        );
+        anyhow::bail!("input is already a .vdx archive; use `implode dc`, `open`, or `info`");
     }
     if a.input != "-" && Path::new(&a.input).is_dir() {
         anyhow::bail!(
@@ -990,7 +992,10 @@ impl<W: Write> Write for BundleStdoutGuard<W> {
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let extra_dicts = dictionary_extra(&a.dict)?;
     let stdout_requested = a.output.as_deref() == Some(Path::new("-"));
-    let mut out_path = a.output.clone().unwrap_or_else(|| default_out_name(&a.input));
+    let mut out_path = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_out_name(&a.input));
     if stdout_requested && a.offset.is_none() && a.length.is_none() {
         let mut ctl = Control::new().with_threads(a.threads);
         ctl.max_output_bytes = a.max_output;
@@ -1035,10 +1040,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             }
         }
         guard.finish()?;
-        eprintln!(
-            "{} -> stdout  ({} bytes)",
-            a.input, rep.original_size
-        );
+        eprintln!("{} -> stdout  ({} bytes)", a.input, rep.original_size);
         return Ok(());
     }
 
@@ -1347,7 +1349,14 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             }
         }
         print_stats(&rep.stats);
-        println!("  checksum  : {}", if rep.checksum_verified { "verified" } else { "not checked" });
+        println!(
+            "  checksum  : {}",
+            if rep.checksum_verified {
+                "verified"
+            } else {
+                "not checked"
+            }
+        );
         println!("  decode    : {}", fmt_us(us));
     }
     Ok(())
@@ -1457,7 +1466,9 @@ fn unix_to_zip_datetime(seconds: i64) -> Option<zip::DateTime> {
 }
 
 fn default_recompress_output(input: &Path) -> PathBuf {
-    let parent = input.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let parent = input
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
     let stem = input
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -1508,10 +1519,7 @@ impl ZipBundleReader {
         let mut total_len = 17u64 + archive_comment.len() as u64;
         for index in 0..archive.len() {
             let entry = archive.by_index(index)?;
-            let name = entry
-                .name()
-                .context("invalid ZIP entry name")?
-                .to_string();
+            let name = entry.name().context("invalid ZIP entry name")?.to_string();
             bundle::validate_relative_path(&name)?;
             let is_dir = entry.is_dir();
             let size = if is_dir { 0 } else { entry.size() };
@@ -1527,13 +1535,7 @@ impl ZipBundleReader {
                 entry.external_attributes(),
                 entry.system() as u32,
             );
-            total_len += 1
-                + 4
-                + name.len() as u64
-                + 8
-                + 4
-                + metadata.len() as u64
-                + size;
+            total_len += 1 + 4 + name.len() as u64 + 8 + 4 + metadata.len() as u64 + size;
             entries.push(ZipEntryMeta {
                 index,
                 name,
@@ -1571,17 +1573,15 @@ impl Read for ZipBundleReader {
         loop {
             if self.prefix_pos < self.prefix.len() {
                 let count = (self.prefix.len() - self.prefix_pos).min(out.len());
-                out[..count].copy_from_slice(
-                    &self.prefix[self.prefix_pos..self.prefix_pos + count],
-                );
+                out[..count]
+                    .copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + count]);
                 self.prefix_pos += count;
                 return Ok(count);
             }
             if self.current_pos < self.current.len() {
                 let count = (self.current.len() - self.current_pos).min(out.len());
-                out[..count].copy_from_slice(
-                    &self.current[self.current_pos..self.current_pos + count],
-                );
+                out[..count]
+                    .copy_from_slice(&self.current[self.current_pos..self.current_pos + count]);
                 self.current_pos += count;
                 return Ok(count);
             }
@@ -1639,12 +1639,8 @@ fn compress_archive_reader<R: Read>(
 
     if dry_run {
         let mut sink = std::io::Cursor::new(Vec::<u8>::new());
-        let report = implode_core::stream::compress_stream_seek(
-            reader,
-            &mut sink,
-            &options,
-            &mut ctl,
-        )?;
+        let report =
+            implode_core::stream::compress_stream_seek(reader, &mut sink, &options, &mut ctl)?;
         return Ok(report);
     }
 
@@ -1668,10 +1664,8 @@ impl TempDirGuard {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "implode-{name}-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("implode-{name}-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
@@ -1707,9 +1701,7 @@ fn external_archive_bundle(input: &Path) -> anyhow::Result<Vec<u8>> {
         })?
     } else {
         tools::discover_7z().ok_or_else(|| {
-            anyhow::anyhow!(
-                "7z import needs 7z.exe; install 7-Zip, or use --preserve-container"
-            )
+            anyhow::anyhow!("7z import needs 7z.exe; install 7-Zip, or use --preserve-container")
         })?
     };
     let temp = TempDirGuard::new(if is_rar { "rar-import" } else { "7z-import" })?;
@@ -1773,9 +1765,7 @@ fn convert_archive_to_vdx(
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("vdx"))
     {
-        anyhow::bail!(
-            "input is already a .vdx archive; use `implode dc`, `open`, or `info`"
-        );
+        anyhow::bail!("input is already a .vdx archive; use `implode dc`, `open`, or `info`");
     }
     if !a.dry_run && output.exists() && !a.force {
         anyhow::bail!(
@@ -1955,9 +1945,7 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
             a.input.display()
         );
     }
-    let output = a
-        .output
-        .unwrap_or_else(|| a.input.with_extension("zip"));
+    let output = a.output.unwrap_or_else(|| a.input.with_extension("zip"));
     if output.as_os_str() == "-" {
         anyhow::bail!("export-zip needs a file output; stdout is not supported");
     }
@@ -1991,8 +1979,8 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
         }
         for entry in &contents.entries {
             let mode = entry.metadata.unix_mode & 0o7777;
-            let mut file_options = SimpleFileOptions::default()
-                .compression_method(if entry.is_dir {
+            let mut file_options =
+                SimpleFileOptions::default().compression_method(if entry.is_dir {
                     zip::CompressionMethod::Stored
                 } else {
                     zip::CompressionMethod::Deflated
@@ -2015,12 +2003,11 @@ fn cmd_export_zip(a: ExportZipArgs) -> anyhow::Result<()> {
             }
             let mut pos = 0usize;
             while pos + 4 <= entry.metadata.extra.len() {
-                let header_id = u16::from_le_bytes(
-                    entry.metadata.extra[pos..pos + 2].try_into().unwrap(),
-                );
-                let len = u16::from_le_bytes(
-                    entry.metadata.extra[pos + 2..pos + 4].try_into().unwrap(),
-                ) as usize;
+                let header_id =
+                    u16::from_le_bytes(entry.metadata.extra[pos..pos + 2].try_into().unwrap());
+                let len =
+                    u16::from_le_bytes(entry.metadata.extra[pos + 2..pos + 4].try_into().unwrap())
+                        as usize;
                 pos += 4;
                 if pos + len > entry.metadata.extra.len() {
                     break;
@@ -2081,7 +2068,11 @@ fn cmd_list(a: ListArgs) -> anyhow::Result<()> {
         let name = header_from_file(Path::new(&a.input))
             .as_ref()
             .and_then(source_name_from_header)
-            .or_else(|| a.input.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+            .or_else(|| {
+                a.input
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| "output".into());
         println!("file  {:>12}  {name}", payload.len());
     }
@@ -2239,7 +2230,10 @@ fn cmd_info(a: InfoArgs) -> anyhow::Result<()> {
     println!("mode          {}", header.mode.as_str());
     println!("content       {:?}", header.content_type);
     println!("original      {} bytes", header.original_size);
-    println!("compressed    {} bytes ({ratio:.2}% of original)", header.compressed_size);
+    println!(
+        "compressed    {} bytes ({ratio:.2}% of original)",
+        header.compressed_size
+    );
     println!(
         "container     {} bytes (header {header_len}, body {})",
         file_len,
@@ -2307,9 +2301,19 @@ fn cmd_bench(a: BenchArgs) -> anyhow::Result<()> {
 
     let corpora = bench::standard_corpora(&a.corpus);
     if corpora.is_empty() {
-        anyhow::bail!("no corpora found under {}. Build them first (see README).", a.corpus.display());
+        anyhow::bail!(
+            "no corpora found under {}. Build them first (see README).",
+            a.corpus.display()
+        );
     }
-    println!("corpora: {}", corpora.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
+    println!(
+        "corpora: {}",
+        corpora
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     let mut dicts = Vec::new();
     if a.dicts {
@@ -2334,8 +2338,15 @@ fn cmd_bench(a: BenchArgs) -> anyhow::Result<()> {
     let results = bench::run(&corpora, &tools, &cfg)?;
 
     for case in &results {
-        println!("\n=== {} ({} bytes) ===", case.corpus, case.rows.first().map(|r| r.original).unwrap_or(0));
-        println!("{:<20} {:>12} {:>8} {:>12}", "tool", "bytes", "ratio", "compress");
+        println!(
+            "\n=== {} ({} bytes) ===",
+            case.corpus,
+            case.rows.first().map(|r| r.original).unwrap_or(0)
+        );
+        println!(
+            "{:<20} {:>12} {:>8} {:>12}",
+            "tool", "bytes", "ratio", "compress"
+        );
         for r in &case.rows {
             println!(
                 "{:<20} {:>12} {:>8.4} {:>12}",
@@ -2391,7 +2402,11 @@ fn cmd_dict_train(a: DictTrainArgs) -> anyhow::Result<()> {
         payload: rep.payload,
         corpus_bytes: rep.corpus_bytes,
     };
-    let bytes = if a.raw { d.payload.clone() } else { d.to_file_bytes() };
+    let bytes = if a.raw {
+        d.payload.clone()
+    } else {
+        d.to_file_bytes()
+    };
     std::fs::write(&a.output, bytes).map_err(|e| io(a.output.display(), e))?;
     println!(
         "trained {} -> {} ({} bytes{} from {} bytes of corpus, {} n-grams examined, {} selected)",
@@ -2535,7 +2550,10 @@ fn install_cancel_handler(flag: Arc<AtomicBool>) {
 
 fn default_out_name(input: &str) -> PathBuf {
     let p = Path::new(input);
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "out".into());
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "out".into());
     match p.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.join(stem),
         _ => PathBuf::from(stem),
@@ -2581,7 +2599,10 @@ fn preserve_compact_source_extension(path: &Path, input: &Path) -> anyhow::Resul
 /// contains the archive. Bundle entries already carry their root folder name,
 /// so adding the archive stem would create `archive/archive/...`.
 fn default_extract_destination(input: &Path) -> PathBuf {
-    match input.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    match input
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         Some(parent) => parent.to_path_buf(),
         None => PathBuf::from("."),
     }
@@ -2607,10 +2628,7 @@ pub(crate) fn decompress_file_to_vec(
     extra_dicts: Vec<(u32, Vec<u8>)>,
 ) -> anyhow::Result<Vec<u8>> {
     let file = std::fs::File::open(path).map_err(|e| io(path.display(), e))?;
-    let file_len = file
-        .metadata()
-        .map_err(|e| io(path.display(), e))?
-        .len();
+    let file_len = file.metadata().map_err(|e| io(path.display(), e))?.len();
     let mut ctl = Control::new().with_threads(threads);
     ctl.max_output_bytes = max_output;
     ctl.max_expansion_ratio = max_ratio;
@@ -2681,7 +2699,9 @@ fn load_dict(spec: &str) -> anyhow::Result<Dictionary> {
         other => {
             let p = PathBuf::from(other);
             if !p.is_file() {
-                anyhow::bail!("unknown dictionary {other:?}: want none|text|prose|code|rust|<path.dict>");
+                anyhow::bail!(
+                    "unknown dictionary {other:?}: want none|text|prose|code|rust|<path.dict>"
+                );
             }
             let bytes = std::fs::read(&p).map_err(|e| io(p.display(), e))?;
             // Try VDXD format first, then fall back to raw payload. A legacy file
@@ -2723,11 +2743,28 @@ fn size_delta(saved: i64) -> String {
 fn print_report(rep: &implode_core::parallel::CompressReport, wall_us: u64, threads: usize) {
     println!("--- implode -v ---");
     println!("  input        : {} bytes", rep.original_size);
-    println!("  output       : {} bytes ({} header + {} body)", rep.file_size, rep.header_len, rep.file_size - rep.header_len);
-    println!("  ratio        : {:.4} ({})", rep.ratio(), size_delta(rep.saved()));
-    println!("  route        : {} [{}]", rep.route.content.as_str(), rep.route.reason);
+    println!(
+        "  output       : {} bytes ({} header + {} body)",
+        rep.file_size,
+        rep.header_len,
+        rep.file_size - rep.header_len
+    );
+    println!(
+        "  ratio        : {:.4} ({})",
+        rep.ratio(),
+        size_delta(rep.saved())
+    );
+    println!(
+        "  route        : {} [{}]",
+        rep.route.content.as_str(),
+        rep.route.reason
+    );
     println!("  passthrough  : {}", rep.route.passthrough);
-    println!("  chunks       : {} on {} thread(s)", rep.chunks, if threads == 0 { rep.threads } else { threads });
+    println!(
+        "  chunks       : {} on {} thread(s)",
+        rep.chunks,
+        if threads == 0 { rep.threads } else { threads }
+    );
     println!(
         "  compress     : {} ({:.1} MB/s wall, {:.1} MB/s engine)",
         fmt_us(wall_us),
@@ -2735,7 +2772,10 @@ fn print_report(rep: &implode_core::parallel::CompressReport, wall_us: u64, thre
         rep.mb_per_sec()
     );
     if rep.verify_us > 0 {
-        println!("  verify       : {} (full decompress + compare)", fmt_us(rep.verify_us));
+        println!(
+            "  verify       : {} (full decompress + compare)",
+            fmt_us(rep.verify_us)
+        );
     }
     if rep.verified {
         println!("  verified     : per-chunk decode + compare");
@@ -2750,38 +2790,94 @@ fn print_stats(s: &implode_core::pipeline::generic::Stats) {
     if total_seqs == 0 {
         return;
     }
-    println!("  sequences    : {} ({} literals, {} matches)", total_seqs, s.literals, s.matches);
-    println!("  rep matches  : {} ({:.1}% of matches)", s.rep_matches, pct(s.rep_matches, s.matches));
+    println!(
+        "  sequences    : {} ({} literals, {} matches)",
+        total_seqs, s.literals, s.matches
+    );
+    println!(
+        "  rep matches  : {} ({:.1}% of matches)",
+        s.rep_matches,
+        pct(s.rep_matches, s.matches)
+    );
     println!("  ldm matches  : {} ({} bytes)", s.ldm_matches, s.ldm_bytes);
-    println!("  literal bytes: {} ({:.1}% of input)", s.literal_bytes, pct(s.literal_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
-    println!("  matched bytes: {} ({:.1}% of input)", s.matched_bytes, pct(s.matched_bytes, s.literal_bytes + s.matched_bytes + s.ldm_bytes));
-    let streams = s.stream_flag + s.stream_lit + s.stream_len + s.stream_off + s.stream_rep + s.stream_low + s.stream_bits;
+    println!(
+        "  literal bytes: {} ({:.1}% of input)",
+        s.literal_bytes,
+        pct(
+            s.literal_bytes,
+            s.literal_bytes + s.matched_bytes + s.ldm_bytes
+        )
+    );
+    println!(
+        "  matched bytes: {} ({:.1}% of input)",
+        s.matched_bytes,
+        pct(
+            s.matched_bytes,
+            s.literal_bytes + s.matched_bytes + s.ldm_bytes
+        )
+    );
+    let streams = s.stream_flag
+        + s.stream_lit
+        + s.stream_len
+        + s.stream_off
+        + s.stream_rep
+        + s.stream_low
+        + s.stream_bits;
     if streams > 0 {
-        println!("  streams      : flag={} lit={} len={} off={} rep={} low={} bits={} tables+hdr={}",
-            s.stream_flag, s.stream_lit, s.stream_len, s.stream_off, s.stream_rep, s.stream_low, s.stream_bits,
-            s.coded_bytes.saturating_sub(streams));
+        println!(
+            "  streams      : flag={} lit={} len={} off={} rep={} low={} bits={} tables+hdr={}",
+            s.stream_flag,
+            s.stream_lit,
+            s.stream_len,
+            s.stream_off,
+            s.stream_rep,
+            s.stream_low,
+            s.stream_bits,
+            s.coded_bytes.saturating_sub(streams)
+        );
         let low_total: u64 = s.off_low_hist.iter().sum();
         if low_total > 0 {
-            let mut top: Vec<(u64, usize)> =
-                s.off_low_hist.iter().enumerate().map(|(v, &c)| (c, v)).collect();
+            let mut top: Vec<(u64, usize)> = s
+                .off_low_hist
+                .iter()
+                .enumerate()
+                .map(|(v, &c)| (c, v))
+                .collect();
             top.sort();
             top.reverse();
-            let top4: Vec<String> =
-                top.iter().take(4).map(|(c, v)| format!("{v}:{c}")).collect();
-            println!("  off-low-nib  : [{}] ({} explicit offsets)", top4.join(" "), low_total);
+            let top4: Vec<String> = top
+                .iter()
+                .take(4)
+                .map(|(c, v)| format!("{v}:{c}"))
+                .collect();
+            println!(
+                "  off-low-nib  : [{}] ({} explicit offsets)",
+                top4.join(" "),
+                low_total
+            );
         }
         let rep_total: u64 = s.rep_slot_hist.iter().sum();
         if rep_total > 0 {
-            println!("  rep-slots    : {:?} ({} rep matches)", s.rep_slot_hist, rep_total);
+            println!(
+                "  rep-slots    : {:?} ({} rep matches)",
+                s.rep_slot_hist, rep_total
+            );
         }
         if s.new_count > 0 {
-            println!("  new-match    : {:.1} bytes mean over {} explicit matches",
-                s.new_len_sum as f64 / s.new_count as f64, s.new_count);
+            println!(
+                "  new-match    : {:.1} bytes mean over {} explicit matches",
+                s.new_len_sum as f64 / s.new_count as f64,
+                s.new_count
+            );
         }
     }
     if s.matches > 0 {
-        println!("  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",
-            s.match_len_sum as f64 / s.matches as f64, s.match_len_over64, pct(s.match_len_over64, s.matches));
+        println!(
+            "  match length : {:.1} bytes mean, {} over 64B ({:.1}% of matches)",
+            s.match_len_sum as f64 / s.matches as f64,
+            s.match_len_over64,
+            pct(s.match_len_over64, s.matches)
+        );
     }
     if s.stored_raw {
         println!("  note         : at least one chunk fell back to a raw store");

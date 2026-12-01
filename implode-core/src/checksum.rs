@@ -39,7 +39,9 @@ pub struct Xxh64 {
 impl Xxh64 {
     /// A fresh hasher.
     pub fn new() -> Xxh64 {
-        Xxh64 { inner: twox_hash::XxHash64::with_seed(SEED) }
+        Xxh64 {
+            inner: twox_hash::XxHash64::with_seed(SEED),
+        }
     }
 
     /// Feed a slice.

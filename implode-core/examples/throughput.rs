@@ -42,16 +42,35 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--modes" => modes = parse_modes(&args.next().expect("--modes needs a value")),
-            "--iters" => iters = args.next().expect("--iters needs a value").parse().expect("iters"),
-            "--warmup" => warmup = args.next().expect("--warmup needs a value").parse().expect("warmup"),
+            "--iters" => {
+                iters = args
+                    .next()
+                    .expect("--iters needs a value")
+                    .parse()
+                    .expect("iters")
+            }
+            "--warmup" => {
+                warmup = args
+                    .next()
+                    .expect("--warmup needs a value")
+                    .parse()
+                    .expect("warmup")
+            }
             "--ref" => with_ref = true,
             "--stage-mb" => {
-                stage_mb = args.next().expect("--stage-mb needs a value").parse().expect("stage-mb")
+                stage_mb = args
+                    .next()
+                    .expect("--stage-mb needs a value")
+                    .parse()
+                    .expect("stage-mb")
             }
             f => files.push(f.to_string()),
         }
     }
-    assert!(!files.is_empty(), "usage: throughput <file>... [--modes ..] [--iters N] [--ref]");
+    assert!(
+        !files.is_empty(),
+        "usage: throughput <file>... [--modes ..] [--iters N] [--ref]"
+    );
 
     println!("file,size,mode,ratio,comp_ms,comp_mbs,dec_ms,dec_mbs");
     for f in &files {
@@ -69,9 +88,16 @@ fn main() {
                 let (b, _) = parallel::compress(&data, &o).expect("compress");
                 file = b;
             }
-            let dopts = DecompressOptions { threads: 1, ..Default::default() };
+            let dopts = DecompressOptions {
+                threads: 1,
+                ..Default::default()
+            };
             let (back, _) = parallel::decompress(&file, &dopts).expect("decompress");
-            assert_eq!(checksum::xxh64(&back), want, "roundtrip mismatch for {f} {mode:?}");
+            assert_eq!(
+                checksum::xxh64(&back),
+                want,
+                "roundtrip mismatch for {f} {mode:?}"
+            );
             let ratio = file.len() as f64 / data.len() as f64;
 
             let mut ct = Vec::with_capacity(iters);
@@ -146,7 +172,10 @@ fn fresh_text_blob(mb: usize) -> Vec<u8> {
                 out.extend_from_slice(&b[..take]);
             }
         }
-        assert!(out.len() >= target, "not enough distinct bytes for fresh blob");
+        assert!(
+            out.len() >= target,
+            "not enough distinct bytes for fresh blob"
+        );
         out
     })
     .clone()
@@ -179,10 +208,34 @@ fn ref_columns(path: &str, data: &[u8], iters: usize, warmup: usize, stage_mb: u
     // nothing but the codec is timed. Spawn constants are .NET-measured `--version`
     // medians (zstd 26 ms, xz 25 ms).
     let cfgs: Vec<(&str, std::path::PathBuf, Vec<&str>, Vec<&str>, f64)> = vec![
-        ("zstd/3", zstd.clone(), vec!["-q", "-T1", "-3", "-c"], vec!["-q", "-d", "-T1", "-c"], 26.0),
-        ("zstd/19", zstd.clone(), vec!["-q", "-T1", "-19", "-c"], vec!["-q", "-d", "-T1", "-c"], 26.0),
-        ("xz/6", xz.clone(), vec!["-q", "-6", "-c"], vec!["-q", "-d", "-c"], 25.0),
-        ("xz/9e", xz.clone(), vec!["-q", "-9e", "-c"], vec!["-q", "-d", "-c"], 25.0),
+        (
+            "zstd/3",
+            zstd.clone(),
+            vec!["-q", "-T1", "-3", "-c"],
+            vec!["-q", "-d", "-T1", "-c"],
+            26.0,
+        ),
+        (
+            "zstd/19",
+            zstd.clone(),
+            vec!["-q", "-T1", "-19", "-c"],
+            vec!["-q", "-d", "-T1", "-c"],
+            26.0,
+        ),
+        (
+            "xz/6",
+            xz.clone(),
+            vec!["-q", "-6", "-c"],
+            vec!["-q", "-d", "-c"],
+            25.0,
+        ),
+        (
+            "xz/9e",
+            xz.clone(),
+            vec!["-q", "-9e", "-c"],
+            vec!["-q", "-d", "-c"],
+            25.0,
+        ),
     ];
     for (label, exe, cargs, dargs, spawn) in &cfgs {
         let mut ct = Vec::with_capacity(iters);
@@ -216,7 +269,11 @@ fn ref_columns(path: &str, data: &[u8], iters: usize, warmup: usize, stage_mb: u
             let scf = dir.join(format!("{}.sc", label.replace('/', "_")));
             std::fs::write(&scf, &scomp).expect("stage staged comp");
             let (_, sback) = run_mem(exe, dargs, &scf);
-            assert_eq!(checksum::xxh64(&sback), checksum::xxh64(&staged), "staged ref roundtrip mismatch");
+            assert_eq!(
+                checksum::xxh64(&sback),
+                checksum::xxh64(&staged),
+                "staged ref roundtrip mismatch"
+            );
             let mut sdt = Vec::with_capacity(iters);
             for _ in 0..iters {
                 let (ms, _) = run_mem(exe, dargs, &scf);

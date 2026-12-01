@@ -48,38 +48,173 @@ pub struct Magic {
 /// and guessing "video" for a `.webp` would be worse than not knowing.
 pub const MAGICS: &[Magic] = &[
     // --- RIFF family: the four byte tag at offset 8 decides ---
-    Magic { bytes: b"RIFF", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"WEBP", at: 8, content: ContentType::Image, precompressed: true },
-    Magic { bytes: b"WAVE", at: 8, content: ContentType::Audio, precompressed: false },
-    Magic { bytes: b"AVI ", at: 8, content: ContentType::Video, precompressed: true },
+    Magic {
+        bytes: b"RIFF",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"WEBP",
+        at: 8,
+        content: ContentType::Image,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"WAVE",
+        at: 8,
+        content: ContentType::Audio,
+        precompressed: false,
+    },
+    Magic {
+        bytes: b"AVI ",
+        at: 8,
+        content: ContentType::Video,
+        precompressed: true,
+    },
     // --- ISO base media (mp4, mov, m4a, heic, avif) ---
-    Magic { bytes: b"ftyp", at: 4, content: ContentType::Video, precompressed: true },
+    Magic {
+        bytes: b"ftyp",
+        at: 4,
+        content: ContentType::Video,
+        precompressed: true,
+    },
     // --- images ---
-    Magic { bytes: &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A], at: 0, content: ContentType::Image, precompressed: true },
-    Magic { bytes: &[0xFF, 0xD8, 0xFF], at: 0, content: ContentType::Image, precompressed: true },
-    Magic { bytes: b"GIF8", at: 0, content: ContentType::Image, precompressed: true },
-    Magic { bytes: b"BM", at: 0, content: ContentType::Image, precompressed: false },
+    Magic {
+        bytes: &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        at: 0,
+        content: ContentType::Image,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0xFF, 0xD8, 0xFF],
+        at: 0,
+        content: ContentType::Image,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"GIF8",
+        at: 0,
+        content: ContentType::Image,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"BM",
+        at: 0,
+        content: ContentType::Image,
+        precompressed: false,
+    },
     // --- audio ---
-    Magic { bytes: b"OggS", at: 0, content: ContentType::Audio, precompressed: true },
-    Magic { bytes: b"fLaC", at: 0, content: ContentType::Audio, precompressed: true },
-    Magic { bytes: b"ID3", at: 0, content: ContentType::Audio, precompressed: true },
-    Magic { bytes: &[0xFF, 0xFB], at: 0, content: ContentType::Audio, precompressed: true },
-    Magic { bytes: &[0xFF, 0xF3], at: 0, content: ContentType::Audio, precompressed: true },
+    Magic {
+        bytes: b"OggS",
+        at: 0,
+        content: ContentType::Audio,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"fLaC",
+        at: 0,
+        content: ContentType::Audio,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"ID3",
+        at: 0,
+        content: ContentType::Audio,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0xFF, 0xFB],
+        at: 0,
+        content: ContentType::Audio,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0xFF, 0xF3],
+        at: 0,
+        content: ContentType::Audio,
+        precompressed: true,
+    },
     // --- video ---
-    Magic { bytes: &[0x00, 0x00, 0x01, 0xBA], at: 0, content: ContentType::Video, precompressed: true },
-    Magic { bytes: &[0x00, 0x00, 0x01, 0xB3], at: 0, content: ContentType::Video, precompressed: true },
+    Magic {
+        bytes: &[0x00, 0x00, 0x01, 0xBA],
+        at: 0,
+        content: ContentType::Video,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0x00, 0x00, 0x01, 0xB3],
+        at: 0,
+        content: ContentType::Video,
+        precompressed: true,
+    },
     // --- archives / already compressed ---
-    Magic { bytes: b"PK\x03\x04", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"PK\x05\x06", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: &[0x1F, 0x8B], at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"BZh", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: &[0xFD, b'7', b'z', b'X', b'Z', 0x00], at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: &[0x28, 0xB5, 0x2F, 0xFD], at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: &[0x04, 0x22, 0x4D, 0x18], at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"7z\xBC\xAF\x27\x1C", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"Rar!\x1A\x07", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: b"wOFF", at: 0, content: ContentType::Archive, precompressed: true },
-    Magic { bytes: &[0x25, 0x50, 0x44, 0x46], at: 0, content: ContentType::Text, precompressed: false },
+    Magic {
+        bytes: b"PK\x03\x04",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"PK\x05\x06",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0x1F, 0x8B],
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"BZh",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0xFD, b'7', b'z', b'X', b'Z', 0x00],
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0x28, 0xB5, 0x2F, 0xFD],
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0x04, 0x22, 0x4D, 0x18],
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"7z\xBC\xAF\x27\x1C",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"Rar!\x1A\x07",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: b"wOFF",
+        at: 0,
+        content: ContentType::Archive,
+        precompressed: true,
+    },
+    Magic {
+        bytes: &[0x25, 0x50, 0x44, 0x46],
+        at: 0,
+        content: ContentType::Text,
+        precompressed: false,
+    },
 ];
 
 /// Extension to content class, for when the magic is inconclusive.
@@ -88,28 +223,63 @@ pub const MAGICS: &[Magic] = &[
 /// table so that e.g. `.tar.gz` lands on the gzip magic rather than the `gz` entry.
 pub const EXTENSIONS: &[(&str, ContentType)] = &[
     // text / source
-    ("txt", ContentType::Text), ("md", ContentType::Text), ("markdown", ContentType::Text),
-    ("rs", ContentType::Text), ("c", ContentType::Text), ("h", ContentType::Text),
-    ("cpp", ContentType::Text), ("hpp", ContentType::Text), ("py", ContentType::Text),
-    ("js", ContentType::Text), ("ts", ContentType::Text), ("go", ContentType::Text),
-    ("java", ContentType::Text), ("rb", ContentType::Text), ("sh", ContentType::Text),
-    ("json", ContentType::Text), ("toml", ContentType::Text), ("yaml", ContentType::Text),
-    ("yml", ContentType::Text), ("xml", ContentType::Text), ("html", ContentType::Text),
-    ("css", ContentType::Text), ("csv", ContentType::Text), ("log", ContentType::Text),
-    ("ini", ContentType::Text), ("cfg", ContentType::Text), ("sql", ContentType::Text),
+    ("txt", ContentType::Text),
+    ("md", ContentType::Text),
+    ("markdown", ContentType::Text),
+    ("rs", ContentType::Text),
+    ("c", ContentType::Text),
+    ("h", ContentType::Text),
+    ("cpp", ContentType::Text),
+    ("hpp", ContentType::Text),
+    ("py", ContentType::Text),
+    ("js", ContentType::Text),
+    ("ts", ContentType::Text),
+    ("go", ContentType::Text),
+    ("java", ContentType::Text),
+    ("rb", ContentType::Text),
+    ("sh", ContentType::Text),
+    ("json", ContentType::Text),
+    ("toml", ContentType::Text),
+    ("yaml", ContentType::Text),
+    ("yml", ContentType::Text),
+    ("xml", ContentType::Text),
+    ("html", ContentType::Text),
+    ("css", ContentType::Text),
+    ("csv", ContentType::Text),
+    ("log", ContentType::Text),
+    ("ini", ContentType::Text),
+    ("cfg", ContentType::Text),
+    ("sql", ContentType::Text),
     // 3d/text asset formats that are really text, not models
-    ("gltf", ContentType::Text), ("obj", ContentType::Text),
+    ("gltf", ContentType::Text),
+    ("obj", ContentType::Text),
     // media (containers of these are usually already coded)
-    ("png", ContentType::Image), ("jpg", ContentType::Image), ("jpeg", ContentType::Image),
-    ("gif", ContentType::Image), ("bmp", ContentType::Image), ("tga", ContentType::Image),
-    ("tif", ContentType::Image), ("tiff", ContentType::Image), ("webp", ContentType::Image),
+    ("png", ContentType::Image),
+    ("jpg", ContentType::Image),
+    ("jpeg", ContentType::Image),
+    ("gif", ContentType::Image),
+    ("bmp", ContentType::Image),
+    ("tga", ContentType::Image),
+    ("tif", ContentType::Image),
+    ("tiff", ContentType::Image),
+    ("webp", ContentType::Image),
     ("svg", ContentType::Text),
-    ("wav", ContentType::Audio), ("flac", ContentType::Audio), ("ogg", ContentType::Audio),
-    ("mp3", ContentType::Audio), ("opus", ContentType::Audio), ("aiff", ContentType::Audio),
-    ("aif", ContentType::Audio), ("mid", ContentType::Audio),
-    ("mp4", ContentType::Video), ("m4v", ContentType::Video), ("mkv", ContentType::Video),
-    ("webm", ContentType::Video), ("avi", ContentType::Video), ("mov", ContentType::Video),
-    ("ts", ContentType::Video), ("m3u8", ContentType::Video),
+    ("wav", ContentType::Audio),
+    ("flac", ContentType::Audio),
+    ("ogg", ContentType::Audio),
+    ("mp3", ContentType::Audio),
+    ("opus", ContentType::Audio),
+    ("aiff", ContentType::Audio),
+    ("aif", ContentType::Audio),
+    ("mid", ContentType::Audio),
+    ("mp4", ContentType::Video),
+    ("m4v", ContentType::Video),
+    ("mkv", ContentType::Video),
+    ("webm", ContentType::Video),
+    ("avi", ContentType::Video),
+    ("mov", ContentType::Video),
+    ("ts", ContentType::Video),
+    ("m3u8", ContentType::Video),
     // models
     //
     // `.bin` is deliberately *absent*, and its absence is a decision. Every other entry
@@ -119,15 +289,27 @@ pub const EXTENSIONS: &[(&str, ContentType)] = &[
     // the model pipeline would report a confident, wrong answer for the single most
     // content-free extension in common use. Unrecognised data belongs in `Generic`, which
     // runs the same real codec anyway; the honest answer is just a cheaper one.
-    ("glb", ContentType::Model), ("fbx", ContentType::Model),
-    ("ply", ContentType::Model), ("stl", ContentType::Model),
-    ("safetensors", ContentType::Model), ("onnx", ContentType::Model),
-    ("gguf", ContentType::Model), ("pt", ContentType::Model), ("pth", ContentType::Model),
+    ("glb", ContentType::Model),
+    ("fbx", ContentType::Model),
+    ("ply", ContentType::Model),
+    ("stl", ContentType::Model),
+    ("safetensors", ContentType::Model),
+    ("onnx", ContentType::Model),
+    ("gguf", ContentType::Model),
+    ("pt", ContentType::Model),
+    ("pth", ContentType::Model),
     // archives
-    ("zip", ContentType::Archive), ("gz", ContentType::Archive), ("tgz", ContentType::Archive),
-    ("bz2", ContentType::Archive), ("xz", ContentType::Archive), ("7z", ContentType::Archive),
-    ("zst", ContentType::Archive), ("br", ContentType::Archive), ("rar", ContentType::Archive),
-    ("jar", ContentType::Archive), ("apk", ContentType::Archive),
+    ("zip", ContentType::Archive),
+    ("gz", ContentType::Archive),
+    ("tgz", ContentType::Archive),
+    ("bz2", ContentType::Archive),
+    ("xz", ContentType::Archive),
+    ("7z", ContentType::Archive),
+    ("zst", ContentType::Archive),
+    ("br", ContentType::Archive),
+    ("rar", ContentType::Archive),
+    ("jar", ContentType::Archive),
+    ("apk", ContentType::Archive),
 ];
 
 /// A routing decision, and the reasoning behind it.
@@ -168,15 +350,24 @@ pub fn route(name: &str, data: &[u8]) -> Route {
             passthrough: m.precompressed,
             pipeline: pipeline_name(m.content, m.precompressed),
             reason: if m.precompressed {
-                format!("magic {:?} at offset {}: already entropy coded, wrapping as-is", String::from_utf8_lossy(m.bytes), m.at)
+                format!(
+                    "magic {:?} at offset {}: already entropy coded, wrapping as-is",
+                    String::from_utf8_lossy(m.bytes),
+                    m.at
+                )
             } else {
-                format!("magic {:?} at offset {}", String::from_utf8_lossy(m.bytes), m.at)
+                format!(
+                    "magic {:?} at offset {}",
+                    String::from_utf8_lossy(m.bytes),
+                    m.at
+                )
             },
         };
     }
 
     let ext = extension(name);
-    match EXTENSIONS.iter().find(|(e, _)| *e == ext) {        Some((e, c)) => {
+    match EXTENSIONS.iter().find(|(e, _)| *e == ext) {
+        Some((e, c)) => {
             // The extension table maps pre-compressed containers to `Archive`; a
             // `.wav` and a `.zip` are both "not worth re-compressing", but only the
             // latter is worth *saying* so about.
@@ -216,17 +407,48 @@ fn detect_magic(probe: &[u8]) -> Option<&'static Magic> {
             }
         }
     }
-    MAGICS.iter().find(|m| m.at == 0 && probe.starts_with(m.bytes))
+    MAGICS
+        .iter()
+        .find(|m| m.at == 0 && probe.starts_with(m.bytes))
 }
 
 /// Does this extension name an already-compressed container?
 fn is_precompressed_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "zip" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "zst" | "br" | "rar" | "jar"
-            | "apk" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "mp4" | "m4v" | "mkv"
-            | "webm" | "avi" | "mov" | "flac" | "ogg" | "mp3" | "opus" | "aiff" | "aif"
-            | "safetensors" | "onnx" | "gguf" | "pt" | "pth"
+        "zip"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "zst"
+            | "br"
+            | "rar"
+            | "jar"
+            | "apk"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "mov"
+            | "flac"
+            | "ogg"
+            | "mp3"
+            | "opus"
+            | "aiff"
+            | "aif"
+            | "safetensors"
+            | "onnx"
+            | "gguf"
+            | "pt"
+            | "pth"
     )
 }
 
@@ -263,8 +485,8 @@ pub fn extension(name: &str) -> String {
 /// Route a path on disk: read the first [`SNIFF_LEN`] bytes and decide.
 pub fn route_file(path: &std::path::Path) -> Result<Route> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)
-        .map_err(|e| crate::io_err(path.display().to_string(), e))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| crate::io_err(path.display().to_string(), e))?;
     let mut probe = [0u8; SNIFF_LEN];
     let mut filled = 0usize;
     while filled < SNIFF_LEN {
@@ -348,7 +570,11 @@ mod tests {
     #[test]
     fn text_extensions_pick_the_text_class() {
         for e in ["rs", "md", "json", "csv", "py", "toml"] {
-            assert_eq!(r(&format!("a.{e}"), b"hello").content, ContentType::Text, "ext {e}");
+            assert_eq!(
+                r(&format!("a.{e}"), b"hello").content,
+                ContentType::Text,
+                "ext {e}"
+            );
         }
     }
 
@@ -371,7 +597,10 @@ mod tests {
     #[test]
     fn every_content_type_has_a_pipeline_name() {
         for c in ContentType::ALL {
-            assert!(!pipeline_name(c, false).is_empty(), "{c:?} has no pipeline name");
+            assert!(
+                !pipeline_name(c, false).is_empty(),
+                "{c:?} has no pipeline name"
+            );
             assert_eq!(pipeline_name(c, true), "passthrough");
         }
     }

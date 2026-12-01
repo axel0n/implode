@@ -384,7 +384,11 @@ impl<'a> MatchFinder<'a> {
         let b = pos - off;
         let n = (limit as usize).min(self.data_end - a);
         if n <= 1 {
-            return if n == 1 && self.data[a] == self.data[b] { 1 } else { 0 };
+            return if n == 1 && self.data[a] == self.data[b] {
+                1
+            } else {
+                0
+            };
         }
         // 8-byte-at-a-time compare. The overlapping case (off < 8) must stay byte-wise,
         // because reading `data[a..a+8]` may overlap the bytes being produced.
@@ -467,7 +471,11 @@ impl<'a> MatchFinder<'a> {
         // MatchFinder depths top out at 35 (Balanced L9), so 64 covers both the capped
         // and the "unlimited" call.
         const TOP: usize = 64;
-        let cap = if max_candidates == 0 { TOP } else { max_candidates.min(TOP) };
+        let cap = if max_candidates == 0 {
+            TOP
+        } else {
+            max_candidates.min(TOP)
+        };
         let mut top = [Match { offset: 0, len: 0 }; TOP];
         let mut n = 0usize;
         let mut cur = self.head[self.hash(pos)];
@@ -658,19 +666,39 @@ impl<'a> MatchFinder<'a> {
 }
 
 impl<'a> MatchFinderBase<'a> for MatchFinder<'a> {
-    fn dict_len(&self) -> usize { self.dict_len() }
-    fn config(&self) -> &Config { self.config() }
-    fn max_len_at(&self, pos: usize) -> u32 { self.max_len_at(pos) }
-    fn advance(&mut self, pos: usize) { self.advance(pos); }
-    fn catch_up(&mut self, from: usize, to: usize) { self.catch_up(from, to); }
-    fn prime_dictionary(&mut self) { self.prime_dictionary(); }
-    fn best_match(&self, pos: usize) -> Option<Match> { self.best_match(pos) }
-    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> { self.candidates(pos, max_candidates) }
+    fn dict_len(&self) -> usize {
+        self.dict_len()
+    }
+    fn config(&self) -> &Config {
+        self.config()
+    }
+    fn max_len_at(&self, pos: usize) -> u32 {
+        self.max_len_at(pos)
+    }
+    fn advance(&mut self, pos: usize) {
+        self.advance(pos);
+    }
+    fn catch_up(&mut self, from: usize, to: usize) {
+        self.catch_up(from, to);
+    }
+    fn prime_dictionary(&mut self) {
+        self.prime_dictionary();
+    }
+    fn best_match(&self, pos: usize) -> Option<Match> {
+        self.best_match(pos)
+    }
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        self.candidates(pos, max_candidates)
+    }
     fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
         self.candidates_into(pos, max_candidates, out)
     }
-    fn byte(&self, pos: usize) -> u8 { self.byte(pos) }
-    fn buf(&self) -> &'a [u8] { self.buf() }
+    fn byte(&self, pos: usize) -> u8 {
+        self.byte(pos)
+    }
+    fn buf(&self) -> &'a [u8] {
+        self.buf()
+    }
 }
 
 // =======================================================================================
@@ -713,7 +741,12 @@ impl<'a> MultiHashMatchFinder<'a> {
 
     /// Create a finder over `data`, where `data[..data_start]` is dictionary content
     /// and `data[data_start..data_end]` is the input proper.
-    pub fn new(data: &'a [u8], data_start: usize, data_end: usize, cfg: Config) -> MultiHashMatchFinder<'a> {
+    pub fn new(
+        data: &'a [u8],
+        data_start: usize,
+        data_end: usize,
+        cfg: Config,
+    ) -> MultiHashMatchFinder<'a> {
         let bits = cfg.hash_bits.clamp(10, 22);
         let mask = (1usize << bits) - 1;
         let reachable = (data_end + 1).min(cfg.window as usize + 1);
@@ -823,7 +856,11 @@ impl<'a> MultiHashMatchFinder<'a> {
         let b = pos - off;
         let n = (limit as usize).min(self.data_end - a);
         if n <= 1 {
-            return if n == 1 && self.data[a] == self.data[b] { 1 } else { 0 };
+            return if n == 1 && self.data[a] == self.data[b] {
+                1
+            } else {
+                0
+            };
         }
         if off >= 8 {
             let mut i = 0usize;
@@ -964,16 +1001,36 @@ impl<'a> MultiHashMatchFinder<'a> {
 }
 
 impl<'a> MatchFinderBase<'a> for MultiHashMatchFinder<'a> {
-    fn dict_len(&self) -> usize { self.dict_len() }
-    fn config(&self) -> &Config { self.config() }
-    fn max_len_at(&self, pos: usize) -> u32 { self.max_len_at(pos) }
-    fn advance(&mut self, pos: usize) { self.advance(pos); }
-    fn catch_up(&mut self, from: usize, to: usize) { self.catch_up(from, to); }
-    fn prime_dictionary(&mut self) { self.prime_dictionary(); }
-    fn best_match(&self, pos: usize) -> Option<Match> { self.best_match(pos) }
-    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> { self.candidates(pos, max_candidates) }
-    fn byte(&self, pos: usize) -> u8 { self.byte(pos) }
-    fn buf(&self) -> &'a [u8] { self.buf() }
+    fn dict_len(&self) -> usize {
+        self.dict_len()
+    }
+    fn config(&self) -> &Config {
+        self.config()
+    }
+    fn max_len_at(&self, pos: usize) -> u32 {
+        self.max_len_at(pos)
+    }
+    fn advance(&mut self, pos: usize) {
+        self.advance(pos);
+    }
+    fn catch_up(&mut self, from: usize, to: usize) {
+        self.catch_up(from, to);
+    }
+    fn prime_dictionary(&mut self) {
+        self.prime_dictionary();
+    }
+    fn best_match(&self, pos: usize) -> Option<Match> {
+        self.best_match(pos)
+    }
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        self.candidates(pos, max_candidates)
+    }
+    fn byte(&self, pos: usize) -> u8 {
+        self.byte(pos)
+    }
+    fn buf(&self) -> &'a [u8] {
+        self.buf()
+    }
 }
 
 #[cfg(test)]
@@ -1039,7 +1096,10 @@ mod tests {
                 (x >> 24) as u8
             })
             .collect();
-        for cfg in [Config::for_mode(crate::Mode::Fast, 0), Config::for_mode(crate::Mode::Balanced, 3)] {
+        for cfg in [
+            Config::for_mode(crate::Mode::Fast, 0),
+            Config::for_mode(crate::Mode::Balanced, 3),
+        ] {
             for data in [&periodic, &random] {
                 let n = data.len();
                 let mut mf = MatchFinder::new(data, 0, n, cfg);
@@ -1054,12 +1114,16 @@ mod tests {
     }
 
     #[test]
-    fn finds_an_obvious_repeat() {        let data = b"ABCDEFGHABCDEFGHABCDEFGH".to_vec();
+    fn finds_an_obvious_repeat() {
+        let data = b"ABCDEFGHABCDEFGHABCDEFGH".to_vec();
         let mf = primed(&data, 0, 8, cfg_fast());
         let m = mf.best_match(8).expect("expected a match at pos 8");
         assert_eq!(m.offset, 8);
         assert_eq!(m.len, 16, "16 bytes remain and all of them repeat");
-        assert!(copy_is_faithful(&data, 8, m), "match does not reproduce the input");
+        assert!(
+            copy_is_faithful(&data, 8, m),
+            "match does not reproduce the input"
+        );
     }
 
     #[test]
@@ -1072,7 +1136,10 @@ mod tests {
         let m = mf.best_match(1).expect("RLE run should match");
         assert_eq!(m.offset, 1);
         assert_eq!(m.len, 199, "everything to the end of the input");
-        assert!(copy_is_faithful(&data, 1, m), "RLE match does not reproduce the input");
+        assert!(
+            copy_is_faithful(&data, 1, m),
+            "RLE match does not reproduce the input"
+        );
     }
 
     #[test]
@@ -1088,8 +1155,15 @@ mod tests {
         let mf = primed(&buf, dlen, dlen, cfg_fast());
 
         let m = mf.best_match(dlen).expect("dict match");
-        assert_eq!(m.offset as usize, dlen, "should reach all the way back into the dictionary");
-        assert_eq!(m.len as usize, dict.len(), "the dictionary content, and no more");
+        assert_eq!(
+            m.offset as usize, dlen,
+            "should reach all the way back into the dictionary"
+        );
+        assert_eq!(
+            m.len as usize,
+            dict.len(),
+            "the dictionary content, and no more"
+        );
         assert!(
             copy_is_faithful(&buf, dlen, m),
             "dictionary match does not reproduce the input"
@@ -1116,7 +1190,10 @@ mod tests {
             if p % 97 != 0 {
                 continue;
             }
-            assert!(mf.best_match(p).is_none(), "random data should not match at {p}");
+            assert!(
+                mf.best_match(p).is_none(),
+                "random data should not match at {p}"
+            );
         }
     }
 
@@ -1154,7 +1231,10 @@ mod tests {
             if p % 97 != 0 {
                 continue;
             }
-            assert!(mf2.best_match(p).is_none(), "random data should not match at {p}");
+            assert!(
+                mf2.best_match(p).is_none(),
+                "random data should not match at {p}"
+            );
         }
     }
 
@@ -1214,8 +1294,14 @@ mod tests {
                 continue;
             }
             if let Some(m) = mf.best_match(p) {
-                assert!(p + m.len as usize <= end, "match overruns data end: {m:?} at {p}");
-                assert!(copy_is_faithful(&data[..], p, m), "match does not reproduce the input");
+                assert!(
+                    p + m.len as usize <= end,
+                    "match overruns data end: {m:?} at {p}"
+                );
+                assert!(
+                    copy_is_faithful(&data[..], p, m),
+                    "match does not reproduce the input"
+                );
             }
         }
     }
@@ -1256,11 +1342,22 @@ mod tests {
 
         let mf = MatchFinder::new(&data, 0, n, cfg);
         let period = mf.chain_mask + 1;
-        assert!(period > (1 << cfg.hash_bits), "chain period {period} must exceed the hash period");
-        assert!(period >= cfg.window as usize, "chain period {period} must cover the window");
+        assert!(
+            period > (1 << cfg.hash_bits),
+            "chain period {period} must exceed the hash period"
+        );
+        assert!(
+            period >= cfg.window as usize,
+            "chain period {period} must cover the window"
+        );
 
-        let occupied: std::collections::HashSet<usize> = (0..n).map(|p| p & mf.chain_mask).collect();
-        assert_eq!(occupied.len(), n.min(period), "live positions alias in the chain table");
+        let occupied: std::collections::HashSet<usize> =
+            (0..n).map(|p| p & mf.chain_mask).collect();
+        assert_eq!(
+            occupied.len(),
+            n.min(period),
+            "live positions alias in the chain table"
+        );
     }
 
     /// The behavioural half of the same bug, and the one that actually cost ratio.
@@ -1317,12 +1414,24 @@ mod tests {
         // The older, longer source is the whole point: reaching it requires the `r -> q`
         // link to have survived.
         let best = mf.best_match(pos).expect("probe should match");
-        assert_eq!(best.offset as usize, pos - q, "expected the older long source");
-        assert_eq!(best.len as usize, key.len() + 200, "expected the full long run");
-        assert!(copy_is_faithful(&data, pos, best), "long match does not reproduce the input");
+        assert_eq!(
+            best.offset as usize,
+            pos - q,
+            "expected the older long source"
+        );
+        assert_eq!(
+            best.len as usize,
+            key.len() + 200,
+            "expected the full long run"
+        );
+        assert!(
+            copy_is_faithful(&data, pos, best),
+            "long match does not reproduce the input"
+        );
         // The newer, shorter source is a legitimate candidate too and must still be listed.
         assert!(
-            c.iter().any(|m| m.offset as usize == pos - r && m.len as usize == key.len() + 5),
+            c.iter()
+                .any(|m| m.offset as usize == pos - r && m.len as usize == key.len() + 5),
             "short source missing from {c:?}"
         );
     }

@@ -5,8 +5,8 @@
 //!
 //! Everything here is little-endian so the format is trivially portable.
 
-use crate::{format_err, Error, Result};
 use crate::pipeline::generic::{get_varint, put_varint};
+use crate::{format_err, Error, Result};
 
 /// File magic. `VDX1` = Implode Engine container, format generation 1.
 pub const MAGIC: [u8; 4] = *b"VDX1";
@@ -473,7 +473,10 @@ impl Header {
 
     /// Look up an extension record by tag.
     pub fn tlv(&self, tag: u16) -> Option<&[u8]> {
-        self.extra.iter().find(|(t, _)| *t == tag).map(|(_, v)| v.as_slice())
+        self.extra
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map(|(_, v)| v.as_slice())
     }
 
     /// Serialise the header (magic + fixed + TLV + chunk table) to bytes.
@@ -563,21 +566,17 @@ impl Header {
         if self.dict_id != 0 || self.lossy.is_some() || self.flags & flag::LOSSY != 0 {
             return None;
         }
-        if self
-            .extra
-            .iter()
-            .any(|(t, _)| {
-                matches!(
-                    *t,
-                    tlv::DICT_FINGERPRINT
-                        | tlv::LOSSY_PARAMS
-                        | tlv::SOURCE_MTIME
-                        | tlv::SOURCE_MODE
-                        | tlv::SOURCE_NAME
-                        | tlv::DICT_PAYLOAD
-                )
-            })
-        {
+        if self.extra.iter().any(|(t, _)| {
+            matches!(
+                *t,
+                tlv::DICT_FINGERPRINT
+                    | tlv::LOSSY_PARAMS
+                    | tlv::SOURCE_MTIME
+                    | tlv::SOURCE_MODE
+                    | tlv::SOURCE_NAME
+                    | tlv::DICT_PAYLOAD
+            )
+        }) {
             return None;
         }
         let cm = (self.content_type as u8) | ((self.mode as u8) << 3);
@@ -686,7 +685,9 @@ impl Header {
             let len = u16::from_be_bytes([tlv_region[p + 2], tlv_region[p + 3]]) as usize;
             p += 4;
             if p + len > tlv_region.len() {
-                return Err(format_err(format!("TLV tag {tag:#06x} claims {len} bytes, region is short")));
+                return Err(format_err(format!(
+                    "TLV tag {tag:#06x} claims {len} bytes, region is short"
+                )));
             }
             let value = &tlv_region[p..p + len];
             p += len;
@@ -702,7 +703,9 @@ impl Header {
             // Tolerated: some encoder set the TLV but forgot the bit. Trust the TLV.
         }
         if lossy.is_some() && lossy.map(|p| p.quality) != Some(lossy_quality) {
-            return Err(format_err("lossy_quality byte disagrees with lossy params TLV"));
+            return Err(format_err(
+                "lossy_quality byte disagrees with lossy params TLV",
+            ));
         }
 
         let mut chunks = Vec::with_capacity(chunk_count);
@@ -765,7 +768,9 @@ impl Header {
             ));
         }
         if flags & flag::LOSSY != 0 {
-            return Err(format_err("compact container sets LOSSY without lossy params"));
+            return Err(format_err(
+                "compact container sets LOSSY without lossy params",
+            ));
         }
         let original_size_u32: u32 = original_size
             .try_into()
@@ -897,7 +902,10 @@ mod tests {
     fn future_version_is_rejected() {
         let mut b = sample().to_bytes();
         b[4..6].copy_from_slice(&99u16.to_le_bytes());
-        assert!(matches!(Header::from_bytes(&b), Err(Error::UnsupportedVersion(99))));
+        assert!(matches!(
+            Header::from_bytes(&b),
+            Err(Error::UnsupportedVersion(99))
+        ));
     }
 
     #[test]
@@ -912,11 +920,17 @@ mod tests {
     fn truncated_input_is_rejected() {
         let bytes = sample().to_bytes();
         for cut in [0usize, 1, 10, FIXED_HEADER_LEN - 1] {
-            assert!(Header::from_bytes(&bytes[..cut]).is_err(), "cut={cut} should fail");
+            assert!(
+                Header::from_bytes(&bytes[..cut]).is_err(),
+                "cut={cut} should fail"
+            );
         }
         // Cutting inside the TLV or chunk table must also fail rather than panic.
         for cut in [FIXED_HEADER_LEN + 1, bytes.len() - 1] {
-            assert!(Header::from_bytes(&bytes[..cut]).is_err(), "cut={cut} should fail");
+            assert!(
+                Header::from_bytes(&bytes[..cut]).is_err(),
+                "cut={cut} should fail"
+            );
         }
     }
 
@@ -988,7 +1002,9 @@ mod tests {
         h.mode = Mode::PhotonStreaming;
         h.original_size = 512 * 1024;
         h.chunks[0].original_size = (512 * 1024) as u32;
-        let bytes = h.to_compact_bytes().expect("Photon single chunk fits compact");
+        let bytes = h
+            .to_compact_bytes()
+            .expect("Photon single chunk fits compact");
         let (back, _) = Header::from_bytes(&bytes).unwrap();
         assert_eq!(back.mode, Mode::PhotonStreaming);
         assert_eq!(back.original_size, 512 * 1024);
@@ -1026,7 +1042,10 @@ mod tests {
     fn compact_truncations_fail_not_panic() {
         let bytes = tiny_sample().to_compact_bytes().unwrap();
         for cut in 0..bytes.len() {
-            assert!(Header::from_bytes(&bytes[..cut]).is_err(), "cut={cut} should fail");
+            assert!(
+                Header::from_bytes(&bytes[..cut]).is_err(),
+                "cut={cut} should fail"
+            );
         }
         // Unknown content/mode nibbles are corruption, not a guess.
         let mut bad = bytes.clone();

@@ -54,7 +54,11 @@ struct Tally {
     max_ratio: f64,
 }
 
-fn classify(t: &mut Tally, r: &std::result::Result<(Vec<u8>, implode_core::pipeline::generic::Stats), implode_core::Error>, in_len: usize) {
+fn classify(
+    t: &mut Tally,
+    r: &std::result::Result<(Vec<u8>, implode_core::pipeline::generic::Stats), implode_core::Error>,
+    in_len: usize,
+) {
     // A panic has already been caught by the caller; this only counts outcomes.
     match r {
         Ok((out, _)) => {
@@ -74,7 +78,10 @@ fn classify(t: &mut Tally, r: &std::result::Result<(Vec<u8>, implode_core::pipel
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let seconds: u64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(30);
-    let seed0: u64 = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(0x5EED_1234_ABCD_9876);
+    let seed0: u64 = args
+        .get(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0x5EED_1234_ABCD_9876);
     let dump_at: Option<usize> = args
         .iter()
         .position(|a| a == "--dump")
@@ -101,7 +108,9 @@ fn main() {
     let empty = Dictionary::default();
     let mut text = Vec::new();
     for i in 0..3000 {
-        text.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+        text.extend_from_slice(
+            format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+        );
     }
     text.extend((0..4000u32).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8));
     let mut n_seed = 0;
@@ -137,7 +146,10 @@ fn main() {
     );
 
     // ---- campaign ----------------------------------------------------------------------
-    let opts = DecompressOptions { threads: 1, ..Default::default() };
+    let opts = DecompressOptions {
+        threads: 1,
+        ..Default::default()
+    };
     let mut rng = Rng(seed0 | 1);
     let mut tally = Tally::default();
     let mut chunk_tally = Tally::default();
@@ -173,7 +185,11 @@ fn main() {
             Err(_) => {
                 tally.panic += 1;
                 if failures.len() < 16 {
-                    failures.push((idx, seeds[idx].0.clone(), format!("container panic: {mutation}")));
+                    failures.push((
+                        idx,
+                        seeds[idx].0.clone(),
+                        format!("container panic: {mutation}"),
+                    ));
                 }
             }
         }
@@ -182,7 +198,11 @@ fn main() {
             Err(_) => {
                 chunk_tally.panic += 1;
                 if failures.len() < 16 {
-                    failures.push((idx, seeds[idx].0.clone(), format!("chunk panic: {mutation}")));
+                    failures.push((
+                        idx,
+                        seeds[idx].0.clone(),
+                        format!("chunk panic: {mutation}"),
+                    ));
                 }
             }
         }
@@ -190,28 +210,42 @@ fn main() {
             if cases as usize == n {
                 let path = std::env::temp_dir().join(format!("fuzz-case-{n}.bin"));
                 std::fs::write(&path, &buf).expect("dump");
-                println!("dumped case {n} ({} bytes) -> {}", buf.len(), path.display());
+                println!(
+                    "dumped case {n} ({} bytes) -> {}",
+                    buf.len(),
+                    path.display()
+                );
                 return;
             }
         }
     }
 
     let secs = start.elapsed().as_secs_f64();
-    println!("\n=== fuzz_decode: {cases} cases in {secs:.1}s ({:.0}/s), seed {seed0:#x} ===", cases as f64 / secs);
+    println!(
+        "\n=== fuzz_decode: {cases} cases in {secs:.1}s ({:.0}/s), seed {seed0:#x} ===",
+        cases as f64 / secs
+    );
     println!(
         "container: ok {} err {} PANIC {}   max out {} B, max expansion {:.1}x",
         tally.ok, tally.err, tally.panic, tally.max_out, tally.max_ratio
     );
     println!(
         "chunk    : ok {} err {} PANIC {}   max out {} B, max expansion {:.1}x",
-        chunk_tally.ok, chunk_tally.err, chunk_tally.panic, chunk_tally.max_out, chunk_tally.max_ratio
+        chunk_tally.ok,
+        chunk_tally.err,
+        chunk_tally.panic,
+        chunk_tally.max_out,
+        chunk_tally.max_ratio
     );
     println!("slowest single case: {:.1} us  [{worst_case}]", worst_us);
     for (idx, name, what) in &failures {
         println!("  FAIL seed {idx} ({name}): {what}");
     }
     if tally.panic + chunk_tally.panic > 0 {
-        eprintln!("\n{} panics - decoder must return Err on corrupt input", tally.panic + chunk_tally.panic);
+        eprintln!(
+            "\n{} panics - decoder must return Err on corrupt input",
+            tally.panic + chunk_tally.panic
+        );
         std::process::exit(1);
     }
     println!("\nno panics: every corrupt input returned Ok or Err");
@@ -257,7 +291,11 @@ fn mutate(buf: &mut Vec<u8>, rng: &mut Rng, seeds: &[(String, Vec<u8>)]) -> Stri
             // Overwrite a length-ish field with a huge little-endian value: the classic
             // "declared size" bomb.
             let i = rng.below(buf.len().saturating_sub(8).max(1));
-            let v = if rng.next() & 1 == 0 { u64::MAX } else { 1u64 << (32 + rng.below(16)) };
+            let v = if rng.next() & 1 == 0 {
+                u64::MAX
+            } else {
+                1u64 << (32 + rng.below(16))
+            };
             let n = 8.min(buf.len() - i);
             buf[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
             format!("size field {v:#x} at {i}")

@@ -188,9 +188,17 @@ fn version_18_len_ctx_round_trips() {
     o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v18 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(fresh[hlen + 1], 23, "expected the v18-equivalent v23 context to win");
+    assert_eq!(
+        fresh[hlen + 1],
+        23,
+        "expected the v18-equivalent v23 context to win"
+    );
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v18 re-decode");
-    assert_eq!(back.as_slice(), want.as_slice(), "v18 fresh encode diverged");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v18 fresh encode diverged"
+    );
 }
 
 /// v19balanced_github.vdx exercises the three-class (short/medium/long) v19 context.
@@ -209,9 +217,17 @@ fn version_19_three_class_ctx_round_trips() {
     o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v19 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(fresh[hlen + 1], 24, "expected the v19-equivalent v24 context to win");
+    assert_eq!(
+        fresh[hlen + 1],
+        24,
+        "expected the v19-equivalent v24 context to win"
+    );
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v19 re-decode");
-    assert_eq!(back.as_slice(), want.as_slice(), "v19 fresh encode diverged");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v19 fresh encode diverged"
+    );
 }
 
 /// v20fse_text256k.vdx pins the experimental tANS/FSE literal backend (backend tag 5,
@@ -222,7 +238,11 @@ fn version_20_fse_literals_still_decode() {
     let file = include_bytes!("data/v20fse_text256k.vdx");
     let want = include_bytes!("data/fixture_text256k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v20 FSE decode");
-    assert_eq!(back.as_slice(), want.as_slice(), "v20 FSE round trip diverged");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v20 FSE round trip diverged"
+    );
 }
 
 /// v21fseblocks_text256k.vdx pins block-adaptive FSE literals (backend tag 6, chunk
@@ -232,7 +252,11 @@ fn version_21_block_fse_literals_still_decode() {
     let file = include_bytes!("data/v21fseblocks_text256k.vdx");
     let want = include_bytes!("data/fixture_text256k.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v21 block FSE decode");
-    assert_eq!(back.as_slice(), want.as_slice(), "v21 block FSE round trip diverged");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v21 block FSE round trip diverged"
+    );
 }
 
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
@@ -246,5 +270,9 @@ fn container_v1_full_header_still_decodes() {
     assert_eq!(u16::from_le_bytes([file[4], file[5]]), 1);
     let want = include_bytes!("data/fixture.bin");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v1 container decode");
-    assert_eq!(back.as_slice(), want.as_slice(), "v1 container round trip diverged");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v1 container round trip diverged"
+    );
 }

@@ -1,4 +1,4 @@
-﻿use std::env;
+use std::env;
 use std::fs;
 use std::io;
 
@@ -10,7 +10,10 @@ fn main() -> io::Result<()> {
     }
     if args[1] == "c" {
         let data = fs::read(&args[2])?;
-        let mem = args.get(4).and_then(|value| value.parse().ok()).unwrap_or(16);
+        let mem = args
+            .get(4)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(16);
         let out = photon_web::compress_with_mem(&data, mem);
         fs::write(&args[3], &out)?;
         eprintln!(
@@ -21,9 +24,8 @@ fn main() -> io::Result<()> {
         );
     } else {
         let data = fs::read(&args[2])?;
-        let out = photon_web::decompress(&data).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"))
-        })?;
+        let out = photon_web::decompress(&data)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))?;
         fs::write(&args[3], &out)?;
     }
     Ok(())

@@ -13,8 +13,7 @@ use clap::Args;
 const ZSTD_URL: &str =
     "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip";
 const ZSTD_SHA256: &str = "acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9";
-const WINRAR_URL: &str =
-    "https://www.win-rar.com/fileadmin/winrar-versions/winrar-x64-711.exe";
+const WINRAR_URL: &str = "https://www.win-rar.com/fileadmin/winrar-versions/winrar-x64-711.exe";
 const WINRAR_SHA256: &str = "9a266e4fcc51599d067973e962a077972339cd5cdf97ba2b6b8f8da93697905c";
 
 #[derive(Args)]
@@ -50,13 +49,21 @@ pub fn run(args: ToolsArgs) -> Result<()> {
 
     let zstd = discover_zstd();
     match &zstd {
-        Some(path) => println!(" zstd             ok  {}\n                       {}", path.display(), version_of(path, &["--version"])),
+        Some(path) => println!(
+            " zstd             ok  {}\n                       {}",
+            path.display(),
+            version_of(path, &["--version"])
+        ),
         None => println!(" zstd             missing"),
     }
 
     let rar = discover_rar();
     match &rar {
-        Some(path) => println!(" WinRAR           ok  {}\n                       {}", path.display(), version_of(path, &["-?"])),
+        Some(path) => println!(
+            " WinRAR           ok  {}\n                       {}",
+            path.display(),
+            version_of(path, &["-?"])
+        ),
         None => println!(" WinRAR           missing"),
     }
 
@@ -71,7 +78,9 @@ pub fn run(args: ToolsArgs) -> Result<()> {
 
     if args.download {
         if zstd.is_none() || rar.is_none() {
-            println!("\nSome tools are still missing. For WinRAR, run the downloaded installer once:");
+            println!(
+                "\nSome tools are still missing. For WinRAR, run the downloaded installer once:"
+            );
             println!("  {}", root.join("winrar-x64-711.exe").display());
         }
     } else if zstd.is_none() || rar.is_none() {
@@ -179,7 +188,11 @@ fn version_of(path: &Path, args: &[&str]) -> String {
     match Command::new(path).args(args).output() {
         Ok(output) => {
             let text = String::from_utf8_lossy(&output.stdout);
-            let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+            let line = text
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("")
+                .trim();
             if line.is_empty() {
                 "version check ran".into()
             } else {
@@ -221,8 +234,7 @@ fn download_winrar(root: &Path) -> Result<()> {
 fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("open {}", path.display()))?;
+    let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 << 10];
     loop {
@@ -257,7 +269,13 @@ fn download(url: &str, destination: &Path) -> Result<()> {
             destination.display().to_string().replace('\'', "''")
         );
         let status = Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
             .status()
             .context("download with curl and PowerShell both failed")?;
         if !status.success() {
@@ -285,7 +303,13 @@ fn extract_zip(archive: &Path, destination: &Path) -> Result<()> {
             destination.display().to_string().replace('\'', "''")
         );
         let status = Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
             .status()
             .context("extract with tar and PowerShell both failed")?;
         if !status.success() {

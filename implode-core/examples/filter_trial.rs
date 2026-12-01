@@ -9,7 +9,9 @@ use implode_core::pipeline::generic::GenericTextBinaryPipeline;
 use implode_core::Mode;
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "corpus/text/all.bin".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "corpus/text/all.bin".into());
     let data = std::fs::read(&path).expect("read file");
     let dict = Dictionary::load(0, &[]).unwrap();
     let pipe = GenericTextBinaryPipeline::new(0);
@@ -78,7 +80,10 @@ fn main() {
     let best = rows.iter().map(|(_, n)| *n).min().unwrap();
     for (name, n) in &rows {
         let mark = if *n == best { " <= best" } else { "" };
-        println!("{name:12} {n:>9}  ({:.4}){mark}", *n as f64 / data.len() as f64);
+        println!(
+            "{name:12} {n:>9}  ({:.4}){mark}",
+            *n as f64 / data.len() as f64
+        );
     }
     println!("{}: {} bytes", path, data.len());
 }

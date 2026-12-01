@@ -127,7 +127,10 @@ impl LdmConfig {
             return LdmConfig::OFF;
         }
         let l = (level.min(9) as u32).min(9);
-        LdmConfig { min_match: self.min_match + l * 8, ..self }
+        LdmConfig {
+            min_match: self.min_match + l * 8,
+            ..self
+        }
     }
 }
 
@@ -154,7 +157,14 @@ impl<'a> Ldm<'a> {
     /// structure rather than a fully built index.
     pub fn new(data: &'a [u8], data_start: usize, data_end: usize, cfg: LdmConfig) -> Ldm<'a> {
         let bits = cfg.hash_bits.clamp(10, 24);
-        let mut ldm = Ldm { data, start: data_start, end: data_end, table: vec![0u32; 1 << bits], high: 0, cfg };
+        let mut ldm = Ldm {
+            data,
+            start: data_start,
+            end: data_end,
+            table: vec![0u32; 1 << bits],
+            high: 0,
+            cfg,
+        };
         ldm.seed();
         ldm
     }
@@ -235,7 +245,10 @@ impl<'a> Ldm<'a> {
         let max_len = (self.end - pos).min(crate::entropy::rans::MAX_MATCH_LEN as usize);
         let len = compare(&self.data, pos, cand, max_len);
         if len >= self.cfg.min_match {
-            Some(Match { offset: off as u32, len })
+            Some(Match {
+                offset: off as u32,
+                len,
+            })
         } else {
             None
         }
@@ -347,7 +360,10 @@ mod tests {
         data[..50_000].copy_from_slice(&block);
         data[150_000..200_000].copy_from_slice(&block);
 
-        let cfg = LdmConfig { min_match: 64, ..LdmConfig::for_mode(crate::Mode::Neutron, 0) };
+        let cfg = LdmConfig {
+            min_match: 64,
+            ..LdmConfig::for_mode(crate::Mode::Neutron, 0)
+        };
         let mut ldm = Ldm::new(&data, 0, data.len(), cfg);
         // A single-slot table can lose the right candidate to a hash collision or a grid
         // residue, so the assertion is that a *sweep* finds it — which is what a parse
@@ -371,20 +387,35 @@ mod tests {
         let mut data = vec![0u8; 100_000];
         data[..40_000].copy_from_slice(&block);
         data[60_000..100_000].copy_from_slice(&block);
-        let cfg = LdmConfig { min_match: 64, step: 1, ..LdmConfig::for_mode(crate::Mode::Neutron, 0) };
+        let cfg = LdmConfig {
+            min_match: 64,
+            step: 1,
+            ..LdmConfig::for_mode(crate::Mode::Neutron, 0)
+        };
         let mut ldm = Ldm::new(&data, 0, data.len(), cfg);
         // Nothing has been indexed yet, so a probe has no history and must say so rather
         // than invent one.
-        assert!(ldm.find(90_000).is_none(), "probing past the frontier must not invent a candidate");
-        assert!(ldm.best_in(60_000, 61_000).is_some(), "advancing the frontier must make the prefix searchable");
-        let m = ldm.find(90_000).expect("after advance_to the prefix is indexed");
+        assert!(
+            ldm.find(90_000).is_none(),
+            "probing past the frontier must not invent a candidate"
+        );
+        assert!(
+            ldm.best_in(60_000, 61_000).is_some(),
+            "advancing the frontier must make the prefix searchable"
+        );
+        let m = ldm
+            .find(90_000)
+            .expect("after advance_to the prefix is indexed");
         assert!(m.len >= 200, "got {}", m.len);
     }
 
     #[test]
     fn short_matches_are_rejected() {
         let data = b"aaaaaaaaaaaaaaaaaaaa".to_vec();
-        let cfg = LdmConfig { min_match: 64, ..LdmConfig::for_mode(crate::Mode::Neutron, 0) };
+        let cfg = LdmConfig {
+            min_match: 64,
+            ..LdmConfig::for_mode(crate::Mode::Neutron, 0)
+        };
         let mut ldm = Ldm::new(&data, 0, data.len(), cfg);
         ldm.advance_to(10);
         assert!(ldm.find(10).is_none(), "20 bytes is below min_match 64");
@@ -403,10 +434,17 @@ mod tests {
     #[test]
     fn size_threshold_disables_ldm() {
         let cfg = LdmConfig::for_mode(crate::Mode::Balanced, 0);
-        assert!(!cfg.resolve(1 << 20, 0).enabled, "1 MiB should be below the threshold");
+        assert!(
+            !cfg.resolve(1 << 20, 0).enabled,
+            "1 MiB should be below the threshold"
+        );
         assert!(cfg.resolve(16 << 20, 0).enabled, "16 MiB should enable LDM");
         // Fast mode never enables it.
-        assert!(!LdmConfig::for_mode(crate::Mode::Fast, 0).resolve(64 << 20, 0).enabled);
+        assert!(
+            !LdmConfig::for_mode(crate::Mode::Fast, 0)
+                .resolve(64 << 20, 0)
+                .enabled
+        );
     }
 
     #[test]
@@ -415,7 +453,11 @@ mod tests {
         for i in 0..300_000u32 {
             data[i as usize] = (i % 97) as u8;
         }
-        let cfg = LdmConfig { min_match: 48, step: 4, ..LdmConfig::for_mode(crate::Mode::Neutron, 0) };
+        let cfg = LdmConfig {
+            min_match: 48,
+            step: 4,
+            ..LdmConfig::for_mode(crate::Mode::Neutron, 0)
+        };
         let mut ldm = Ldm::new(&data, 0, data.len(), cfg);
         // Walk the frontier the way a parse does, and check a match is available all along
         // it rather than only where the data happens to be sampled.
@@ -434,7 +476,11 @@ mod tests {
         let mut data = vec![0u8; 200_000];
         data[..50_000].copy_from_slice(&block);
         data[150_000..200_000].copy_from_slice(&block);
-        let cfg = LdmConfig { min_match: 32, window: 1000, ..LdmConfig::for_mode(crate::Mode::Balanced, 0) };
+        let cfg = LdmConfig {
+            min_match: 32,
+            window: 1000,
+            ..LdmConfig::for_mode(crate::Mode::Balanced, 0)
+        };
         let mut ldm = Ldm::new(&data, 0, data.len(), cfg);
         ldm.advance_to(150_000);
         // The only source is 150_000 back, which is far outside the 1000 byte window.

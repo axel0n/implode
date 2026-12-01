@@ -124,7 +124,12 @@ impl Dictionary {
             other => {
                 // Unknown id: an empty dictionary still decodes correctly, it just does
                 // not help. `load` reports the miss; here we stay total.
-                Dictionary { id: other, payload: Vec::new(), fingerprint: 0, corpus_bytes: 0 }
+                Dictionary {
+                    id: other,
+                    payload: Vec::new(),
+                    fingerprint: 0,
+                    corpus_bytes: 0,
+                }
             }
         }
     }
@@ -135,7 +140,12 @@ impl Dictionary {
     /// by id — that is how Voidex will ship per-content-type dictionaries.
     pub fn load(id: u32, extra: &[(u32, Vec<u8>)]) -> Result<Dictionary> {
         if id == NO_DICT {
-            return Ok(Dictionary { id, payload: Vec::new(), fingerprint: 0, corpus_bytes: 0 });
+            return Ok(Dictionary {
+                id,
+                payload: Vec::new(),
+                fingerprint: 0,
+                corpus_bytes: 0,
+            });
         }
         if let Some((_, p)) = extra.iter().find(|(i, _)| *i == id) {
             return Ok(Dictionary {
@@ -157,7 +167,10 @@ impl Dictionary {
             return Err(format_err("dictionary file is truncated"));
         }
         if b[0..4] != DICT_MAGIC {
-            return Err(format_err(format!("not a dictionary file: bad magic {:?}", &b[0..4])));
+            return Err(format_err(format!(
+                "not a dictionary file: bad magic {:?}",
+                &b[0..4]
+            )));
         }
         let version = u16::from_le_bytes([b[4], b[5]]);
         if version > DICT_VERSION {
@@ -175,9 +188,16 @@ impl Dictionary {
         }
         let payload = b[DICT_HEADER_LEN..DICT_HEADER_LEN + len].to_vec();
         if crate::checksum::xxh64(&payload) != fingerprint {
-            return Err(format_err("dictionary fingerprint mismatch: file is corrupt"));
+            return Err(format_err(
+                "dictionary fingerprint mismatch: file is corrupt",
+            ));
         }
-        Ok(Dictionary { id, payload, fingerprint, corpus_bytes })
+        Ok(Dictionary {
+            id,
+            payload,
+            fingerprint,
+            corpus_bytes,
+        })
     }
 
     /// Serialise to the `VDXD` file format.
@@ -233,7 +253,12 @@ pub struct TrainConfig {
 
 impl Default for TrainConfig {
     fn default() -> Self {
-        TrainConfig { target_size: 64 * 1024, min_ngram: 4, max_ngram: 48, min_docs: 2 }
+        TrainConfig {
+            target_size: 64 * 1024,
+            min_ngram: 4,
+            max_ngram: 48,
+            min_docs: 2,
+        }
     }
 }
 
@@ -358,7 +383,9 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
         let sb = score(b.1, b.0.len());
         // Ties break towards the *shorter* n-gram: it is more likely to fit the last few
         // bytes of the budget, and equal score means equal expected value either way.
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal).then(a.0.len().cmp(&b.0.len()))
+        sb.partial_cmp(&sa)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.len().cmp(&b.0.len()))
     });
 
     // Step 3: greedy selection, skipping n-grams already covered by a selected one.
@@ -387,7 +414,9 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
         h
     };
     let fresh_windows = |w: &[u8], covered: &std::collections::HashSet<u64>| -> usize {
-        w.windows(COVER_KEY).filter(|k| !covered.contains(&hash8(k))).count()
+        w.windows(COVER_KEY)
+            .filter(|k| !covered.contains(&hash8(k)))
+            .count()
     };
 
     for (w, _) in picks {
@@ -419,7 +448,13 @@ pub fn train(corpus: &[Vec<u8>], cfg: TrainConfig) -> TrainReport {
         selected += 1;
     }
 
-    TrainReport { payload, candidates, selected, corpus_bytes, relaxed }
+    TrainReport {
+        payload,
+        candidates,
+        selected,
+        corpus_bytes,
+        relaxed,
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -456,10 +491,25 @@ pub const BUILTIN_RUST: &[u8] = include_bytes!("../dict/implode_rust.dict");
 /// Every dictionary this build can resolve by id, for `implode dict list`.
 pub fn builtins() -> Vec<(u32, &'static str, usize, &'static str)> {
     vec![
-        (DICT_TEXT, "text", BUILTIN_TEXT.len(), "structured text + source code"),
+        (
+            DICT_TEXT,
+            "text",
+            BUILTIN_TEXT.len(),
+            "structured text + source code",
+        ),
         (DICT_PROSE, "prose", BUILTIN_PROSE.len(), "English prose"),
-        (DICT_CODE, "code", BUILTIN_CODE.len(), "documentation + embedded code (128 KiB)"),
-        (DICT_RUST, "rust", BUILTIN_RUST.len(), "Rust source + TOML (128 KiB, fresh-gate trained)"),
+        (
+            DICT_CODE,
+            "code",
+            BUILTIN_CODE.len(),
+            "documentation + embedded code (128 KiB)",
+        ),
+        (
+            DICT_RUST,
+            "rust",
+            BUILTIN_RUST.len(),
+            "Rust source + TOML (128 KiB, fresh-gate trained)",
+        ),
     ]
 }
 
@@ -469,10 +519,26 @@ mod tests {
 
     #[test]
     fn builtins_are_present_and_sane() {
-        assert!(BUILTIN_TEXT.len() >= 16 * 1024, "text dict too small: {}", BUILTIN_TEXT.len());
-        assert!(BUILTIN_PROSE.len() >= 16 * 1024, "prose dict too small: {}", BUILTIN_PROSE.len());
-        assert!(BUILTIN_CODE.len() >= 64 * 1024, "code dict too small: {}", BUILTIN_CODE.len());
-        assert!(BUILTIN_RUST.len() >= 64 * 1024, "rust dict too small: {}", BUILTIN_RUST.len());
+        assert!(
+            BUILTIN_TEXT.len() >= 16 * 1024,
+            "text dict too small: {}",
+            BUILTIN_TEXT.len()
+        );
+        assert!(
+            BUILTIN_PROSE.len() >= 16 * 1024,
+            "prose dict too small: {}",
+            BUILTIN_PROSE.len()
+        );
+        assert!(
+            BUILTIN_CODE.len() >= 64 * 1024,
+            "code dict too small: {}",
+            BUILTIN_CODE.len()
+        );
+        assert!(
+            BUILTIN_RUST.len() >= 64 * 1024,
+            "rust dict too small: {}",
+            BUILTIN_RUST.len()
+        );
         for (id, name, len, _) in builtins() {
             let d = Dictionary::builtin(id);
             assert_eq!(d.payload.len(), len);
@@ -505,7 +571,10 @@ mod tests {
     fn load_reports_unknown_ids() {
         assert!(Dictionary::load(DICT_TEXT, &[]).is_ok());
         assert!(Dictionary::load(NO_DICT, &[]).is_ok());
-        assert!(matches!(Dictionary::load(0xDEAD_BEEF, &[]), Err(Error::UnknownDictionary(0xDEAD_BEEF))));
+        assert!(matches!(
+            Dictionary::load(0xDEAD_BEEF, &[]),
+            Err(Error::UnknownDictionary(0xDEAD_BEEF))
+        ));
         let extra = vec![(0xDEAD_BEEF, b"custom dict payload".to_vec())];
         let d = Dictionary::load(0xDEAD_BEEF, &extra).unwrap();
         assert_eq!(d.payload, b"custom dict payload");
@@ -522,7 +591,14 @@ mod tests {
             );
             corpus.push(doc.into_bytes());
         }
-        let rep = train(&corpus, TrainConfig { target_size: 4096, min_docs: 5, ..Default::default() });
+        let rep = train(
+            &corpus,
+            TrainConfig {
+                target_size: 4096,
+                min_docs: 5,
+                ..Default::default()
+            },
+        );
         assert!(!rep.payload.is_empty());
         assert!(rep.payload.len() <= 4096);
         assert!(rep.candidates > 0);
@@ -544,7 +620,13 @@ mod tests {
         assert!(rep.relaxed.is_some());
         // Identical documents.
         let corpus = vec![b"aaaa bbbb cccc dddd".to_vec(); 8];
-        let rep = train(&corpus, TrainConfig { target_size: 1024, ..Default::default() });
+        let rep = train(
+            &corpus,
+            TrainConfig {
+                target_size: 1024,
+                ..Default::default()
+            },
+        );
         assert!(!rep.payload.is_empty());
     }
 }

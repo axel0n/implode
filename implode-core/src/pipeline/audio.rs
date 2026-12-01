@@ -51,7 +51,9 @@ pub struct AudioPipeline {
 impl AudioPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        AudioPipeline { level: level.min(9) }
+        AudioPipeline {
+            level: level.min(9),
+        }
     }
 }
 
@@ -117,7 +119,10 @@ mod tests {
         let data = pcm_ramp(8192);
         let a = p.prefilter(&data);
         let b = p.prefilter(&data);
-        assert_eq!(a, b, "the choice must be reproducible without the encoder's state");
+        assert_eq!(
+            a, b,
+            "the choice must be reproducible without the encoder's state"
+        );
     }
 
     #[test]

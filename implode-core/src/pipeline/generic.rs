@@ -39,13 +39,13 @@
 //! a symbol with no slot can never be encoded.
 
 use crate::dict::Dictionary;
+use crate::entropy::huffman::{deserialize_tables, serialize_tables, HuffmanBitReader};
 use crate::entropy::{
     Backend, BitReader, BitWriter, HuffmanCodec, Model, RansDecoder, RansEncoder, MAX_MATCH_LEN,
 };
-use crate::entropy::huffman::{deserialize_tables, serialize_tables, HuffmanBitReader};
 use crate::filters::{read_filter_header, write_filter_header, Filter};
 use crate::lz::ldm::{Ldm, LdmConfig};
-use crate::lz::{Match, MatchConfig, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
+use crate::lz::{Match, MatchConfig, MatchFinder, MatchFinderBase, MultiHashMatchFinder, Parse};
 use crate::{Error, Mode, Result};
 use rayon::prelude::*;
 
@@ -155,10 +155,10 @@ const CHUNK_VERSION_MIX3: u8 = 15;
 
 /// Adaptive offset low-nibble stream (v16).
 const CHUNK_VERSION_LOW: u8 = 16;
-    /// Chunk version that adds the `Deint` (UTF-16 plane split) wrapper and the
-    /// plain prefix split (tag 11). Old chunks stay decodable; the version
-    /// guards below reject these filters on older chunks.
-    pub const CHUNK_VERSION_DEINT: u8 = 17;
+/// Chunk version that adds the `Deint` (UTF-16 plane split) wrapper and the
+/// plain prefix split (tag 11). Old chunks stay decodable; the version
+/// guards below reject these filters on older chunks.
+pub const CHUNK_VERSION_DEINT: u8 = 17;
 /// Version written when adaptive length/offset streams are used (v12).
 const CHUNK_VERSION_ADAPT2: u8 = 12;
 /// Version written when adaptive literals use the richer exact-previous-byte context (v13).
@@ -300,7 +300,10 @@ pub fn len_base(code: usize) -> u32 {
 /// Map a match length in `3..=MAX_MATCH_LEN` to its length code (current ladder).
 #[inline]
 pub fn len_code(len: u32) -> usize {
-    debug_assert!((3..=MAX_MATCH_LEN).contains(&len), "length {len} out of range");
+    debug_assert!(
+        (3..=MAX_MATCH_LEN).contains(&len),
+        "length {len} out of range"
+    );
     if len <= LEN_DIRECT_MAX {
         return (len - 3) as usize;
     }
@@ -332,7 +335,9 @@ pub fn len_decode(code: usize, extra: u32) -> Result<u32> {
 pub fn len_decode_v(code: usize, extra: u32, v3: bool, v7: bool) -> Result<u32> {
     if v7 {
         if code >= LEN_ALPHABET {
-            return Err(Error::CorruptStream("match length code out of range".into()));
+            return Err(Error::CorruptStream(
+                "match length code out of range".into(),
+            ));
         }
         // v7 direct longs need no extra bits; codes below are identical to v3.
         if code >= LEN_LONG_FIRST_CODE {
@@ -344,10 +349,14 @@ pub fn len_decode_v(code: usize, extra: u32, v3: bool, v7: bool) -> Result<u32> 
         }
     } else if v3 {
         if code >= LEN_ALPHABET_V3 {
-            return Err(Error::CorruptStream("match length code out of range".into()));
+            return Err(Error::CorruptStream(
+                "match length code out of range".into(),
+            ));
         }
     } else if code >= LEN_ALPHABET_V1 {
-        return Err(Error::CorruptStream("match length code out of range".into()));
+        return Err(Error::CorruptStream(
+            "match length code out of range".into(),
+        ));
     }
     let eb = if v7 {
         len_extra_bits(code)
@@ -357,7 +366,9 @@ pub fn len_decode_v(code: usize, extra: u32, v3: bool, v7: bool) -> Result<u32> 
         len_extra_bits_v1(code)
     };
     if eb > 0 && extra >= (1u32 << eb) {
-        return Err(Error::CorruptStream("match length extra bits out of range".into()));
+        return Err(Error::CorruptStream(
+            "match length extra bits out of range".into(),
+        ));
     }
     let base = if v7 {
         len_base(code)
@@ -493,7 +504,9 @@ pub fn off_decode(code: usize, low: u32, extra: u32) -> Result<u32> {
     }
     let eb = off_extra_bits(code);
     if eb > 0 && extra >= (1u32 << eb) {
-        return Err(Error::CorruptStream("offset extra bits out of range".into()));
+        return Err(Error::CorruptStream(
+            "offset extra bits out of range".into(),
+        ));
     }
     if low >= (1 << OFF_LOW_BITS) {
         return Err(Error::CorruptStream("offset low bits out of range".into()));
@@ -583,7 +596,15 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
             true,
         ),
     };
-    ParseParams { mz, ldm, filter: Filter::None, lit_ctx_bits, two_pass, level: level.min(9), threads: 0 }
+    ParseParams {
+        mz,
+        ldm,
+        filter: Filter::None,
+        lit_ctx_bits,
+        two_pass,
+        level: level.min(9),
+        threads: 0,
+    }
 }
 
 // =======================================================================================
@@ -748,7 +769,15 @@ impl Hist {
     /// buffer. Threading them as updated state instead would let the three sites
     /// drift, which is a silent stream corruption.
     #[inline]
-    fn add(&mut self, s: &Seq, bits: u32, b1: u8, b2: u8, prev_was_lit: &mut bool, prev_off: &mut u32) {
+    fn add(
+        &mut self,
+        s: &Seq,
+        bits: u32,
+        b1: u8,
+        b2: u8,
+        prev_was_lit: &mut bool,
+        prev_off: &mut u32,
+    ) {
         match *s {
             Seq::Lit(b) => {
                 let ctx = lit_ctx(bits, *prev_was_lit, b1, b2);
@@ -794,7 +823,8 @@ impl Hist {
                 self.off_low[low as usize] += 1;
                 *prev_off = off;
                 *prev_was_lit = false;
-            }        }
+            }
+        }
     }
 
     #[inline]
@@ -810,15 +840,15 @@ impl Hist {
 /// Character class of a byte for literal contexts (idea 81).
 const fn lit_class(b: u8) -> u8 {
     match b {
-        0x20 => 0,                                       // space
-        0x0A | 0x0D => 1,                               // newline
-        b'a'..=b'z' => 2,                               // lowercase
-        b'A'..=b'Z' => 3,                               // uppercase
-        b'0'..=b'9' => 4,                               // digit
-        b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'-' | b'(' | b')'
-        | b'[' | b']' | b'/' => 5,                      // punctuation
-        0x21..=0x7E => 6,                               // other printable
-        _ => 7,                                         // control / high byte
+        0x20 => 0,        // space
+        0x0A | 0x0D => 1, // newline
+        b'a'..=b'z' => 2, // lowercase
+        b'A'..=b'Z' => 3, // uppercase
+        b'0'..=b'9' => 4, // digit
+        b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'-' | b'(' | b')' | b'['
+        | b']' | b'/' => 5, // punctuation
+        0x21..=0x7E => 6, // other printable
+        _ => 7,           // control / high byte
     }
 }
 
@@ -846,8 +876,16 @@ pub fn lit_ctx_legacy(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u
         return 0;
     }
     if bits <= 4 {
-        let from_byte = if bits >= 2 { (prev_byte as usize) >> (9 - bits) } else { 0 };
-        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        let from_byte = if bits >= 2 {
+            (prev_byte as usize) >> (9 - bits)
+        } else {
+            0
+        };
+        let from_flag = if prev_was_lit {
+            1usize << (bits - 1)
+        } else {
+            0
+        };
         return from_byte | from_flag;
     }
     let flag = if prev_was_lit { 1usize } else { 0 };
@@ -877,7 +915,11 @@ pub fn lit_ctx(bits: u32, prev_was_lit: bool, prev_byte: u8, prev_prev: u8) -> u
         let from_class = if bits >= 2 { cls >> (4 - bits) } else { 0 };
         // Token-kind flag is load-bearing: dropping it (flag ablation, 2026-09-30)
         // was worse on every compressible corpus (neutron repetitive +14%).
-        let from_flag = if prev_was_lit { 1usize << (bits - 1) } else { 0 };
+        let from_flag = if prev_was_lit {
+            1usize << (bits - 1)
+        } else {
+            0
+        };
         return from_class | from_flag;
     }
     let flag = if prev_was_lit { 1usize } else { 0 };
@@ -966,7 +1008,11 @@ impl Models {
         // Order-1 offset prices: the expected cost of coding a distance under the
         // context-marginal distribution. A far better estimate than any single
         // context's price, and it is what the optimal parser should price against.
-        let off_totals: Vec<u64> = h.off.iter().map(|o| o.iter().map(|&c| c as u64).sum()).collect();
+        let off_totals: Vec<u64> = h
+            .off
+            .iter()
+            .map(|o| o.iter().map(|&c| c as u64).sum())
+            .collect();
         let grand: u64 = off_totals.iter().sum();
         let mut off_models = Vec::with_capacity(OFF_CTX_ROWS);
         let mut price_off_avg = vec![0f64; OFF_ALPHABET];
@@ -1058,9 +1104,7 @@ impl Models {
     #[inline]
     fn price_off(&self, off: u32) -> f64 {
         let (code, low, _) = off_encode(off);
-        self.price_off_avg[code]
-            + self.price_off_low[low as usize]
-            + off_extra_bits(code) as f64
+        self.price_off_avg[code] + self.price_off_low[low as usize] + off_extra_bits(code) as f64
     }
 
     #[inline]
@@ -1121,7 +1165,11 @@ pub struct ChunkResult {
 impl GenericTextBinaryPipeline {
     /// A pipeline at the given level within a mode.
     pub fn new(level: u8) -> Self {
-        GenericTextBinaryPipeline { level, threads: 1, lit_ctx_override: None }
+        GenericTextBinaryPipeline {
+            level,
+            threads: 1,
+            lit_ctx_override: None,
+        }
     }
 
     /// Compress one chunk.
@@ -1168,8 +1216,12 @@ impl GenericTextBinaryPipeline {
         {
             let mut best: Option<ChunkResult> = None;
             for bits in [4u32, 6, 8] {
-                let r = self.compress_chunk_bits(data, dict, mode, total, filter.clone(), Some(bits))?;
-                if best.as_ref().is_none_or(|b| r.payload.len() < b.payload.len()) {
+                let r =
+                    self.compress_chunk_bits(data, dict, mode, total, filter.clone(), Some(bits))?;
+                if best
+                    .as_ref()
+                    .is_none_or(|b| r.payload.len() < b.payload.len())
+                {
                     best = Some(r);
                 }
             }
@@ -1193,8 +1245,7 @@ impl GenericTextBinaryPipeline {
         // GHCN's fixed 270-byte weather records prefer 44/64 over L4's global 128:
         // 494,039 B at 3.2 s, still beating zstd -22 (494,310), while depth 128 is
         // noticeably worse on this shape. Keep this to L4 where it was measured.
-        if matches!(mode, Mode::Neutron | Mode::Hadron) && self.level >= 2 && is_270_record(data)
-        {
+        if matches!(mode, Mode::Neutron | Mode::Hadron) && self.level >= 2 && is_270_record(data) {
             // GHCN's 270-byte weather records prefer 44/64 over the global L4 depth.
             params.mz.depth = 44;
             params.mz.nice_len = 64;
@@ -1206,7 +1257,11 @@ impl GenericTextBinaryPipeline {
         if data.is_empty() {
             return Ok(ChunkResult {
                 payload: stored_payload(data),
-                stats: Stats { stored_raw: true, coded_bytes: 2, ..Default::default() },
+                stats: Stats {
+                    stored_raw: true,
+                    coded_bytes: 2,
+                    ..Default::default()
+                },
                 flag_bits: 0,
             });
         }
@@ -1239,8 +1294,10 @@ impl GenericTextBinaryPipeline {
                 None
             } else {
                 let prefix_end = (start + PROVISIONAL_PREFIX).min(buf.len());
-                provisional =
-                    Models::build(&estimate_hist(&buf[..prefix_end], start, &params), &dict.payload);
+                provisional = Models::build(
+                    &estimate_hist(&buf[..prefix_end], start, &params),
+                    &dict.payload,
+                );
                 Some(&provisional)
             };
             let dt_hist = t_hist.elapsed();
@@ -1262,9 +1319,24 @@ impl GenericTextBinaryPipeline {
 
         let move_bits = chunk_move_bits();
         let t_enc = std::time::Instant::now();
-        let streams =
-            encode(&seqs, &models, params.lit_ctx_bits, &buf, start, &mut stats, mode, move_bits)?;
-        let mut payload = assemble(&streams, &models, &params, seqs.len(), data.len(), dict.payload.len());
+        let streams = encode(
+            &seqs,
+            &models,
+            params.lit_ctx_bits,
+            &buf,
+            start,
+            &mut stats,
+            mode,
+            move_bits,
+        )?;
+        let mut payload = assemble(
+            &streams,
+            &models,
+            &params,
+            seqs.len(),
+            data.len(),
+            dict.payload.len(),
+        );
         // --- Q2: cheap model refit ---------------------------------------------
         // The DP scored its sequences against models built from a *greedy estimate*.
         // Re-encoding the same sequences against models built from what the DP actually
@@ -1297,14 +1369,25 @@ impl GenericTextBinaryPipeline {
                 mode,
                 move_bits,
             )?;
-            let pl2 = assemble(&stm2, &m2, &params, seqs.len(), data.len(), dict.payload.len());
+            let pl2 = assemble(
+                &stm2,
+                &m2,
+                &params,
+                seqs.len(),
+                data.len(),
+                dict.payload.len(),
+            );
             if pl2.len() < payload.len() {
                 q2_gain = (payload.len() - pl2.len()) as f64 / payload.len() as f64;
                 stats = st2;
                 payload = pl2;
             }
             if std::env::var("IMPLODE_Q3_TRACE").is_ok() {
-                eprintln!("q2 refit: {:.3}% (payload {} B)", q2_gain * 100.0, payload.len());
+                eprintln!(
+                    "q2 refit: {:.3}% (payload {} B)",
+                    q2_gain * 100.0,
+                    payload.len()
+                );
             }
         }
         // --- iterated parse (Q3), neutron only ---------------------------------
@@ -1400,8 +1483,16 @@ impl GenericTextBinaryPipeline {
                 let s = parse(&buf, start, &params, mode, Some(&m));
                 let mut st = Stats::default();
                 collect_stats(&s, &mut st);
-                let stm =
-                    encode(&s, &m, params.lit_ctx_bits, &buf, start, &mut st, mode, move_bits)?;
+                let stm = encode(
+                    &s,
+                    &m,
+                    params.lit_ctx_bits,
+                    &buf,
+                    start,
+                    &mut st,
+                    mode,
+                    move_bits,
+                )?;
                 let pl = assemble(&stm, &m, &params, s.len(), data.len(), dict.payload.len());
                 let len = pl.len();
                 let gain = if best > 0 {
@@ -1445,8 +1536,16 @@ impl GenericTextBinaryPipeline {
         // Never grow the input. This is the spec's requirement for incompressible data and
         // the reason the benchmark suite includes a random corpus.
         if payload.len() >= data.len() {
-            let stats = Stats { stored_raw: true, coded_bytes: data.len() as u64 + 2, ..stats };
-            return Ok(ChunkResult { payload: stored_payload(data), stats, flag_bits: 0 });
+            let stats = Stats {
+                stored_raw: true,
+                coded_bytes: data.len() as u64 + 2,
+                ..stats
+            };
+            return Ok(ChunkResult {
+                payload: stored_payload(data),
+                stats,
+                flag_bits: 0,
+            });
         }
 
         let mut flag_bits = params.filter.flag_bits();
@@ -1456,7 +1555,11 @@ impl GenericTextBinaryPipeline {
         if matches!(mode, Mode::Neutron | Mode::Hadron) {
             flag_bits |= crate::format::flag::OPTIMAL_PARSE;
         }
-        Ok(ChunkResult { payload, stats, flag_bits })
+        Ok(ChunkResult {
+            payload,
+            stats,
+            flag_bits,
+        })
     }
 
     /// Decompress one chunk payload produced by [`Self::compress_chunk`].
@@ -1602,40 +1705,40 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
 /// sample's max run width if so. Free function (not a trait method) so unit
 /// tests can call it without a pipeline value.
 fn numbers_gate(probe: &[u8]) -> Option<u32> {
-        const MIN_DIGIT_FRAC: f64 = 0.02;
-        const MIN_AVG_RUN: f64 = 2.0;
-        if probe.is_empty() {
-            return None;
-        }
-        let mut digits = 0u64;
-        let mut runs = 0u64;
-        let mut max_run = 0u32;
-        let mut i = 0usize;
-        while i < probe.len() {
-            if probe[i].is_ascii_digit() {
-                let mut j = i + 1;
-                while j < probe.len() && probe[j].is_ascii_digit() {
-                    j += 1;
-                }
-                let len = (j - i) as u32;
-                digits += len as u64;
-                runs += 1;
-                max_run = max_run.max(len);
-                i = j;
-            } else {
-                i += 1;
+    const MIN_DIGIT_FRAC: f64 = 0.02;
+    const MIN_AVG_RUN: f64 = 2.0;
+    if probe.is_empty() {
+        return None;
+    }
+    let mut digits = 0u64;
+    let mut runs = 0u64;
+    let mut max_run = 0u32;
+    let mut i = 0usize;
+    while i < probe.len() {
+        if probe[i].is_ascii_digit() {
+            let mut j = i + 1;
+            while j < probe.len() && probe[j].is_ascii_digit() {
+                j += 1;
             }
-        }
-        if runs == 0 {
-            return None;
-        }
-        let frac = digits as f64 / probe.len() as f64;
-        let avg = digits as f64 / runs as f64;
-        if frac >= MIN_DIGIT_FRAC && avg >= MIN_AVG_RUN {
-            Some(max_run)
+            let len = (j - i) as u32;
+            digits += len as u64;
+            runs += 1;
+            max_run = max_run.max(len);
+            i = j;
         } else {
-            None
+            i += 1;
         }
+    }
+    if runs == 0 {
+        return None;
+    }
+    let frac = digits as f64 / probe.len() as f64;
+    let avg = digits as f64 / runs as f64;
+    if frac >= MIN_DIGIT_FRAC && avg >= MIN_AVG_RUN {
+        Some(max_run)
+    } else {
+        None
+    }
 }
 
 fn buf_of(filter: &Filter, data: &[u8], dict: &Dictionary) -> Vec<u8> {
@@ -1766,11 +1869,14 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
             // real parse takes cheap near ones â€” the models then misprice what
             // the DP actually does (measured: neutron rep â’14% at depth 2,
             // text neutral). Filtered data estimates shallow.
-            depth: params.mz.depth.min(if params.two_pass && params.filter.is_none() {
-                6
-            } else {
-                2
-            }),
+            depth: params
+                .mz
+                .depth
+                .min(if params.two_pass && params.filter.is_none() {
+                    6
+                } else {
+                    2
+                }),
             chain3: false,
             // No nice-length cutoff in the estimator: it must see the longest
             // matches to build faithful length/offset models. The cutoff lives
@@ -1813,7 +1919,12 @@ enum Kind {
 }
 
 /// Create the appropriate match finder for the given parse strategy.
-fn make_match_finder(buf: &[u8], start: usize, end: usize, cfg: MatchConfig) -> Box<dyn MatchFinderBase<'_> + '_> {
+fn make_match_finder(
+    buf: &[u8],
+    start: usize,
+    end: usize,
+    cfg: MatchConfig,
+) -> Box<dyn MatchFinderBase<'_> + '_> {
     match cfg.parse {
         Parse::MultiHash => {
             // Use MultiHashMatchFinder for multi-hash parsing
@@ -1965,7 +2076,11 @@ fn parse_greedy(
             // Read-only history tail before the span: matches may reach across
             // the boundary, but emission stays inside [ws, we), so stitching is
             // still exact. Rep state still resets per window (the decoder does).
-            let hist = if i == 0 { ws } else { ws.saturating_sub(PARALLEL_HISTORY).max(start) };
+            let hist = if i == 0 {
+                ws
+            } else {
+                ws.saturating_sub(PARALLEL_HISTORY).max(start)
+            };
             parse_greedy_range(buf, ws, we, hist, &wp, lazy, false, prices)
         })
         .collect::<Vec<_>>()
@@ -2044,7 +2159,9 @@ fn repair_window_reps(seqs: &mut [Seq], spans: &[(usize, usize)], start: usize) 
         }
         pos += match *s {
             Seq::Lit(_) => 1,
-            Seq::New(l, _) | Seq::Rep0(l) | Seq::Rep0Short(l) | Seq::Rep(_, l) | Seq::Ldm(l, _) => l as usize,
+            Seq::New(l, _) | Seq::Rep0(l) | Seq::Rep0Short(l) | Seq::Rep(_, l) | Seq::Ldm(l, _) => {
+                l as usize
+            }
         };
     }
 }
@@ -2153,7 +2270,11 @@ fn parse_greedy_range(
     let mut t_consume_emit = 0u64;
     let mut t_consume_catch = 0u64;
     let mut t_total = 0u64;
-    let mut t_prev = if pprof { Some(std::time::Instant::now()) } else { None };
+    let mut t_prev = if pprof {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
     #[inline]
     fn ns(t0: std::time::Instant) -> u64 {
         t0.elapsed().as_nanos() as u64
@@ -2170,7 +2291,11 @@ fn parse_greedy_range(
             t_total += n.duration_since(t).as_nanos() as u64;
             t_prev = Some(n);
         }
-        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         mf.advance(pos);
         if let Some(l) = ldm.as_mut() {
             l.advance_to(pos);
@@ -2178,22 +2303,41 @@ fn parse_greedy_range(
         if pprof {
             t_adv += ns(t0.unwrap());
         }
-        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let rep_lens = rep_lengths(buf, pos, end, &reps, min_match);
         if pprof {
             t_rep += ns(t0.unwrap());
         }
-        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
-        let ldm_hit = ldm.as_ref().and_then(|l| l.find(pos)).filter(|m| m.len as usize >= min_match);
+        let t0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        let ldm_hit = ldm
+            .as_ref()
+            .and_then(|l| l.find(pos))
+            .filter(|m| m.len as usize >= min_match);
         if pprof {
             t_walk_ldm += ns(t0.unwrap());
         }
-        let t0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let mf_hit = mf.best_match(pos).filter(|m| m.len as usize >= min_match);
         if pprof {
             t_walk_chain += ns(t0.unwrap());
         }
-        let t_choice0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t_choice0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
 
         // Priority: longest of the three, with ties going to the cheaper encoding.
         // `rep_best` is retained for the coverage-aware rep-priority gate below.
@@ -2206,7 +2350,9 @@ fn parse_greedy_range(
             }
         }
         if let Some(m) = ldm_hit {
-            if choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::New(_)))) {
+            if choice.as_ref().map_or(true, |(bl, k)| {
+                m.len > *bl || (m.len == *bl && matches!(k, Kind::New(_)))
+            }) {
                 choice = Some((m.len, Kind::Ldm(m.offset)));
             }
         }
@@ -2231,7 +2377,9 @@ fn parse_greedy_range(
                     )
             });
             if !priced_out
-                && choice.as_ref().map_or(true, |(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_))))
+                && choice.as_ref().map_or(true, |(bl, k)| {
+                    m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_)))
+                })
             {
                 choice = Some((m.len, Kind::New(m.offset)));
             }
@@ -2259,8 +2407,7 @@ fn parse_greedy_range(
             if rlen >= REP_PRIORITY_MIN
                 && nlen >= rlen
                 && prices.is_some_and(|models| {
-                    models.price_rep(rlen, rslot) < models.price_new(nlen, noff)
-                        && rep_dense(&seqs)
+                    models.price_rep(rlen, rslot) < models.price_new(nlen, noff) && rep_dense(&seqs)
                 })
             {
                 choice = Some((rlen, Kind::Rep(rslot)));
@@ -2282,7 +2429,11 @@ fn parse_greedy_range(
         if pprof {
             t_choice += ns(t_choice0.unwrap());
         }
-        let t_lazy0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t_lazy0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         if lazy {
             if let Some((len, _)) = choice {
                 if len < 4 * min_match as u32 && pos + 1 + min_match <= end {
@@ -2334,7 +2485,11 @@ fn parse_greedy_range(
         if let Some(t) = t_lazy0 {
             t_lazy += ns(t);
         }
-        let t_consume0 = if pprof { Some(std::time::Instant::now()) } else { None };
+        let t_consume0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
 
         let Some((len, kind)) = choice else {
             seqs.push(Seq::Lit(buf[pos]));
@@ -2357,7 +2512,16 @@ fn parse_greedy_range(
         }
         match kind {
             Kind::New(off) => {
-                let used = push_new_greedy(&mut seqs, &mut reps, buf, pos, end, len, off, min_match as u32);
+                let used = push_new_greedy(
+                    &mut seqs,
+                    &mut reps,
+                    buf,
+                    pos,
+                    end,
+                    len,
+                    off,
+                    min_match as u32,
+                );
                 // Price-state mirrors the encode pass. Approximation: if push_new
                 // clamped the match away entirely it emitted a literal instead, which
                 // this does not detect â€” rare (finder-measured lengths almost always
@@ -2366,8 +2530,16 @@ fn parse_greedy_range(
                 prev_off = off;
                 // Everything the token covers is not in the tables yet; `pos` itself was
                 // inserted at the top of the loop.
-                let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
-                let step = if used as usize >= LONG_MATCH_STRIDE_MIN { insert_stride } else { 1 };
+                let t_catch0 = if pprof {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
+                let step = if used as usize >= LONG_MATCH_STRIDE_MIN {
+                    insert_stride
+                } else {
+                    1
+                };
                 mf.catch_up_step(pos + 1, pos + used as usize, step);
                 if let Some(l) = ldm.as_mut() {
                     l.advance_to(pos + used as usize);
@@ -2417,8 +2589,16 @@ fn parse_greedy_range(
             }
         }
         // `pos` itself is already in the tables; everything it covers is not.
-        let t_catch0 = if pprof { Some(std::time::Instant::now()) } else { None };
-        let step = if len as usize >= LONG_MATCH_STRIDE_MIN { insert_stride } else { 1 };
+        let t_catch0 = if pprof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        let step = if len as usize >= LONG_MATCH_STRIDE_MIN {
+            insert_stride
+        } else {
+            1
+        };
         mf.catch_up_step(pos + 1, pos + len as usize, step);
         if let Some(l) = ldm.as_mut() {
             l.advance_to(pos + len as usize);
@@ -2436,7 +2616,8 @@ fn parse_greedy_range(
         // separately from decision/emission work; that split is what A1-A3 price against.
         let t_walk = t_walk_ldm + t_walk_chain;
         let t_consume = t_consume_emit + t_consume_catch;
-        let t_other = t_total.saturating_sub(t_adv + t_rep + t_walk + t_choice + t_lazy + t_consume);
+        let t_other =
+            t_total.saturating_sub(t_adv + t_rep + t_walk + t_choice + t_lazy + t_consume);
         eprintln!(
             "[parse-profile] iters span={} adv={:.1}ms rep={:.1}ms walk_ldm={:.1}ms walk_chain={:.1}ms choice={:.1}ms lazy={:.1}ms emit={:.1}ms catchup={:.1}ms other={:.1}ms total={:.1}ms",
             end - start,
@@ -2628,7 +2809,13 @@ fn push_new(
 }
 
 /// Match lengths for each repeat distance at `pos`.
-fn rep_lengths(buf: &[u8], pos: usize, end: usize, reps: &Reps, min_match: usize) -> [u32; REP_COUNT] {
+fn rep_lengths(
+    buf: &[u8],
+    pos: usize,
+    end: usize,
+    reps: &Reps,
+    min_match: usize,
+) -> [u32; REP_COUNT] {
     let mut lens = [0u32; REP_COUNT];
     for (i, &off) in reps.v.iter().enumerate() {
         if off == 0 || off as usize > pos {
@@ -2775,7 +2962,9 @@ fn parse_optimal_range(
                 let pbyte = if pos > start { buf[pos - 1] } else { 0 };
                 let ppbyte = if pos > start + 1 { buf[pos - 2] } else { 0 };
                 let ctx = lit_ctx(params.lit_ctx_bits, was_lit, pbyte, ppbyte);
-                let c = cost[i] + models.price_lit(ctx, buf[pos]) + models.price_flag[flags::LIT as usize];
+                let c = cost[i]
+                    + models.price_lit(ctx, buf[pos])
+                    + models.price_flag[flags::LIT as usize];
                 if c < cost[i + 1] {
                     cost[i + 1] = c;
                     back[i + 1] = Some(Step::Lit);
@@ -2841,10 +3030,25 @@ fn parse_optimal_range(
                         continue;
                     }
                     let pc = if let Some(k) = rep_idx {
-                        if false { eprintln!("    cand off={} len={} REP k={} price={:.2}", cand.offset, len, k, models.price_rep(len, k)); }
+                        if false {
+                            eprintln!(
+                                "    cand off={} len={} REP k={} price={:.2}",
+                                cand.offset,
+                                len,
+                                k,
+                                models.price_rep(len, k)
+                            );
+                        }
                         models.price_rep(len, k)
                     } else {
-                        if false { eprintln!("    cand off={} len={} NEW price={:.2}", cand.offset, len, models.price_new(len, cand.offset)); }
+                        if false {
+                            eprintln!(
+                                "    cand off={} len={} NEW price={:.2}",
+                                cand.offset,
+                                len,
+                                models.price_new(len, cand.offset)
+                            );
+                        }
                         models.price_new(len, cand.offset)
                     };
                     let c = cost[i] + pc;
@@ -2904,18 +3108,14 @@ fn parse_optimal_range(
             let mut covered = 0usize;
             for (p, step) in &path {
                 let len = step.len() as usize;
-                if *p != covered {
-                    
-                }
+                if *p != covered {}
                 covered = p + len;
             }
-            if covered != m {
-                
-            }
+            if covered != m {}
         }
 
         let mut pos = block_start;
-        
+
         for (p, step) in path {
             let at = block_start + p;
             if at != pos {
@@ -2931,17 +3131,16 @@ fn parse_optimal_range(
                     pos = at + 1;
                 }
                 Step::New(len, off) => {
-                    
-                    pos = at + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
-                    
+                    pos = at
+                        + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
                 }
                 Step::Rep(_k, len, off) => {
                     // Use the offset that the DP priced. The DP stored the exact offset from
                     // dp_reps at the time of pricing, so we don't need to re-resolve against
                     // the replay's reps state (which may have diverged).
-                    
-                    pos = at + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
-                    
+
+                    pos = at
+                        + push_new(&mut out, &mut reps, buf, at, block_end, len, off, min) as usize;
                 }
                 Step::Ldm(len, off) => {
                     let n = real_match_len(buf, at, block_end, off as usize, len);
@@ -2981,7 +3180,10 @@ struct Probe {
 
 #[inline]
 fn probe_lengths(max_len: u32) -> Probe {
-    let mut p = Probe { lens: [0; 12], n: 0 };
+    let mut p = Probe {
+        lens: [0; 12],
+        n: 0,
+    };
     if max_len < 3 {
         return p;
     }
@@ -3120,7 +3322,13 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
 /// estimate (fast mode: the idea-33 gate is off, so nothing consumes prices).
 /// Greedy arms tolerate `None` (the gate simply stays off); optimal-DP arms
 /// require exact tables and `expect` on it â€” both call sites pass `Some` there.
-fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Option<&Models>) -> Vec<Seq> {
+fn parse(
+    buf: &[u8],
+    start: usize,
+    params: &ParseParams,
+    mode: Mode,
+    models: Option<&Models>,
+) -> Vec<Seq> {
     match mode {
         // Fast mode is single pass, so the estimator is a *sample*: the parse itself
         // always uses the real configuration.
@@ -3133,18 +3341,24 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
         // Balanced upgrades from lazy to optimal DP at higher levels: the DP's price
         // tables are already built (two_pass), so levels 4+ spend parse time to
         // approach Neutron ratio at a fraction of Neutron's search budget.
-        Mode::Balanced if params.level >= 4 => {
-            parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
-        }
+        Mode::Balanced if params.level >= 4 => parse_optimal_dispatch(
+            buf,
+            start,
+            params,
+            models.expect("DP needs exact price models"),
+        ),
         Mode::Balanced => parse_greedy(buf, start, params, true, models),
         Mode::Neutron if params.level == 0 => parse_greedy(buf, start, params, true, models),
         Mode::Neutron
         | Mode::Hadron
         | Mode::PhotonStreaming
         | Mode::PhotonBrowsing
-        | Mode::BytePlane4 => {
-            parse_optimal_dispatch(buf, start, params, models.expect("DP needs exact price models"))
-        }
+        | Mode::BytePlane4 => parse_optimal_dispatch(
+            buf,
+            start,
+            params,
+            models.expect("DP needs exact price models"),
+        ),
     }
 }
 
@@ -3156,7 +3370,12 @@ fn parse(buf: &[u8], start: usize, params: &ParseParams, mode: Mode, models: Opt
 /// Windows are the same 64 KiB-aligned tiles, with the same fresh per-window rep state
 /// and the same [`repair_window_reps`] repair pass. `threads <= 1` takes the serial path
 /// and is byte-identical to the previous parser.
-fn parse_optimal_dispatch(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
+fn parse_optimal_dispatch(
+    buf: &[u8],
+    start: usize,
+    params: &ParseParams,
+    models: &Models,
+) -> Vec<Seq> {
     let end = buf.len();
     if end <= start {
         return Vec::new();
@@ -3457,8 +3676,10 @@ fn encode(
                     prev = f as usize;
                 }
             }
-            let models1: Vec<Model> =
-                hists.iter().map(|h| Model::from_histogram(flags::N, h)).collect();
+            let models1: Vec<Model> = hists
+                .iter()
+                .map(|h| Model::from_histogram(flags::N, h))
+                .collect();
             let mut enc1 = RansEncoder::default();
             enc1.put_run(&flag_syms, |i| &models1[ctxs[i]]);
             let rans1 = enc1.finish()?;
@@ -3552,17 +3773,26 @@ fn encode(
                     let mut model = crate::entropy::rc::LitModel::new_with_move(n_ctx, move_bits);
                     for &i in idx {
                         let v = lits[i];
-                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        let matched = if lit_pred[i] >= 0 {
+                            Some(lit_pred[i] as u8)
+                        } else {
+                            None
+                        };
                         model.encode(&mut rc, ctx_of(v), (v & 0xFF) as u8, matched);
                     }
                     rc.finish()
                 }
                 3 => {
                     let mut rc = crate::entropy::rc::RangeEncoder::new();
-                    let mut model = crate::entropy::rc::MixedLitModel::new_with_move(n_ctx, 512, move_bits);
+                    let mut model =
+                        crate::entropy::rc::MixedLitModel::new_with_move(n_ctx, 512, move_bits);
                     for &i in idx {
                         let v = lits[i];
-                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        let matched = if lit_pred[i] >= 0 {
+                            Some(lit_pred[i] as u8)
+                        } else {
+                            None
+                        };
                         model.encode(
                             &mut rc,
                             ctx_of(v),
@@ -3575,10 +3805,16 @@ fn encode(
                 }
                 _ => {
                     let mut rc = crate::entropy::rc::RangeEncoder::new();
-                    let mut model = crate::entropy::rc::MixedLitModel3::new_with_move(n_ctx, 512, 4096, move_bits);
+                    let mut model = crate::entropy::rc::MixedLitModel3::new_with_move(
+                        n_ctx, 512, 4096, move_bits,
+                    );
                     for &i in idx {
                         let v = lits[i];
-                        let matched = if lit_pred[i] >= 0 { Some(lit_pred[i] as u8) } else { None };
+                        let matched = if lit_pred[i] >= 0 {
+                            Some(lit_pred[i] as u8)
+                        } else {
+                            None
+                        };
                         model.encode(
                             &mut rc,
                             ctx_of(v),
@@ -3645,10 +3881,7 @@ fn encode(
                         }
                         adaptive_lit = best;
                     }
-                    Mode::Fast
-                    | Mode::Balanced
-                    | Mode::Neutron
-                    | Mode::PhotonStreaming => {
+                    Mode::Fast | Mode::Balanced | Mode::Neutron | Mode::PhotonStreaming => {
                         adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
                     }
@@ -3712,8 +3945,7 @@ fn encode(
                     .iter()
                     .map(|m| crate::entropy::fse::FseTable::new(m, 12))
                     .collect();
-                fse_lit =
-                    crate::entropy::fse::encode(&syms, |i| &tables[ctx_of(lits[i])]);
+                fse_lit = crate::entropy::fse::encode(&syms, |i| &tables[ctx_of(lits[i])]);
                 let mut t = Vec::new();
                 models.write_lit(&mut t);
                 fse_total = fse_lit.len() + t.len() + nctx_bytes.len();
@@ -3798,9 +4030,15 @@ fn encode(
         len_tables += t.len();
     }
     let mut len_variants = [
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 0, move_bits)? }),
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 1, move_bits)? }),
-        trial!(8, { encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 2, move_bits)? }),
+        trial!(8, {
+            encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 0, move_bits)?
+        }),
+        trial!(8, {
+            encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 1, move_bits)?
+        }),
+        trial!(8, {
+            encode_adapt_lengths(&len_syms, &len_prev, &rep_syms, &rep_prev, 2, move_bits)?
+        }),
     ];
 
     let off_syms: Vec<usize> = offs.iter().map(|&v| (v & 0xFF) as usize).collect();
@@ -3917,7 +4155,10 @@ fn encode(
 /// because `lit_ctx_bits <= 8`, which is what makes 8 bits enough for the context.
 #[inline]
 fn pack_ctx(ctx: usize, sym: u16) -> u16 {
-    debug_assert!(ctx <= 0xFF, "literal context index {ctx} does not fit in a u16's high byte");
+    debug_assert!(
+        ctx <= 0xFF,
+        "literal context index {ctx} does not fit in a u16's high byte"
+    );
     ((ctx as u16) << 8) | (sym & 0xFF)
 }
 
@@ -3947,7 +4188,10 @@ fn collect_off(
     off: u32,
 ) {
     let (code, low, extra) = off_encode(off);
-    debug_assert!((code as usize) < OFF_ALPHABET, "offset code {code} exceeds the alphabet");
+    debug_assert!(
+        (code as usize) < OFF_ALPHABET,
+        "offset code {code} exceeds the alphabet"
+    );
     offs.push(pack_ctx(off_ctx(prev_off), code as u16));
     low_nibbles.push(low as u8);
     let eb = off_extra_bits(code);
@@ -4052,11 +4296,23 @@ fn assemble(
     };
     out.push(version);
     if version >= CHUNK_VERSION_MODES {
-        let modes = (if streams.lit_huffman { MODE_LIT_HUFF } else { 0 })
-            | (if streams.flag_order1 { MODE_FLAG_ORDER1 } else { 0 })
-            | (if streams.lit_adaptive { MODE_LIT_ADAPT } else { 0 })
-            | (if streams.lit_actx_exact { MODE_LIT_ACTX } else { 0 })
-            | (if streams.lit_mix { MODE_LIT_MIX } else { 0 })
+        let modes = (if streams.lit_huffman {
+            MODE_LIT_HUFF
+        } else {
+            0
+        }) | (if streams.flag_order1 {
+            MODE_FLAG_ORDER1
+        } else {
+            0
+        }) | (if streams.lit_adaptive {
+            MODE_LIT_ADAPT
+        } else {
+            0
+        }) | (if streams.lit_actx_exact {
+            MODE_LIT_ACTX
+        } else {
+            0
+        }) | (if streams.lit_mix { MODE_LIT_MIX } else { 0 })
             | (if streams.lit_mix3 { MODE_LIT_MIX3 } else { 0 })
             | (if streams.len_adapt { MODE_LEN_ADAPT } else { 0 })
             | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
@@ -4064,7 +4320,10 @@ fn assemble(
     }
     put_varint(&mut out, orig_len as u64);
     put_varint(&mut out, params.ldm.enabled as u64);
-    put_varint(&mut out, (params.mz.min_match as u64) | ((REP_COUNT as u64) << 8));
+    put_varint(
+        &mut out,
+        (params.mz.min_match as u64) | ((REP_COUNT as u64) << 8),
+    );
     put_varint(&mut out, params.lit_ctx_bits as u64);
     put_varint(&mut out, n_seq as u64);
     put_varint(&mut out, dict_len as u64);
@@ -4213,7 +4472,9 @@ impl<'a> MetaState<'a> {
             Some(RansDecoder::new(len_bytes)?)
         } else {
             if !len_adapt && !len_bytes.is_empty() {
-                return Err(Error::CorruptStream("unexpected length stream bytes".into()));
+                return Err(Error::CorruptStream(
+                    "unexpected length stream bytes".into(),
+                ));
             }
             None
         };
@@ -4221,7 +4482,9 @@ impl<'a> MetaState<'a> {
             Some(RansDecoder::new(off_bytes)?)
         } else {
             if !off_adapt && !off_bytes.is_empty() {
-                return Err(Error::CorruptStream("unexpected offset stream bytes".into()));
+                return Err(Error::CorruptStream(
+                    "unexpected offset stream bytes".into(),
+                ));
             }
             None
         };
@@ -4229,7 +4492,9 @@ impl<'a> MetaState<'a> {
             Some(RansDecoder::new(rep_bytes)?)
         } else {
             if !len_adapt && !rep_bytes.is_empty() {
-                return Err(Error::CorruptStream("unexpected repeat-length stream bytes".into()));
+                return Err(Error::CorruptStream(
+                    "unexpected repeat-length stream bytes".into(),
+                ));
             }
             None
         };
@@ -4318,13 +4583,16 @@ impl<'a> MetaState<'a> {
 
     #[inline]
     fn off_ctx_for(&self, len: u32) -> usize {
-        off_ctx(self.prev_off)
-            + OFF_CTX_ROWS * len_ctx_class(len, self.len_ctx_classes)
+        off_ctx(self.prev_off) + OFF_CTX_ROWS * len_ctx_class(len, self.len_ctx_classes)
     }
 
     fn next(&mut self, f: u8) -> Result<SeqMeta> {
         match f {
-            flags::LIT => Ok(SeqMeta { flag: f, len: 0, off: 0 }),
+            flags::LIT => Ok(SeqMeta {
+                flag: f,
+                len: 0,
+                off: 0,
+            }),
             flags::MATCH_NEW | flags::MATCH_LDM => {
                 let lctx = self.len_ctx();
                 let len = get_len(
@@ -4401,7 +4669,11 @@ impl<'a> MetaState<'a> {
                     )?
                 };
                 self.prev_len = len;
-                Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
+                Ok(SeqMeta {
+                    flag: f,
+                    len,
+                    off: self.reps.v[0],
+                })
             }
             flags::MATCH_REP1 | flags::MATCH_REP2 | flags::MATCH_REP3 => {
                 let k = (f - flags::MATCH_REP1 + 1) as usize;
@@ -4436,9 +4708,15 @@ impl<'a> MetaState<'a> {
                 };
                 self.prev_len = len;
                 self.reps.move_to_front(k);
-                Ok(SeqMeta { flag: f, len, off: self.reps.v[0] })
+                Ok(SeqMeta {
+                    flag: f,
+                    len,
+                    off: self.reps.v[0],
+                })
             }
-            _ => Err(Error::CorruptStream("unknown sequence flag in stream".into())),
+            _ => Err(Error::CorruptStream(
+                "unknown sequence flag in stream".into(),
+            )),
         }
     }
 
@@ -4639,7 +4917,9 @@ impl Consumer<'_> {
             }
         }
         if self.out.len() - self.floor > self.max_out {
-            return Err(Error::CorruptStream("chunk expanded past its declared length".into()));
+            return Err(Error::CorruptStream(
+                "chunk expanded past its declared length".into(),
+            ));
         }
         Ok(())
     }
@@ -4749,19 +5029,21 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         // decoded filtered stream is at most orig_len.
         Filter::IndentStrip { .. } => orig_len,
         Filter::Numbers(w) => orig_len.saturating_mul(*w as usize + 1).saturating_add(64),
-        Filter::Transpose { width, .. } => {
-            orig_len.saturating_mul(*width as usize + 1).saturating_add(64)
-        }
+        Filter::Transpose { width, .. } => orig_len
+            .saturating_mul(*width as usize + 1)
+            .saturating_add(64),
         // The plane split is length-preserving, so the inner bound stands.
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
-        Filter::WordToken | Filter::WordDict(_) => {
-            orig_len.saturating_mul(2).saturating_add(64)
-        }
+        Filter::WordToken | Filter::WordDict(_) => orig_len.saturating_mul(2).saturating_add(64),
     }
 }
 
-pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> Result<(Vec<u8>, Stats)> {
+pub fn decode_chunk_with(
+    payload: &[u8],
+    dict: &Dictionary,
+    pipe_meta: bool,
+) -> Result<(Vec<u8>, Stats)> {
     // `IMPLODE_DEC_PIPE` overrides the caller, for measurement: 0 forces inline, 1 puts the
     // metadata in batches on this thread (which is how the split is measured), 2 forces the
     // producer thread. Unset means "do what the caller asked for".
@@ -4777,10 +5059,19 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let backend = Backend::from_u8(payload[0])?;
     let version = payload[1];
     if version < CHUNK_VERSION_MIN || version > CHUNK_VERSION {
-        return Err(Error::CorruptStream(format!("chunk payload version {version} mismatch").into()));
+        return Err(Error::CorruptStream(
+            format!("chunk payload version {version} mismatch").into(),
+        ));
     }
     if backend == Backend::Store {
-        return Ok((payload[2..].to_vec(), Stats { stored_raw: true, coded_bytes: payload.len() as u64 - 2, ..Default::default() }));
+        return Ok((
+            payload[2..].to_vec(),
+            Stats {
+                stored_raw: true,
+                coded_bytes: payload.len() as u64 - 2,
+                ..Default::default()
+            },
+        ));
     }
 
     let mut p = &payload[2..];
@@ -4812,23 +5103,33 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let (filter, rest) = read_filter_header(p)?;
     p = rest;
     if version < 5 && filter != Filter::None {
-        return Err(Error::CorruptStream("filter not supported for this chunk version".into()));
+        return Err(Error::CorruptStream(
+            "filter not supported for this chunk version".into(),
+        ));
     }
     if version < 6 && matches!(filter, Filter::Transpose { .. }) {
-        return Err(Error::CorruptStream("transpose filter needs chunk version 6".into()));
+        return Err(Error::CorruptStream(
+            "transpose filter needs chunk version 6".into(),
+        ));
     }
     if version < 17 && matches!(filter, Filter::PrefixSplit { .. }) {
-        return Err(Error::CorruptStream("prefix split filter needs chunk version 17".into()));
+        return Err(Error::CorruptStream(
+            "prefix split filter needs chunk version 17".into(),
+        ));
     }
     if version < 17 && matches!(filter, Filter::Deint(_)) {
-        return Err(Error::CorruptStream("deint filter needs chunk version 17".into()));
+        return Err(Error::CorruptStream(
+            "deint filter needs chunk version 17".into(),
+        ));
     }
 
     if !(3..=8).contains(&min_match) {
         return Err(Error::CorruptStream("bad min_match in chunk header".into()));
     }
     if bits > 8 {
-        return Err(Error::CorruptStream("bad literal context bits in chunk header".into()));
+        return Err(Error::CorruptStream(
+            "bad literal context bits in chunk header".into(),
+        ));
     }
     // The chunk's own header is attacker-controlled even when the outer table is sane.
     // Bound it before any size field drives an allocation.
@@ -4839,7 +5140,9 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         )));
     }
     if n_seq > orig_len.saturating_add(1) {
-        return Err(Error::CorruptStream("sequence count exceeds input length".into()));
+        return Err(Error::CorruptStream(
+            "sequence count exceeds input length".into(),
+        ));
     }
     // A different dictionary means different match history, so decoding would silently
     // produce the wrong bytes. Refuse instead.
@@ -4854,7 +5157,9 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     // Tables
     let n_ctx = get_varint(&mut p)? as usize;
     if n_ctx != (1usize << bits) {
-        return Err(Error::CorruptStream("literal context count mismatch".into()));
+        return Err(Error::CorruptStream(
+            "literal context count mismatch".into(),
+        ));
     }
     let mut lit_models = Vec::new();
     let mut lit_codecs: Vec<HuffmanCodec> = Vec::new();
@@ -4863,10 +5168,14 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let lit_fse_blocks = backend == Backend::FseBlocks;
     let lit_fse = backend == Backend::Fse || lit_fse_blocks;
     if lit_fse && version < CHUNK_VERSION_FSE {
-        return Err(Error::CorruptStream("FSE literals need chunk version 20".into()));
+        return Err(Error::CorruptStream(
+            "FSE literals need chunk version 20".into(),
+        ));
     }
     if lit_fse_blocks && version < CHUNK_VERSION_FSE_BLOCKS {
-        return Err(Error::CorruptStream("block FSE literals need chunk version 21".into()));
+        return Err(Error::CorruptStream(
+            "block FSE literals need chunk version 21".into(),
+        ));
     }
     let lit_adaptive = modes & MODE_LIT_ADAPT != 0;
     let len_adapt = modes & MODE_LEN_ADAPT != 0;
@@ -4878,22 +5187,34 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     let lit_mix = modes & MODE_LIT_MIX != 0;
     let lit_mix3 = modes & MODE_LIT_MIX3 != 0;
     if lit_actx_exact && version < CHUNK_VERSION_ACTX {
-        return Err(Error::CorruptStream("exact literal context needs chunk version 13".into()));
+        return Err(Error::CorruptStream(
+            "exact literal context needs chunk version 13".into(),
+        ));
     }
     if lit_mix && version < CHUNK_VERSION_MIX {
-        return Err(Error::CorruptStream("mixed literal model needs chunk version 14".into()));
+        return Err(Error::CorruptStream(
+            "mixed literal model needs chunk version 14".into(),
+        ));
     }
     if lit_mix3 && version < CHUNK_VERSION_MIX3 {
-        return Err(Error::CorruptStream("3-model literal model needs chunk version 15".into()));
+        return Err(Error::CorruptStream(
+            "3-model literal model needs chunk version 15".into(),
+        ));
     }
     if (lit_mix || lit_mix3) && !lit_adaptive {
-        return Err(Error::CorruptStream("mixed literal model needs adaptive literals".into()));
+        return Err(Error::CorruptStream(
+            "mixed literal model needs adaptive literals".into(),
+        ));
     }
     if lit_adaptive && version < CHUNK_VERSION_ADAPT {
-        return Err(Error::CorruptStream("adaptive literals need chunk version 10".into()));
+        return Err(Error::CorruptStream(
+            "adaptive literals need chunk version 10".into(),
+        ));
     }
     if (len_adapt || off_adapt) && version < CHUNK_VERSION_ADAPT2 {
-        return Err(Error::CorruptStream("adaptive length/offset streams need chunk version 12".into()));
+        return Err(Error::CorruptStream(
+            "adaptive length/offset streams need chunk version 12".into(),
+        ));
     }
     if lit_adaptive {
         // No literal tables: the adaptive model is rebuilt from scratch.
@@ -5000,7 +5321,9 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         (empty, empty, take_stream(&mut p)?)
     };
     if !p.is_empty() {
-        return Err(Error::CorruptStream("trailing bytes after chunk streams".into()));
+        return Err(Error::CorruptStream(
+            "trailing bytes after chunk streams".into(),
+        ));
     }
 
     // Pass 1: the flag stream tells us how many literals / lengths / distances to expect.
@@ -5056,7 +5379,9 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         // word, so "no symbols" has no encoding); a non-empty payload here means
         // the container disagrees with its own flag stream.
         if !lit_huffman && !lit_adaptive && !lit_fse && !lit_bytes.is_empty() {
-            return Err(Error::CorruptStream("unexpected literal stream bytes".into()));
+            return Err(Error::CorruptStream(
+                "unexpected literal stream bytes".into(),
+            ));
         }
         None
     };
@@ -5080,7 +5405,11 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     };
     // v8 literal stream: a Huffman bit stream decoded one symbol at a time, with the
     // codec chosen by the same `lit_ctx` the encoder used.
-    let lit_bits = if lit_huffman { Some(HuffmanBitReader::new(lit_bytes)) } else { None };
+    let lit_bits = if lit_huffman {
+        Some(HuffmanBitReader::new(lit_bytes))
+    } else {
+        None
+    };
     // v10 literal stream: adaptive binary range coder, model rebuilt from scratch.
     let lit_adapt_model = if lit_adaptive && !lit_mix {
         Some(crate::entropy::rc::LitModel::new_with_move(
@@ -5100,12 +5429,20 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
         None
     };
     let lit_mix3_model = if lit_adaptive && lit_mix3 {
-        Some(crate::entropy::rc::SplitLitModel3::new_with_move(n_ctx, 512, 4096, decode_move_bits(version)))
+        Some(crate::entropy::rc::SplitLitModel3::new_with_move(
+            n_ctx,
+            512,
+            4096,
+            decode_move_bits(version),
+        ))
     } else {
         None
     };
-    let lit_adapt_rc =
-        if lit_adaptive { Some(crate::entropy::rc::RangeDecoder::new(lit_bytes)) } else { None };
+    let lit_adapt_rc = if lit_adaptive {
+        Some(crate::entropy::rc::RangeDecoder::new(lit_bytes))
+    } else {
+        None
+    };
     // Every metadata decoder (lengths, offsets, repeats, extra bits) lives in one place:
     // nothing downstream of them reads the output, so they are the half that a producer can
     // run ahead of the literal/copy half. See `MetaState`.
@@ -5205,7 +5542,10 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
                 s.spawn(move || {
                     let t = std::time::Instant::now();
                     produce_meta(meta, flag_syms, n_len, n_rep_stream, n_off, tx, &sn);
-                    pn.store(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                    pn.store(
+                        t.elapsed().as_nanos() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                 });
                 for res in rx {
                     let batch = res?;
@@ -5269,7 +5609,13 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
             cons
         }
     };
-    let Consumer { mut out, mut stats, lit_dec, lit_i, .. } = cons;
+    let Consumer {
+        mut out,
+        mut stats,
+        lit_dec,
+        lit_i,
+        ..
+    } = cons;
 
     if let Some(d) = lit_dec.as_ref() {
         d.expect_end()?;
@@ -5379,7 +5725,9 @@ fn get_off_code(
 fn take_stream<'a>(p: &mut &'a [u8]) -> Result<&'a [u8]> {
     let n = get_varint(p)? as usize;
     if p.len() < n {
-        return Err(Error::CorruptStream("chunk stream is longer than the payload".into()));
+        return Err(Error::CorruptStream(
+            "chunk stream is longer than the payload".into(),
+        ));
     }
     let (head, tail) = p.split_at(n);
     *p = tail;
@@ -5462,7 +5810,12 @@ mod tests {
     use crate::Mode;
 
     fn empty_dict() -> Dictionary {
-        Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 }
+        Dictionary {
+            id: 0,
+            payload: vec![],
+            fingerprint: 0,
+            corpus_bytes: 0,
+        }
     }
 
     /// An inner chunk header that claims more than a chunk may hold must be rejected
@@ -5526,7 +5879,10 @@ mod tests {
                  replay rep state {:?})",
                 reps.v
             );
-            assert!(out.len() <= buf.len(), "{where_}: seq {i} = {s:?} overshot the input");
+            assert!(
+                out.len() <= buf.len(),
+                "{where_}: seq {i} = {s:?} overshot the input"
+            );
         }
         assert_eq!(out, buf, "{where_}: parse did not cover the whole input");
     }
@@ -5535,7 +5891,10 @@ mod tests {
     fn parse_sequences_reproduce_the_input_in_every_mode() {
         let corpora: Vec<(&str, Vec<u8>)> = vec![
             ("text", sample_text()),
-            ("ramp", (0..50_000u32).map(|i| (i / 7 % 251) as u8).collect()),
+            (
+                "ramp",
+                (0..50_000u32).map(|i| (i / 7 % 251) as u8).collect(),
+            ),
             ("random", {
                 let mut x: u32 = 0xdeadbeef;
                 (0..50_000)
@@ -5569,7 +5928,9 @@ mod tests {
         // tokens actually cross window boundaries.
         let mut data = Vec::new();
         for i in 0..20000 {
-            data.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+            data.extend_from_slice(
+                format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+            );
         }
         for threads in [0usize, 8] {
             let mut params = parse_params(Mode::Balanced, 0, data.len());
@@ -5577,7 +5938,10 @@ mod tests {
             let buf = data.clone();
             let models = Models::build(&estimate_hist(&buf, 0, &params), &[]);
             let seqs = parse(&buf, 0, &params, Mode::Balanced, Some(&models));
-            assert!(seqs.iter().any(|s| matches!(s, Seq::Rep(1..=3, _))), "threads={threads}: need Rep1+ traffic to test composition");
+            assert!(
+                seqs.iter().any(|s| matches!(s, Seq::Rep(1..=3, _))),
+                "threads={threads}: need Rep1+ traffic to test composition"
+            );
             let mut out: Vec<u8> = Vec::new();
             let mut reps = Reps::new();
             for (i, s) in seqs.iter().enumerate() {
@@ -5598,7 +5962,11 @@ mod tests {
                         copy_match(&mut out, off as usize, len);
                     }
                 }
-                assert_eq!(&out[..], &buf[..out.len()], "threads={threads} diverges at seq {i} = {s:?}");
+                assert_eq!(
+                    &out[..],
+                    &buf[..out.len()],
+                    "threads={threads} diverges at seq {i} = {s:?}"
+                );
             }
             assert_eq!(out, buf, "threads={threads} did not cover input");
         }
@@ -5639,8 +6007,11 @@ mod tests {
             fn rep0(&mut self, len: u32, short: bool) {
                 let off = self.reps.v[0];
                 copy_match(&mut self.data, off as usize, len);
-                self.seqs
-                    .push(if short { Seq::Rep0Short(len) } else { Seq::Rep0(len) });
+                self.seqs.push(if short {
+                    Seq::Rep0Short(len)
+                } else {
+                    Seq::Rep0(len)
+                });
             }
             fn window(&mut self) {
                 self.reps = Reps::new();
@@ -5706,15 +6077,32 @@ mod tests {
                 "repaired stream diverges at seq {i} = {s:?}"
             );
         }
-        assert_eq!(out.len(), w.data.len(), "repaired stream did not cover the input");
+        assert_eq!(
+            out.len(),
+            w.data.len(),
+            "repaired stream did not cover the input"
+        );
     }
 
     fn round_trip(data: &[u8], mode: Mode) {
         let p = GenericTextBinaryPipeline::new(0);
-        let empty = Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 };
-        let r = p.compress_chunk(data, &empty, mode, data.len()).expect("compress");
+        let empty = Dictionary {
+            id: 0,
+            payload: vec![],
+            fingerprint: 0,
+            corpus_bytes: 0,
+        };
+        let r = p
+            .compress_chunk(data, &empty, mode, data.len())
+            .expect("compress");
         let (back, _) = p.decompress_chunk(&r.payload, &empty).expect("decompress");
-        assert_eq!(back, data, "round trip failed for mode {:?} on {} bytes", mode, data.len());
+        assert_eq!(
+            back,
+            data,
+            "round trip failed for mode {:?} on {} bytes",
+            mode,
+            data.len()
+        );
     }
 
     /// The metadata split (a producer thread decoding flags/lengths/offsets while the main
@@ -5724,27 +6112,39 @@ mod tests {
     /// default for single-worker decodes.
     #[test]
     fn metadata_split_matches_inline_decode() {
-        let empty = Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 };
+        let empty = Dictionary {
+            id: 0,
+            payload: vec![],
+            fingerprint: 0,
+            corpus_bytes: 0,
+        };
         let mut text = sample_text();
         text.truncate(64 * 1024);
         let cases: Vec<Vec<u8>> = vec![
             b"a".to_vec(),
             vec![0u8; 1],
             text,
-            (0..8192u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect(),
+            (0..8192u32)
+                .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+                .collect(),
             b"the quick brown fox ".repeat(4096),
         ];
         for level in [0u8, 3] {
             let p = GenericTextBinaryPipeline::new(level);
             for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
                 for data in &cases {
-                    let r = p.compress_chunk(data, &empty, mode, data.len()).expect("compress");
+                    let r = p
+                        .compress_chunk(data, &empty, mode, data.len())
+                        .expect("compress");
                     let (inline, si) =
                         decode_chunk_with(&r.payload, &empty, false).expect("inline decode");
                     let (piped, sp) =
                         decode_chunk_with(&r.payload, &empty, true).expect("split decode");
                     assert_eq!(inline, *data, "inline decode wrong: level {level} {mode:?}");
-                    assert_eq!(piped, inline, "split decode differs: level {level} {mode:?}");
+                    assert_eq!(
+                        piped, inline,
+                        "split decode differs: level {level} {mode:?}"
+                    );
                     assert_eq!(sp, si, "split decode stats differ: level {level} {mode:?}");
                 }
             }
@@ -5754,7 +6154,9 @@ mod tests {
     fn sample_text() -> Vec<u8> {
         let mut v = Vec::new();
         for i in 0..4000 {
-            v.extend_from_slice(format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes());
+            v.extend_from_slice(
+                format!("line {i}: the quick brown fox jumps over the lazy dog\n").as_bytes(),
+            );
         }
         v
     }
@@ -5793,7 +6195,10 @@ mod tests {
             let eb = len_extra_bits(c);
             let extra = if eb > 0 { len - len_base(c) } else { 0 };
             if eb > 0 {
-                assert!(extra < (1u32 << eb), "len {len} extra {extra} exceeds {eb} bits");
+                assert!(
+                    extra < (1u32 << eb),
+                    "len {len} extra {extra} exceeds {eb} bits"
+                );
             }
             assert_eq!(len_decode(c, extra).unwrap(), len, "len {len} code {c}");
         }
@@ -5809,7 +6214,10 @@ mod tests {
             if eb == 0 {
                 assert_eq!(len, base);
             } else {
-                assert!(len < base + (1u32 << eb), "len {len} above base+2^{eb} for code {c}");
+                assert!(
+                    len < base + (1u32 << eb),
+                    "len {len} above base+2^{eb} for code {c}"
+                );
             }
         }
         // No length in range is unrepresentable: the sweep above covers all of 3..=273.
@@ -5833,7 +6241,10 @@ mod tests {
             assert_eq!(len_base_v3(c), covered, "gap before slot code {c}");
             covered += 1u32 << eb;
         }
-        assert!(covered >= 274, "slots must reach past 273, stopped at {covered}");
+        assert!(
+            covered >= 274,
+            "slots must reach past 273, stopped at {covered}"
+        );
     }
 
     #[test]
@@ -5852,7 +6263,11 @@ mod tests {
         assert_eq!(LEN_ALPHABET, 64 + 6 + (MAX_MATCH_LEN - 227 + 1) as usize);
         // v7 agrees with v3 everywhere below the long range.
         for c in 0..70usize {
-            assert_eq!(len_extra_bits(c), len_extra_bits_v3(c), "code {c} differs from v3");
+            assert_eq!(
+                len_extra_bits(c),
+                len_extra_bits_v3(c),
+                "code {c} differs from v3"
+            );
             assert_eq!(len_base(c), len_base_v3(c), "code {c} differs from v3");
         }
         // The old slot-70 reading still decodes under v3 (frozen for â‰¤v6
@@ -5862,9 +6277,18 @@ mod tests {
         assert_eq!(len_decode_v(70, 0, true, true).unwrap(), 227);
         assert_eq!(len_decode_v(70, 5, true, false).unwrap(), 232);
         // Alphabets bound their own versions and no further.
-        assert!(len_decode_v(116, 0, true, false).is_err(), "v3 alphabet ends at 70");
-        assert!(len_decode_v(117, 0, true, true).is_err(), "code 117 is outside the v7 alphabet");
-        assert!(len_decode_v(71, 0, false, false).is_err(), "code 71 is outside the v1 alphabet");
+        assert!(
+            len_decode_v(116, 0, true, false).is_err(),
+            "v3 alphabet ends at 70"
+        );
+        assert!(
+            len_decode_v(117, 0, true, true).is_err(),
+            "code 117 is outside the v7 alphabet"
+        );
+        assert!(
+            len_decode_v(71, 0, false, false).is_err(),
+            "code 71 is outside the v1 alphabet"
+        );
     }
 
     #[test]
@@ -5876,8 +6300,14 @@ mod tests {
         assert_eq!(len_decode_v(17, 1, false, false).unwrap(), 21);
         assert_eq!(len_decode_v(21, 0, false, false).unwrap(), 50);
         assert_eq!(len_decode_v(23, 127, false, false).unwrap(), 273);
-        assert!(len_decode_v(24, 0, false, false).is_err(), "code 24 is outside the v1 alphabet");
-        assert!(len_decode_v(23, 128, false, false).is_err(), "extra bits must fit the slot");
+        assert!(
+            len_decode_v(24, 0, false, false).is_err(),
+            "code 24 is outside the v1 alphabet"
+        );
+        assert!(
+            len_decode_v(23, 128, false, false).is_err(),
+            "extra bits must fit the slot"
+        );
     }
 
     #[test]
@@ -5927,7 +6357,8 @@ mod tests {
     }
 
     #[test]
-    fn lit_ctx_groups_character_classes() {        // Same class, same context: case varies but the context must not.
+    fn lit_ctx_groups_character_classes() {
+        // Same class, same context: case varies but the context must not.
         assert_eq!(lit_ctx(4, false, b'a', 0), lit_ctx(4, false, b'z', 0));
         assert_eq!(lit_ctx(4, false, b'0', 0), lit_ctx(4, false, b'9', 0));
         // Classes that predict differently split: letter vs digit vs space.
@@ -5939,7 +6370,11 @@ mod tests {
         assert_eq!(lit_ctx(4, true, b'e', 0) - lit_ctx(4, false, b'e', 0), 8);
         // Lookup table agrees with the classifier everywhere.
         for b in 0..=255u8 {
-            assert_eq!(LIT_CLASS_TABLE[b as usize], lit_class(b), "table diverges at {b}");
+            assert_eq!(
+                LIT_CLASS_TABLE[b as usize],
+                lit_class(b),
+                "table diverges at {b}"
+            );
         }
     }
 
@@ -6046,7 +6481,9 @@ mod tests {
         let dict = Dictionary::builtin(crate::dict::DICT_TEXT);
         let data = sample_text();
         let p = GenericTextBinaryPipeline::new(0);
-        let r = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
+        let r = p
+            .compress_chunk(&data, &dict, Mode::Balanced, data.len())
+            .unwrap();
         let (back, _) = p.decompress_chunk(&r.payload, &dict).unwrap();
         assert_eq!(back, data);
     }
@@ -6117,7 +6554,8 @@ mod tests {
     }
 
     #[test]
-    fn chunk_round_trips_with_numbers_filter() {        let mut lined = Vec::new();
+    fn chunk_round_trips_with_numbers_filter() {
+        let mut lined = Vec::new();
         for i in 1..3000 {
             lined.extend_from_slice(format!("line {i}: the quick brown fox jumps\n").as_bytes());
         }
@@ -6188,8 +6626,12 @@ mod tests {
         let data = dict.payload[..32768].to_vec();
         let p = GenericTextBinaryPipeline::new(0);
         let empty = Dictionary::default();
-        let r_plain = p.compress_chunk(&data, &empty, Mode::Balanced, data.len()).unwrap();
-        let r_dict = p.compress_chunk(&data, &dict, Mode::Balanced, data.len()).unwrap();
+        let r_plain = p
+            .compress_chunk(&data, &empty, Mode::Balanced, data.len())
+            .unwrap();
+        let r_dict = p
+            .compress_chunk(&data, &dict, Mode::Balanced, data.len())
+            .unwrap();
         let (back, _) = p.decompress_chunk(&r_dict.payload, &dict).unwrap();
         assert_eq!(back, data);
         assert!(
@@ -6205,7 +6647,9 @@ mod tests {
         // A version from the future must fail loudly, never silently decode.
         let data = sample_text();
         let p = GenericTextBinaryPipeline::new(0);
-        let r = p.compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len()).unwrap();
+        let r = p
+            .compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len())
+            .unwrap();
         let mut bad = r.payload.clone();
         bad[1] = CHUNK_VERSION + 1;
         assert!(p.decompress_chunk(&bad, &Dictionary::default()).is_err());
@@ -6217,10 +6661,15 @@ mod tests {
         let b = Dictionary::builtin(crate::dict::DICT_PROSE);
         let data = sample_text();
         let p = GenericTextBinaryPipeline::new(0);
-        let r = p.compress_chunk(&data, &a, Mode::Balanced, data.len()).unwrap();
+        let r = p
+            .compress_chunk(&data, &a, Mode::Balanced, data.len())
+            .unwrap();
         // Different dictionary => different history => must not silently produce bytes.
         match p.decompress_chunk(&r.payload, &b) {
-            Ok((out, _)) => assert_ne!(out, data, "decoded to the input despite the wrong dictionary"),
+            Ok((out, _)) => assert_ne!(
+                out, data,
+                "decoded to the input despite the wrong dictionary"
+            ),
             Err(_) => {}
         }
     }
@@ -6235,7 +6684,9 @@ mod tests {
             })
             .collect();
         let p = GenericTextBinaryPipeline::new(0);
-        let r = p.compress_chunk(&data, &Dictionary::default(), Mode::Fast, data.len()).unwrap();
+        let r = p
+            .compress_chunk(&data, &Dictionary::default(), Mode::Fast, data.len())
+            .unwrap();
         assert!(r.stats.stored_raw, "expected the raw store fallback");
         // Stored payload is 2 bytes of header plus the data: never more than a 0.1% tax.
         assert!(r.payload.len() <= data.len() + 2);
@@ -6246,12 +6697,18 @@ mod tests {
         let t = sample_text();
         let p = GenericTextBinaryPipeline::new(0);
         for m in Mode::ALL {
-            let r = p.compress_chunk(&t, &Dictionary::default(), m, t.len()).unwrap();
+            let r = p
+                .compress_chunk(&t, &Dictionary::default(), m, t.len())
+                .unwrap();
             let ratio = t.len() as f64 / r.payload.len() as f64;
             // Neutron (optimal parse) struggles on small repetitive inputs without LDM,
             // which is only enabled for inputs >= 8 MiB. Accept a lower threshold for it.
             let threshold = if m == Mode::Neutron { 2.5 } else { 4.0 };
-            assert!(ratio > threshold, "{:?} only reached {ratio:.2}x on repetitive text", m);
+            assert!(
+                ratio > threshold,
+                "{:?} only reached {ratio:.2}x on repetitive text",
+                m
+            );
         }
     }
 
@@ -6259,7 +6716,9 @@ mod tests {
     fn corrupt_chunks_never_panic() {
         let t = sample_text();
         let p = GenericTextBinaryPipeline::new(0);
-        let r = p.compress_chunk(&t, &Dictionary::default(), Mode::Balanced, t.len()).unwrap();
+        let r = p
+            .compress_chunk(&t, &Dictionary::default(), Mode::Balanced, t.len())
+            .unwrap();
         for i in 0..r.payload.len().min(400) {
             let mut c = r.payload.clone();
             c[i] ^= 0x40;

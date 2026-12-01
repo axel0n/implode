@@ -205,7 +205,10 @@ fn first_line(s: &str) -> String {
 }
 
 fn run_capture(exe: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new(exe).args(args).output().map_err(|e| crate::io_err(exe.display().to_string(), e))?;
+    let out = Command::new(exe)
+        .args(args)
+        .output()
+        .map_err(|e| crate::io_err(exe.display().to_string(), e))?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -297,28 +300,47 @@ pub struct CaseResult {
 impl CaseResult {
     /// The engine's row for `mode`, if present.
     pub fn engine(&self, mode: Mode) -> Option<&Row> {
-        self.rows.iter().find(|r| r.tool == format!("implode/{}", mode.as_str()))
+        self.rows
+            .iter()
+            .find(|r| r.tool == format!("implode/{}", mode.as_str()))
     }
     /// Smallest result, whatever tool produced it.
     pub fn best_ratio(&self) -> Option<&Row> {
-        self.rows.iter().min_by(|a, b| a.ratio().partial_cmp(&b.ratio()).unwrap_or(std::cmp::Ordering::Equal))
+        self.rows.iter().min_by(|a, b| {
+            a.ratio()
+                .partial_cmp(&b.ratio())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
     /// Fastest compressing result.
     pub fn best_speed(&self) -> Option<&Row> {
-        self.rows.iter().filter(|r| r.compress_us > 0).min_by_key(|r| r.compress_us)
+        self.rows
+            .iter()
+            .filter(|r| r.compress_us > 0)
+            .min_by_key(|r| r.compress_us)
     }
     /// Best `zstd` row, chosen as the smallest (that is the honest opponent for a
     /// ratio comparison, and the fastest is reported separately).
     pub fn best_zstd(&self) -> Option<&Row> {
-        self.rows.iter().filter(|r| r.tool.starts_with("zstd/")).min_by(|a, b| {
-            a.ratio().partial_cmp(&b.ratio()).unwrap_or(std::cmp::Ordering::Equal)
-        })
+        self.rows
+            .iter()
+            .filter(|r| r.tool.starts_with("zstd/"))
+            .min_by(|a, b| {
+                a.ratio()
+                    .partial_cmp(&b.ratio())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     }
     /// Best `xz` row, same convention.
     pub fn best_xz(&self) -> Option<&Row> {
-        self.rows.iter().filter(|r| r.tool.starts_with("xz/")).min_by(|a, b| {
-            a.ratio().partial_cmp(&b.ratio()).unwrap_or(std::cmp::Ordering::Equal)
-        })
+        self.rows
+            .iter()
+            .filter(|r| r.tool.starts_with("xz/"))
+            .min_by(|a, b| {
+                a.ratio()
+                    .partial_cmp(&b.ratio())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     }
 }
 
@@ -372,7 +394,11 @@ impl Default for BenchConfig {
 
 /// Run every tool over every corpus.
 pub fn run(corpora: &[Corpus], tools: &Tools, cfg: &BenchConfig) -> Result<Vec<CaseResult>> {
-    let modes = if cfg.modes.is_empty() { Mode::ALL.to_vec() } else { cfg.modes.clone() };
+    let modes = if cfg.modes.is_empty() {
+        Mode::ALL.to_vec()
+    } else {
+        cfg.modes.clone()
+    };
     let mut out = Vec::with_capacity(corpora.len());
     for c in corpora {
         if c.is_empty() {
@@ -384,7 +410,12 @@ pub fn run(corpora: &[Corpus], tools: &Tools, cfg: &BenchConfig) -> Result<Vec<C
 }
 
 /// Run every tool over one corpus.
-pub fn run_case(c: &Corpus, tools: &Tools, cfg: &BenchConfig, modes: &[Mode]) -> Result<CaseResult> {
+pub fn run_case(
+    c: &Corpus,
+    tools: &Tools,
+    cfg: &BenchConfig,
+    modes: &[Mode],
+) -> Result<CaseResult> {
     let data = c.read()?;
     let tmp = TempDir::new(&format!("implode-bench-{}", c.name))?;
     let mut rows = Vec::new();
@@ -409,7 +440,10 @@ pub fn run_case(c: &Corpus, tools: &Tools, cfg: &BenchConfig, modes: &[Mode]) ->
             }
             let decode_us = if cfg.measure_decode {
                 let t = Instant::now();
-                let dopts = DecompressOptions { threads: cfg.threads, ..Default::default() };
+                let dopts = DecompressOptions {
+                    threads: cfg.threads,
+                    ..Default::default()
+                };
                 let (back, _) = parallel::decompress(&file, &dopts)?;
                 let ms = t.elapsed().as_micros() as u64;
                 assert_eq!(back.len(), data.len(), "decode produced the wrong length");
@@ -490,7 +524,10 @@ pub fn run_case(c: &Corpus, tools: &Tools, cfg: &BenchConfig, modes: &[Mode]) ->
         }
     }
 
-    Ok(CaseResult { corpus: c.name.clone(), rows })
+    Ok(CaseResult {
+        corpus: c.name.clone(),
+        rows,
+    })
 }
 
 /// Time `exe args < data > out`, discarding the child's output and keeping the file.
@@ -513,7 +550,9 @@ fn time_subprocess(exe: &Path, args: &[&str], data: &[u8], out: &Path) -> Result
         .expect("stdin was piped")
         .write_all(data)
         .map_err(|e| crate::io_err("benchmark stdin", e))?;
-    let status = child.wait().map_err(|e| crate::io_err(exe.display().to_string(), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| crate::io_err(exe.display().to_string(), e))?;
     let ms = t.elapsed().as_micros() as u64;
     if !status.success() {
         return Err(crate::format_err(format!(
@@ -556,10 +595,7 @@ impl Drop for TempDir {
 /// Render the results as a GitHub-flavoured markdown table.
 pub fn to_markdown(results: &[CaseResult], tools: &Tools) -> String {
     let mut s = String::new();
-    s.push_str(&format!(
-        "Competitors: {}\n\n",
-        tools.versions()
-    ));
+    s.push_str(&format!("Competitors: {}\n\n", tools.versions()));
     for case in results {
         s.push_str(&format!("## {}\n\n", case.corpus));
         s.push_str("| tool | bytes | ratio | bpb | compress | decode | vs best ratio |\n");
@@ -573,7 +609,11 @@ pub fn to_markdown(results: &[CaseResult], tools: &Tools) -> String {
                 r.ratio(),
                 r.bpb(),
                 fmt_ms(r.compress_us),
-                if r.decompress_us > 0 { fmt_ms(r.decompress_us) } else { "-".into() },
+                if r.decompress_us > 0 {
+                    fmt_ms(r.decompress_us)
+                } else {
+                    "-".into()
+                },
                 (r.ratio() - best) / best * 100.0,
             ));
         }
@@ -584,7 +624,9 @@ pub fn to_markdown(results: &[CaseResult], tools: &Tools) -> String {
 
 /// Render the results as CSV, one row per measurement.
 pub fn to_csv(results: &[CaseResult]) -> String {
-    let mut s = String::from("corpus,tool,original_bytes,compressed_bytes,ratio,bpb,compress_us,decode_us,mb_per_sec\n");
+    let mut s = String::from(
+        "corpus,tool,original_bytes,compressed_bytes,ratio,bpb,compress_us,decode_us,mb_per_sec\n",
+    );
     for case in results {
         for r in &case.rows {
             s.push_str(&format!(
@@ -678,10 +720,13 @@ pub fn standard_corpora(root: &Path) -> Vec<Corpus> {
 /// Write `text` to `path`, creating parents.
 pub fn write_out(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| crate::io_err(parent.display().to_string(), e))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| crate::io_err(parent.display().to_string(), e))?;
     }
-    let mut f = std::fs::File::create(path).map_err(|e| crate::io_err(path.display().to_string(), e))?;
-    f.write_all(text.as_bytes()).map_err(|e| crate::io_err(path.display().to_string(), e))?;
+    let mut f =
+        std::fs::File::create(path).map_err(|e| crate::io_err(path.display().to_string(), e))?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| crate::io_err(path.display().to_string(), e))?;
     Ok(())
 }
 
@@ -720,7 +765,11 @@ mod tests {
         };
         let case = CaseResult {
             corpus: "t".into(),
-            rows: vec![mk("zstd/1", 60, 10), mk("xz/9e", 40, 900), mk("implode/balanced", 50, 100)],
+            rows: vec![
+                mk("zstd/1", 60, 10),
+                mk("xz/9e", 40, 900),
+                mk("implode/balanced", 50, 100),
+            ],
         };
         assert_eq!(case.best_ratio().unwrap().tool, "xz/9e");
         assert_eq!(case.best_speed().unwrap().tool, "zstd/1");
@@ -732,8 +781,26 @@ mod tests {
         let case = CaseResult {
             corpus: "c".into(),
             rows: vec![
-                Row { tool: "implode/fast".into(), corpus: "c".into(), original: 10, compressed: 5, compress_us: 1000, decompress_us: 1000, verified: true, notes: String::new() },
-                Row { tool: "xz/9e".into(), corpus: "c".into(), original: 10, compressed: 4, compress_us: 9000, decompress_us: 2000, verified: false, notes: String::new() },
+                Row {
+                    tool: "implode/fast".into(),
+                    corpus: "c".into(),
+                    original: 10,
+                    compressed: 5,
+                    compress_us: 1000,
+                    decompress_us: 1000,
+                    verified: true,
+                    notes: String::new(),
+                },
+                Row {
+                    tool: "xz/9e".into(),
+                    corpus: "c".into(),
+                    original: 10,
+                    compressed: 4,
+                    compress_us: 9000,
+                    decompress_us: 2000,
+                    verified: false,
+                    notes: String::new(),
+                },
             ],
         };
         let md = to_markdown(std::slice::from_ref(&case), &Tools::default());
@@ -747,15 +814,27 @@ mod tests {
         let p = TempDir::new("implode-bench-selftest").unwrap();
         let data = b"the quick brown fox jumps over the lazy dog\n".repeat(2000);
         std::fs::write(p.path.join("in.bin"), &data).unwrap();
-        let c = Corpus { name: "selftest".into(), path: p.path.join("in.bin"), description: String::new() };
-        let cfg = BenchConfig { zstd_levels: vec![], xz_presets: vec![], ..Default::default() };
+        let c = Corpus {
+            name: "selftest".into(),
+            path: p.path.join("in.bin"),
+            description: String::new(),
+        };
+        let cfg = BenchConfig {
+            zstd_levels: vec![],
+            xz_presets: vec![],
+            ..Default::default()
+        };
         let r = run_case(&c, &Tools::default(), &cfg, &Mode::ALL).unwrap();
         assert_eq!(r.rows.len(), Mode::ALL.len(), "one row per engine mode");
         for m in Mode::ALL {
             let row = r.engine(m).expect("mode present");
             assert!(row.verified);
             assert!(row.ratio() < 0.2, "{:?} only reached {:.3}", m, row.ratio());
-            assert!(row.decompress_us > 0, "{:?}: decode was measured but reported no time", m);
+            assert!(
+                row.decompress_us > 0,
+                "{:?}: decode was measured but reported no time",
+                m
+            );
         }
     }
 }

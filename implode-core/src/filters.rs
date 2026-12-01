@@ -64,7 +64,12 @@ pub enum Filter {
     /// `Filter` moves stay pointer-sized; never serialized (the header
     /// carries width/stride/head only) and never consulted on decode (the
     /// decoder rebuilds from columns). Empty on filters read back from disk.
-    Transpose { width: u32, stride: u32, head: u32, padded: std::sync::Arc<Vec<u8>> },
+    Transpose {
+        width: u32,
+        stride: u32,
+        head: u32,
+        padded: std::sync::Arc<Vec<u8>>,
+    },
     /// Split even and odd byte positions into two contiguous planes:
     /// `out = data[0::2] ++ data[1::2]`. UTF-16 text stores one zero-byte
     /// plane next to the character plane, so this turns every code unit's
@@ -83,7 +88,12 @@ pub enum Filter {
     /// not row boundaries. `rows`/`cols` are the complete rows/fields the
     /// encoder saw; `head`/`tail` are byte lengths. Quoted fields (embedded
     /// commas) and NUL bytes are rejected by the gate.
-    CsvTranspose { head: u32, rows: u32, cols: u32, tail: u32 },
+    CsvTranspose {
+        head: u32,
+        rows: u32,
+        cols: u32,
+        tail: u32,
+    },
     /// x86 branch conversion (BCJ): turn the 32-bit relative operand of every
     /// `E8`/`E9` (call/jmp) into an offset from the start of this chunk.
     ///
@@ -109,7 +119,13 @@ pub enum Filter {
     /// shorter than `width` are marked in `mask` and copied whole into the
     /// message section, so blank/short lines do not disable the filter.
     /// `head`/`tail` are the partial first/last lines at a chunk boundary.
-    PrefixTranspose { width: u32, rows: u32, head: u32, tail: u32, mask: Vec<u8> },
+    PrefixTranspose {
+        width: u32,
+        rows: u32,
+        head: u32,
+        tail: u32,
+        mask: Vec<u8>,
+    },
     /// Strip leading spaces from every complete line, storing the indent counts.
     ///
     /// Code and other line-oriented records repeat indentation while the message
@@ -120,13 +136,23 @@ pub enum Filter {
     /// `rows`/`head`/`tail` are the complete lines and the partial first/last
     /// lines at a chunk boundary. `mask` holds one indent count per complete
     /// line (0..=255 spaces; lines with more are rejected by the gate).
-    IndentStrip { rows: u32, head: u32, tail: u32, mask: Vec<u8> },
+    IndentStrip {
+        rows: u32,
+        head: u32,
+        tail: u32,
+        mask: Vec<u8>,
+    },
     /// Fixed-record column transpose: each record is exactly N bytes, transpose
     /// column-major (tag 9). The first `head` bytes are copied verbatim; then
     /// `rows` records of exactly `record_size` bytes are transposed (column j
     /// gets bytes j, j+record_size, j+2*record_size...); the final `tail` bytes
     /// are copied verbatim. Length-preserving with no delimiters.
-    RecordTranspose { head: u32, rows: u32, record_size: u32, tail: u32 },
+    RecordTranspose {
+        head: u32,
+        rows: u32,
+        record_size: u32,
+        tail: u32,
+    },
     /// UTF-16 plane split followed by `inner` (tag 10).
     ///
     /// The split is a *normalisation*, not a competitor: on UTF-16 every
@@ -138,7 +164,13 @@ pub enum Filter {
     Deint(Box<Filter>),
     /// Move the first `width` bytes of every complete line into one block and
     /// keep the remainders contiguous (tag 11). See [`apply_prefix_split`].
-    PrefixSplit { width: u32, rows: u32, head: u32, tail: u32, mask: Vec<u8> },
+    PrefixSplit {
+        width: u32,
+        rows: u32,
+        head: u32,
+        tail: u32,
+        mask: Vec<u8>,
+    },
     /// Replace common whole words with a two-byte token from a fixed dictionary
     /// (tag 12). `0x00 code` is a token; `0x00 0xFF` is a literal NUL. The
     /// transform is lossless and trial-gated; it only runs on wordy ASCII.
@@ -225,7 +257,11 @@ impl Filter {
         if flags & flag::FILTER_DELTA == 0 {
             None
         } else {
-            Some(Filter::Delta(if flags & flag::FILTER_DELTA_N != 0 { 0 } else { 1 }))
+            Some(Filter::Delta(if flags & flag::FILTER_DELTA_N != 0 {
+                0
+            } else {
+                1
+            }))
         }
     }
 
@@ -237,13 +273,33 @@ impl Filter {
             Filter::None => data.to_vec(),
             Filter::Delta(d) => apply_delta(data, *d as usize),
             Filter::Numbers(w) => apply_numbers(data, *w as usize),
-            Filter::Transpose { width, stride, head, padded } => {
-                let cached = if padded.is_empty() { None } else { Some(&padded[..]) };
-                apply_transpose(data, *width as usize, *stride as usize, *head as usize, cached)
+            Filter::Transpose {
+                width,
+                stride,
+                head,
+                padded,
+            } => {
+                let cached = if padded.is_empty() {
+                    None
+                } else {
+                    Some(&padded[..])
+                };
+                apply_transpose(
+                    data,
+                    *width as usize,
+                    *stride as usize,
+                    *head as usize,
+                    cached,
+                )
             }
             Filter::EvenOdd => apply_even_odd(data),
             Filter::CsvTranspose { .. } => apply_csv_transpose(data),
-            Filter::RecordTranspose { rows, record_size, head, tail } => apply_record_transpose(
+            Filter::RecordTranspose {
+                rows,
+                record_size,
+                head,
+                tail,
+            } => apply_record_transpose(
                 data,
                 *head as usize,
                 *rows as usize,
@@ -252,13 +308,12 @@ impl Filter {
             ),
             Filter::X86Bcj => apply_x86_bcj(data),
             Filter::PrefixTranspose { width, .. } => apply_prefix_transpose(data, *width as usize),
-            Filter::IndentStrip { rows, head, tail, mask } => apply_indent_strip(
-                data,
-                *rows as usize,
-                *head as usize,
-                *tail as usize,
+            Filter::IndentStrip {
+                rows,
+                head,
+                tail,
                 mask,
-            ),
+            } => apply_indent_strip(data, *rows as usize, *head as usize, *tail as usize, mask),
             Filter::Deint(inner) => inner.apply(&apply_even_odd(data)),
             Filter::PrefixSplit { width, .. } => apply_prefix_split(data, *width as usize),
             Filter::WordToken => apply_word_token(data),
@@ -276,18 +331,31 @@ impl Filter {
             Filter::None => Ok(data.to_vec()),
             Filter::Delta(d) => Ok(undo_delta(data, *d as usize)),
             Filter::Numbers(w) => undo_numbers(data, *w as usize),
-            Filter::Transpose { width, stride, head, .. } => {
-                undo_transpose(data, *width as usize, *stride as usize, *head as usize)
-            }
+            Filter::Transpose {
+                width,
+                stride,
+                head,
+                ..
+            } => undo_transpose(data, *width as usize, *stride as usize, *head as usize),
             Filter::EvenOdd => Ok(undo_even_odd(data)),
-            Filter::CsvTranspose { head, rows, cols, tail } => undo_csv_transpose(
+            Filter::CsvTranspose {
+                head,
+                rows,
+                cols,
+                tail,
+            } => undo_csv_transpose(
                 data,
                 *head as usize,
                 *rows as usize,
                 *cols as usize,
                 *tail as usize,
             ),
-            Filter::RecordTranspose { head, rows, record_size, tail } => undo_record_transpose(
+            Filter::RecordTranspose {
+                head,
+                rows,
+                record_size,
+                tail,
+            } => undo_record_transpose(
                 data,
                 *head as usize,
                 *rows as usize,
@@ -295,7 +363,13 @@ impl Filter {
                 *tail as usize,
             ),
             Filter::X86Bcj => Ok(undo_x86_bcj(data)),
-            Filter::PrefixTranspose { width, rows, head, tail, mask } => undo_prefix_transpose(
+            Filter::PrefixTranspose {
+                width,
+                rows,
+                head,
+                tail,
+                mask,
+            } => undo_prefix_transpose(
                 data,
                 *width as usize,
                 *rows as usize,
@@ -303,15 +377,20 @@ impl Filter {
                 *tail as usize,
                 mask,
             ),
-            Filter::IndentStrip { rows, head, tail, mask } => undo_indent_strip(
-                data,
-                *rows as usize,
-                *head as usize,
-                *tail as usize,
+            Filter::IndentStrip {
+                rows,
+                head,
+                tail,
                 mask,
-            ),
+            } => undo_indent_strip(data, *rows as usize, *head as usize, *tail as usize, mask),
             Filter::Deint(inner) => Ok(undo_even_odd(&inner.undo(data)?)),
-            Filter::PrefixSplit { width, rows, head, tail, mask } => undo_prefix_split(
+            Filter::PrefixSplit {
+                width,
+                rows,
+                head,
+                tail,
+                mask,
+            } => undo_prefix_split(
                 data,
                 *width as usize,
                 *rows as usize,
@@ -337,7 +416,12 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             out.push(2);
             put_u32_varint(out, *w);
         }
-        Filter::Transpose { width, stride, head, .. } => {
+        Filter::Transpose {
+            width,
+            stride,
+            head,
+            ..
+        } => {
             out.push(3);
             put_u32_varint(out, *width);
             put_u32_varint(out, *stride);
@@ -348,7 +432,12 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *head);
         }
         Filter::EvenOdd => out.push(4),
-        Filter::CsvTranspose { head, rows, cols, tail } => {
+        Filter::CsvTranspose {
+            head,
+            rows,
+            cols,
+            tail,
+        } => {
             out.push(5);
             put_u32_varint(out, *head);
             put_u32_varint(out, *rows);
@@ -356,7 +445,13 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *tail);
         }
         Filter::X86Bcj => out.push(6),
-        Filter::PrefixTranspose { width, rows, head, tail, mask } => {
+        Filter::PrefixTranspose {
+            width,
+            rows,
+            head,
+            tail,
+            mask,
+        } => {
             out.push(7);
             put_u32_varint(out, *width);
             put_u32_varint(out, *rows);
@@ -365,7 +460,12 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, mask.len() as u32);
             out.extend_from_slice(mask);
         }
-        Filter::IndentStrip { rows, head, tail, mask } => {
+        Filter::IndentStrip {
+            rows,
+            head,
+            tail,
+            mask,
+        } => {
             out.push(8);
             put_u32_varint(out, *rows);
             put_u32_varint(out, *head);
@@ -373,7 +473,12 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, mask.len() as u32);
             out.extend_from_slice(mask);
         }
-        Filter::RecordTranspose { head, rows, record_size, tail } => {
+        Filter::RecordTranspose {
+            head,
+            rows,
+            record_size,
+            tail,
+        } => {
             out.push(9);
             put_u32_varint(out, *head);
             put_u32_varint(out, *rows);
@@ -384,7 +489,13 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             out.push(10);
             write_filter_header(inner, out);
         }
-        Filter::PrefixSplit { width, rows, head, tail, mask } => {
+        Filter::PrefixSplit {
+            width,
+            rows,
+            head,
+            tail,
+            mask,
+        } => {
             out.push(11);
             put_u32_varint(out, *width);
             put_u32_varint(out, *rows);
@@ -485,7 +596,15 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             // Decoded filters carry no padded cache (decode rebuilds from
             // columns); the empty Arc routes apply() to recompute.
             let empty: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(Vec::new());
-            Ok((Filter::Transpose { width: w, stride: s, head: h, padded: empty }, &b[i..]))
+            Ok((
+                Filter::Transpose {
+                    width: w,
+                    stride: s,
+                    head: h,
+                    padded: empty,
+                },
+                &b[i..],
+            ))
         }
         4 => Ok((Filter::EvenOdd, &b[1..])),
         5 => {
@@ -497,7 +616,15 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if rows < 2 || cols < 2 || cols > 512 {
                 return Err(crate::format_err("csv layout out of range"));
             }
-            Ok((Filter::CsvTranspose { head, rows, cols, tail }, &b[i..]))
+            Ok((
+                Filter::CsvTranspose {
+                    head,
+                    rows,
+                    cols,
+                    tail,
+                },
+                &b[i..],
+            ))
         }
         6 => Ok((Filter::X86Bcj, &b[1..])),
         7 => {
@@ -519,7 +646,16 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             }
             let mask = b[i..i + mask_len].to_vec();
             i += mask_len;
-            Ok((Filter::PrefixTranspose { width, rows, head, tail, mask }, &b[i..]))
+            Ok((
+                Filter::PrefixTranspose {
+                    width,
+                    rows,
+                    head,
+                    tail,
+                    mask,
+                },
+                &b[i..],
+            ))
         }
         8 => {
             let mut i = 1usize;
@@ -538,7 +674,15 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             }
             let mask = b[i..i + mask_len].to_vec();
             i += mask_len;
-            Ok((Filter::IndentStrip { rows, head, tail, mask }, &b[i..]))
+            Ok((
+                Filter::IndentStrip {
+                    rows,
+                    head,
+                    tail,
+                    mask,
+                },
+                &b[i..],
+            ))
         }
         9 => {
             let mut i = 1usize;
@@ -549,7 +693,15 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if rows < 2 || record_size < 2 || record_size > 65536 {
                 return Err(crate::format_err("record layout out of range"));
             }
-            Ok((Filter::RecordTranspose { head, rows, record_size, tail }, &b[i..]))
+            Ok((
+                Filter::RecordTranspose {
+                    head,
+                    rows,
+                    record_size,
+                    tail,
+                },
+                &b[i..],
+            ))
         }
         10 => {
             let (inner, rest) = read_filter_header_at(&b[1..], depth + 1)?;
@@ -582,7 +734,16 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if head as usize > 1 << 30 || tail as usize > 1 << 30 {
                 return Err(crate::format_err("prefix split layout out of range"));
             }
-            Ok((Filter::PrefixSplit { width, rows, head, tail, mask }, &b[i..]))
+            Ok((
+                Filter::PrefixSplit {
+                    width,
+                    rows,
+                    head,
+                    tail,
+                    mask,
+                },
+                &b[i..],
+            ))
         }
         12 => Ok((Filter::WordToken, &b[1..])),
         13 => {
@@ -908,7 +1069,12 @@ pub fn transpose_filter(data: &[u8], width: u32) -> Option<Filter> {
     if head >= stride {
         return None;
     }
-    Some(Filter::Transpose { width, stride, head, padded: std::sync::Arc::new(padded) })
+    Some(Filter::Transpose {
+        width,
+        stride,
+        head,
+        padded: std::sync::Arc::new(padded),
+    })
 }
 
 /// Inverse of [`apply_delta`].
@@ -1227,10 +1393,7 @@ fn undo_record_transpose(
 ///
 /// Returns `None` when the chunk has fewer than two complete lines or when no
 /// line can contribute a prefix (a width that fits nothing cannot help).
-fn prefix_layout(
-    data: &[u8],
-    width: usize,
-) -> Option<(usize, usize, usize, Vec<u8>, usize)> {
+fn prefix_layout(data: &[u8], width: usize) -> Option<(usize, usize, usize, Vec<u8>, usize)> {
     if width == 0 || width > 4096 || data.len() > u32::MAX as usize {
         return None;
     }
@@ -1471,31 +1634,256 @@ fn apply_prefix_split(data: &[u8], width: usize) -> Vec<u8> {
 /// Fixed word dictionary for [`Filter::WordToken`]. Keep well below 255: index 255 is
 /// reserved for the literal-NUL escape.
 const WORD_TOKENS: &[&[u8]] = &[
-    b"the", b"of", b"and", b"to", b"in", b"a", b"is", b"that", b"for", b"it",
-    b"as", b"was", b"with", b"be", b"by", b"on", b"not", b"this", b"are", b"or",
-    b"from", b"at", b"which", b"but", b"have", b"an", b"had", b"they", b"you", b"were",
-    b"their", b"one", b"all", b"we", b"can", b"her", b"has", b"there", b"been", b"if",
-    b"more", b"when", b"will", b"would", b"who", b"so", b"no", b"she", b"other", b"its",
-    b"may", b"what", b"up", b"out", b"them", b"than", b"some", b"could", b"time", b"only",
-    b"like", b"into", b"then", b"first", b"any", b"new", b"now", b"such", b"make", b"over",
-    b"our", b"even", b"most", b"after", b"also", b"many", b"did", b"must", b"before", b"back",
-    b"see", b"through", b"way", b"where", b"get", b"much", b"go", b"well", b"your", b"know",
-    b"should", b"down", b"work", b"year", b"because", b"come", b"people", b"just", b"each", b"take",
-    b"day", b"function", b"return", b"const", b"class", b"struct", b"impl", b"use", b"pub", b"let",
-    b"else", b"while", b"match", b"self", b"true", b"false", b"null", b"import", b"export", b"default",
-    b"async", b"await", b"string", b"value", b"data", b"file", b"line", b"text", b"test", b"code",
-    b"error", b"result", b"type", b"name", b"path", b"user", b"index", b"size", b"list", b"item",
-    b"does", b"here", b"these", b"those", b"being", b"under", b"about", b"same", b"very", b"still",
-    b"both", b"between", b"each", b"world", b"life", b"part", b"place", b"case", b"point", b"form",
-    b"The", b"And", b"In", b"To", b"Of", b"For", b"It", b"That", b"With", b"As",
-    b"Was", b"On", b"At", b"From", b"This", b"But", b"Have", b"An", b"Had", b"They",
-    b"You", b"Were", b"Their", b"One", b"All", b"We", b"Can", b"Her", b"Has", b"There",
-    b"If", b"More", b"When", b"Will", b"Would", b"Who", b"He", b"She", b"Other", b"Its",
-    b"May", b"What", b"Up", b"Out", b"Them", b"Than", b"Some", b"Could", b"Time", b"Only",
-    b"Like", b"Into", b"Then", b"First", b"Any", b"New", b"Now", b"Such", b"Make", b"Over",
-    b"Our", b"Even", b"Most", b"After", b"Also", b"Many", b"Did", b"Must", b"Before", b"Back",
-    b"See", b"Through", b"Way", b"Where", b"Get", b"Much", b"Go", b"Well", b"Your", b"Know",
-    b"Should", b"Down", b"Work", b"Year", b"Because", b"Come", b"People", b"Just", b"Take", b"Day",
+    b"the",
+    b"of",
+    b"and",
+    b"to",
+    b"in",
+    b"a",
+    b"is",
+    b"that",
+    b"for",
+    b"it",
+    b"as",
+    b"was",
+    b"with",
+    b"be",
+    b"by",
+    b"on",
+    b"not",
+    b"this",
+    b"are",
+    b"or",
+    b"from",
+    b"at",
+    b"which",
+    b"but",
+    b"have",
+    b"an",
+    b"had",
+    b"they",
+    b"you",
+    b"were",
+    b"their",
+    b"one",
+    b"all",
+    b"we",
+    b"can",
+    b"her",
+    b"has",
+    b"there",
+    b"been",
+    b"if",
+    b"more",
+    b"when",
+    b"will",
+    b"would",
+    b"who",
+    b"so",
+    b"no",
+    b"she",
+    b"other",
+    b"its",
+    b"may",
+    b"what",
+    b"up",
+    b"out",
+    b"them",
+    b"than",
+    b"some",
+    b"could",
+    b"time",
+    b"only",
+    b"like",
+    b"into",
+    b"then",
+    b"first",
+    b"any",
+    b"new",
+    b"now",
+    b"such",
+    b"make",
+    b"over",
+    b"our",
+    b"even",
+    b"most",
+    b"after",
+    b"also",
+    b"many",
+    b"did",
+    b"must",
+    b"before",
+    b"back",
+    b"see",
+    b"through",
+    b"way",
+    b"where",
+    b"get",
+    b"much",
+    b"go",
+    b"well",
+    b"your",
+    b"know",
+    b"should",
+    b"down",
+    b"work",
+    b"year",
+    b"because",
+    b"come",
+    b"people",
+    b"just",
+    b"each",
+    b"take",
+    b"day",
+    b"function",
+    b"return",
+    b"const",
+    b"class",
+    b"struct",
+    b"impl",
+    b"use",
+    b"pub",
+    b"let",
+    b"else",
+    b"while",
+    b"match",
+    b"self",
+    b"true",
+    b"false",
+    b"null",
+    b"import",
+    b"export",
+    b"default",
+    b"async",
+    b"await",
+    b"string",
+    b"value",
+    b"data",
+    b"file",
+    b"line",
+    b"text",
+    b"test",
+    b"code",
+    b"error",
+    b"result",
+    b"type",
+    b"name",
+    b"path",
+    b"user",
+    b"index",
+    b"size",
+    b"list",
+    b"item",
+    b"does",
+    b"here",
+    b"these",
+    b"those",
+    b"being",
+    b"under",
+    b"about",
+    b"same",
+    b"very",
+    b"still",
+    b"both",
+    b"between",
+    b"each",
+    b"world",
+    b"life",
+    b"part",
+    b"place",
+    b"case",
+    b"point",
+    b"form",
+    b"The",
+    b"And",
+    b"In",
+    b"To",
+    b"Of",
+    b"For",
+    b"It",
+    b"That",
+    b"With",
+    b"As",
+    b"Was",
+    b"On",
+    b"At",
+    b"From",
+    b"This",
+    b"But",
+    b"Have",
+    b"An",
+    b"Had",
+    b"They",
+    b"You",
+    b"Were",
+    b"Their",
+    b"One",
+    b"All",
+    b"We",
+    b"Can",
+    b"Her",
+    b"Has",
+    b"There",
+    b"If",
+    b"More",
+    b"When",
+    b"Will",
+    b"Would",
+    b"Who",
+    b"He",
+    b"She",
+    b"Other",
+    b"Its",
+    b"May",
+    b"What",
+    b"Up",
+    b"Out",
+    b"Them",
+    b"Than",
+    b"Some",
+    b"Could",
+    b"Time",
+    b"Only",
+    b"Like",
+    b"Into",
+    b"Then",
+    b"First",
+    b"Any",
+    b"New",
+    b"Now",
+    b"Such",
+    b"Make",
+    b"Over",
+    b"Our",
+    b"Even",
+    b"Most",
+    b"After",
+    b"Also",
+    b"Many",
+    b"Did",
+    b"Must",
+    b"Before",
+    b"Back",
+    b"See",
+    b"Through",
+    b"Way",
+    b"Where",
+    b"Get",
+    b"Much",
+    b"Go",
+    b"Well",
+    b"Your",
+    b"Know",
+    b"Should",
+    b"Down",
+    b"Work",
+    b"Year",
+    b"Because",
+    b"Come",
+    b"People",
+    b"Just",
+    b"Take",
+    b"Day",
 ];
 
 fn word_map() -> &'static std::collections::HashMap<&'static [u8], u8> {
@@ -1765,7 +2153,9 @@ fn undo_prefix_split(
     let rem = &data[pre_end..data.len() - tail];
     let parts: Vec<&[u8]> = rem.split(|&b| b == b'\n').collect();
     if parts.len() != rows + 1 || !parts[rows].is_empty() {
-        return Err(crate::format_err("prefix split remainder row count mismatch"));
+        return Err(crate::format_err(
+            "prefix split remainder row count mismatch",
+        ));
     }
     let mut out = Vec::with_capacity(data.len() - mask.len());
     out.extend_from_slice(&data[..head]);
@@ -1856,13 +2246,7 @@ pub(crate) fn indent_filter_for(data: &[u8]) -> Option<Filter> {
 
 /// Strip leading spaces from every complete line, storing the counts in `mask`.
 /// The partial first/last lines (`head`/`tail`) are copied verbatim.
-fn apply_indent_strip(
-    data: &[u8],
-    rows: usize,
-    head: usize,
-    tail: usize,
-    mask: &[u8],
-) -> Vec<u8> {
+fn apply_indent_strip(data: &[u8], rows: usize, head: usize, tail: usize, mask: &[u8]) -> Vec<u8> {
     let (h, r, t, m) = match indent_layout(data) {
         Some(v) => v,
         None => return data.to_vec(),
@@ -1878,7 +2262,10 @@ fn apply_indent_strip(
         out.push(b'\n');
     }
     out.extend_from_slice(&data[data.len() - t..]);
-    debug_assert_eq!(out.len(), data.len() - m.iter().map(|&n| n as usize).sum::<usize>());
+    debug_assert_eq!(
+        out.len(),
+        data.len() - m.iter().map(|&n| n as usize).sum::<usize>()
+    );
     out
 }
 
@@ -1983,10 +2370,14 @@ pub fn record_transpose_gate(data: &[u8]) -> Option<Filter> {
         for &b in &col0 {
             hist[b as usize] += 1;
         }
-        let ent = hist.iter().filter(|&&c| c > 0).map(|&c| {
-            let p = c as f64 / sample_rows as f64;
-            -p * p.log2()
-        }).sum::<f64>();
+        let ent = hist
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| {
+                let p = c as f64 / sample_rows as f64;
+                -p * p.log2()
+            })
+            .sum::<f64>();
         if ent < 3.0 {
             // Low entropy in first column = good candidate
             return Some(Filter::RecordTranspose {
@@ -2147,7 +2538,10 @@ mod tests {
             }
             b.iter().filter(|x| **x).count()
         };
-        assert!(d_distinct < raw_distinct, "delta should concentrate the alphabet: {raw_distinct} -> {d_distinct}");
+        assert!(
+            d_distinct < raw_distinct,
+            "delta should concentrate the alphabet: {raw_distinct} -> {d_distinct}"
+        );
     }
 
     #[test]
@@ -2173,7 +2567,10 @@ mod tests {
         }
         let t = Filter::EvenOdd.apply(&utf16);
         assert_eq!(Filter::EvenOdd.undo(&t).unwrap(), utf16);
-        assert!(t.windows(8).any(|w| w == [0u8; 8]), "zero plane should be contiguous");
+        assert!(
+            t.windows(8).any(|w| w == [0u8; 8]),
+            "zero plane should be contiguous"
+        );
         assert!(even_odd_gate(&utf16).is_some());
     }
 
@@ -2261,7 +2658,9 @@ x\n\
 partial-tail";
         let f = prefix_filter_for(data, 16).expect("prefix filter");
         let t = f.apply(data);
-        let Filter::PrefixTranspose { mask, .. } = &f else { unreachable!() };
+        let Filter::PrefixTranspose { mask, .. } = &f else {
+            unreachable!()
+        };
         assert_eq!(t.len(), data.len() + mask.len());
         assert!(!mask.is_empty(), "the short line must be marked");
         assert_eq!(f.undo(&t).unwrap(), data);
@@ -2279,7 +2678,9 @@ partial-tail";
 2026-01-01 00:00:03 WARN gamma three\n\
 t";
         let f = prefix_filter_for(data, 8).expect("prefix filter");
-        let Filter::PrefixTranspose { mask, .. } = &f else { unreachable!() };
+        let Filter::PrefixTranspose { mask, .. } = &f else {
+            unreachable!()
+        };
         assert!(mask.is_empty());
         let t = f.apply(data);
         assert_eq!(t.len(), data.len());
@@ -2319,10 +2720,17 @@ t";
         let t = f.apply(&data);
         // Indent strip removes the leading spaces, so the output is shorter
         // than the input by exactly the total indent.
-        assert_eq!(t.len(), data.len() - total_indent, "indent strip must remove exactly the leading spaces");
+        assert_eq!(
+            t.len(),
+            data.len() - total_indent,
+            "indent strip must remove exactly the leading spaces"
+        );
         assert_eq!(f.undo(&t).unwrap(), data);
         // The stripped messages must all start at column 0.
-        assert_eq!(&t[b"partial-head\n".len()..b"partial-head\n".len() + 4], b"fn f");
+        assert_eq!(
+            &t[b"partial-head\n".len()..b"partial-head\n".len() + 4],
+            b"fn f"
+        );
     }
 
     #[test]
@@ -2343,7 +2751,12 @@ t";
 
     #[test]
     fn filter_header_round_trips() {
-        let csv = Filter::CsvTranspose { head: 17, rows: 300, cols: 9, tail: 4 };
+        let csv = Filter::CsvTranspose {
+            head: 17,
+            rows: 300,
+            cols: 9,
+            tail: 4,
+        };
         let prefix = Filter::PrefixTranspose {
             width: 16,
             rows: 3,
@@ -2357,8 +2770,25 @@ t";
             tail: 2,
             mask: vec![4, 8, 0],
         };
-        let wd = Filter::WordDict(std::sync::Arc::new(vec![b"the".to_vec(), b"quick".to_vec()]));
-        for f in [Filter::None, Filter::Delta(1), Filter::Delta(4), Filter::Delta(12), Filter::Delta(1 << 20), Filter::Numbers(8), Filter::EvenOdd, csv, Filter::X86Bcj, prefix, indent, Filter::WordToken, wd] {
+        let wd = Filter::WordDict(std::sync::Arc::new(vec![
+            b"the".to_vec(),
+            b"quick".to_vec(),
+        ]));
+        for f in [
+            Filter::None,
+            Filter::Delta(1),
+            Filter::Delta(4),
+            Filter::Delta(12),
+            Filter::Delta(1 << 20),
+            Filter::Numbers(8),
+            Filter::EvenOdd,
+            csv,
+            Filter::X86Bcj,
+            prefix,
+            indent,
+            Filter::WordToken,
+            wd,
+        ] {
             let mut buf = Vec::new();
             write_filter_header(&f, &mut buf);
             let (back, rest) = read_filter_header(&buf).unwrap();
@@ -2391,7 +2821,10 @@ t";
     fn flags_encode_distance_one_distinctly() {
         use crate::format::flag;
         assert_eq!(Filter::Delta(1).flag_bits(), flag::FILTER_DELTA);
-        assert_eq!(Filter::Delta(4).flag_bits(), flag::FILTER_DELTA | flag::FILTER_DELTA_N);
+        assert_eq!(
+            Filter::Delta(4).flag_bits(),
+            flag::FILTER_DELTA | flag::FILTER_DELTA_N
+        );
         assert_eq!(Filter::None.flag_bits(), 0);
         assert_eq!(Filter::Numbers(8).flag_bits(), flag::FILTER_NUMBERS);
     }
@@ -2438,7 +2871,7 @@ t";
         // Truncated marker / field.
         assert!(f.undo(&[0xFF]).is_err());
         assert!(f.undo(&[0xFF, b' ']).is_err()); // 1 byte, need 8
-        // Field that is not spaces-then-digits.
+                                                 // Field that is not spaces-then-digits.
         let mut bad = vec![0xFF];
         bad.extend_from_slice(b"12ab5678");
         assert!(f.undo(&bad).is_err());
@@ -2537,7 +2970,11 @@ t";
         for (j, &b) in t[5..5 + n_rows].iter().enumerate() {
             assert_eq!(b, rest[j * 8], "column 0 must be row first-bytes");
         }
-        assert_eq!(&t[t.len() - (rest.len() - matrix_len)..], &rest[matrix_len..], "tail verbatim");
+        assert_eq!(
+            &t[t.len() - (rest.len() - matrix_len)..],
+            &rest[matrix_len..],
+            "tail verbatim"
+        );
         assert_eq!(f.undo(&t).unwrap(), data);
     }
 
@@ -2617,7 +3054,10 @@ t";
             v = v.wrapping_add(3);
         }
         let d = best_delta_distance(&pcm, &[1, 2, 4, 8, 16]);
-        assert!(d == 1 || d == 2, "expected a shallow delta for smooth PCM, got {d}");
+        assert!(
+            d == 1 || d == 2,
+            "expected a shallow delta for smooth PCM, got {d}"
+        );
     }
 
     #[test]

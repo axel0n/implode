@@ -43,7 +43,10 @@ impl Default for Rans64Encoder {
     fn default() -> Self {
         // Seed at the normalisation floor, as the reference coder does: the decoder's
         // first renorm then reproduces exactly the state the encoder finished with.
-        Rans64Encoder { x: RANS_L, units: Vec::new() }
+        Rans64Encoder {
+            x: RANS_L,
+            units: Vec::new(),
+        }
     }
 }
 
@@ -116,7 +119,11 @@ impl<'a> Rans64Decoder<'a> {
         for &b in &data[..STATE_BYTES] {
             x = (x << 8) | b as u64;
         }
-        Ok(Rans64Decoder { data, pos: STATE_BYTES, x })
+        Ok(Rans64Decoder {
+            data,
+            pos: STATE_BYTES,
+            x,
+        })
     }
 
     /// Decode one symbol.

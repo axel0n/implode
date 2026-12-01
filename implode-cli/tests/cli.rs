@@ -203,7 +203,15 @@ fn external_dictionary_is_not_embedded_and_round_trips() {
 
     let decompressed = run(
         dir,
-        &["decompress", "a.vdx", "--dict", "custom.dict", "-o", "back.txt", "-f"],
+        &[
+            "decompress",
+            "a.vdx",
+            "--dict",
+            "custom.dict",
+            "-o",
+            "back.txt",
+            "-f",
+        ],
     );
     assert_ok(&decompressed, "decompress external-dict archive");
     assert_eq!(fs::read(dir.join("back.txt")).unwrap(), corpus);
@@ -233,8 +241,8 @@ fn source_name_and_timestamp_survive_round_trip() {
 fn no_metadata_web_assets_keep_the_compact_container() {
     let tmp = TempDir::new("compact-web");
     let dir = tmp.path();
-    let body = b"<section><h1>Photon web asset</h1><p>compact container test</p></section>\n"
-        .repeat(400);
+    let body =
+        b"<section><h1>Photon web asset</h1><p>compact container test</p></section>\n".repeat(400);
     write_file(&dir.join("web.html"), &body);
 
     let compressed = run(
@@ -252,7 +260,11 @@ fn no_metadata_web_assets_keep_the_compact_container() {
     );
     assert_ok(&compressed, "compress web asset without metadata");
     let bytes = fs::read(dir.join("web.vdx")).unwrap();
-    assert_eq!(&bytes[..2], b"vx", "web asset should use the compact container");
+    assert_eq!(
+        &bytes[..2],
+        b"vx",
+        "web asset should use the compact container"
+    );
     assert!(bytes.len() < body.len(), "web asset should shrink");
 
     let decompressed = run(dir, &["decompress", "web.vdx", "-o", "back.html", "-f"]);
@@ -282,12 +294,12 @@ fn list_extract_stdout_and_bundle_destination_errors() {
         &["extract", "tree.vdx", "tree/a.txt", "-o", "out", "-f"],
     );
     assert_ok(&extracted, "selective extract");
-    assert_eq!(fs::read(dir.join("out/tree/a.txt")).unwrap(), b"hello bundle\n");
-
-    let to_stdout = run(
-        dir,
-        &["extract", "tree.vdx", "tree/a.txt", "-o", "-", "-f"],
+    assert_eq!(
+        fs::read(dir.join("out/tree/a.txt")).unwrap(),
+        b"hello bundle\n"
     );
+
+    let to_stdout = run(dir, &["extract", "tree.vdx", "tree/a.txt", "-o", "-", "-f"]);
     assert_ok(&to_stdout, "extract to stdout");
     assert_eq!(to_stdout.stdout, b"hello bundle\n");
 
@@ -368,7 +380,11 @@ fn user_facing_errors_and_help_are_stable() {
 
     let ratio_help = run(dir, &["decompress", "--help"]);
     assert_ok(&ratio_help, "decompress help");
-    assert!(stdout(&ratio_help).contains("1000000"), "{}", stdout(&ratio_help));
+    assert!(
+        stdout(&ratio_help).contains("1000000"),
+        "{}",
+        stdout(&ratio_help)
+    );
 
     let compressed = run(dir, &["compress", "tiny.txt", "-f"]);
     assert_ok(&compressed, "compress tiny");
@@ -380,7 +396,15 @@ fn user_facing_errors_and_help_are_stable() {
 
     let offset = run(
         dir,
-        &["decompress", "tiny.vdx", "-o", "range", "--offset", "1", "-f"],
+        &[
+            "decompress",
+            "tiny.vdx",
+            "-o",
+            "range",
+            "--offset",
+            "1",
+            "-f",
+        ],
     );
     assert_fail(&offset, "offset on non-photon archive");
     assert!(
@@ -519,7 +543,10 @@ fn info_rejects_a_corrupt_header() {
 fn bench_accepts_a_corpus_directory_without_all_bin() {
     let tmp = TempDir::new("bench");
     let dir = tmp.path();
-    write_file(&dir.join("corpus/demo/sample.txt"), &b"bench data\n".repeat(500));
+    write_file(
+        &dir.join("corpus/demo/sample.txt"),
+        &b"bench data\n".repeat(500),
+    );
 
     let bench = run(
         dir,

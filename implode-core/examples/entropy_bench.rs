@@ -123,10 +123,34 @@ fn main() {
     std::hint::black_box(sink);
     let dns = dualt * 1e9 / bytes as f64;
     println!("symbols {bytes}");
-    println!("rANS   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", rans * 1e3, rns, bytes as f64 / rans / 1e6);
+    println!(
+        "rANS   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)",
+        rans * 1e3,
+        rns,
+        bytes as f64 / rans / 1e6
+    );
     let r64ns = rans64 * 1e9 / bytes as f64;
-    println!("rANS64 : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", rans64 * 1e3, r64ns, bytes as f64 / rans64 / 1e6);
-    println!("Huffman: {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", huff * 1e3, hns, bytes as f64 / huff / 1e6);
-    println!("Dual   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)", dualt * 1e3, dns, bytes as f64 / dualt / 1e6);
-    println!("rANS payload {} B, Huffman payload {} B", rans_payload.len(), hbuf.len());
+    println!(
+        "rANS64 : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)",
+        rans64 * 1e3,
+        r64ns,
+        bytes as f64 / rans64 / 1e6
+    );
+    println!(
+        "Huffman: {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)",
+        huff * 1e3,
+        hns,
+        bytes as f64 / huff / 1e6
+    );
+    println!(
+        "Dual   : {:.3} ms  ({:.2} ns/symbol, {:.0} Msym/s)",
+        dualt * 1e3,
+        dns,
+        bytes as f64 / dualt / 1e6
+    );
+    println!(
+        "rANS payload {} B, Huffman payload {} B",
+        rans_payload.len(),
+        hbuf.len()
+    );
 }

@@ -4,7 +4,9 @@ pub mod ldm;
 pub mod matcher;
 
 pub use ldm::{Ldm, LdmConfig};
-pub use matcher::{Config as MatchConfig, Match, MatchFinder, MultiHashMatchFinder, Parse, MatchFinderBase};
+pub use matcher::{
+    Config as MatchConfig, Match, MatchFinder, MatchFinderBase, MultiHashMatchFinder, Parse,
+};
 
 /// One parsed token: either a literal byte or a match.
 ///
@@ -22,7 +24,10 @@ impl Token {
     /// A literal token.
     #[inline]
     pub const fn lit(byte: u8) -> Token {
-        Token { offset: 0, len: byte as u32 }
+        Token {
+            offset: 0,
+            len: byte as u32,
+        }
     }
 
     /// A match token.
