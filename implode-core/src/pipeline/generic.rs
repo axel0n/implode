@@ -4830,7 +4830,15 @@ pub fn decode_chunk_with(payload: &[u8], dict: &Dictionary, pipe_meta: bool) -> 
     if bits > 8 {
         return Err(Error::CorruptStream("bad literal context bits in chunk header".into()));
     }
-    if n_seq > orig_len + 1 {
+    // The chunk's own header is attacker-controlled even when the outer table is sane.
+    // Bound it before any size field drives an allocation.
+    if orig_len > crate::parallel::MAX_CHUNK_ORIGINAL as usize {
+        return Err(Error::TooLarge(format!(
+            "chunk declares {orig_len} bytes, over the {} byte limit",
+            crate::parallel::MAX_CHUNK_ORIGINAL
+        )));
+    }
+    if n_seq > orig_len.saturating_add(1) {
         return Err(Error::CorruptStream("sequence count exceeds input length".into()));
     }
     // A different dictionary means different match history, so decoding would silently
@@ -5455,6 +5463,22 @@ mod tests {
 
     fn empty_dict() -> Dictionary {
         Dictionary { id: 0, payload: vec![], fingerprint: 0, corpus_bytes: 0 }
+    }
+
+    /// An inner chunk header that claims more than a chunk may hold must be rejected
+    /// before any size field drives an allocation.
+    #[test]
+    fn chunk_header_size_is_bounded_before_allocation() {
+        let mut payload = vec![1u8, CHUNK_VERSION];
+        put_varint(&mut payload, 1 << 40);
+        put_varint(&mut payload, 0); // ldm
+        put_varint(&mut payload, 0x0403); // min_match 3, rep_count 4
+        put_varint(&mut payload, 0); // literal context bits
+        put_varint(&mut payload, 0); // sequence count
+        put_varint(&mut payload, 0); // dictionary length
+        payload.push(0); // Filter::None
+        let err = decode_chunk(&payload, &empty_dict()).unwrap_err();
+        assert!(matches!(err, crate::Error::TooLarge(_)), "{err:?}");
     }
 
     /// Replay a parse's [`Seq`] list under *exactly* the decoder's repeat-offset and context

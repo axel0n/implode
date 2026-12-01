@@ -16,8 +16,8 @@ pub fn compress_with_mem(data: &[u8], mem_log2: u8) -> Vec<u8> {
 /// output and model-memory limits are explicit.
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>, kzx::Error> {
     let limits = Limits {
-        max_output: 1 << 32,
-        max_memory: 1 << 30,
+        max_output: 64 << 20,
+        max_memory: 128 << 20,
     };
     kzx::decompress(data, &limits)
 }

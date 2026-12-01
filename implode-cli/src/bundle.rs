@@ -138,7 +138,9 @@ pub fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()>
     #[cfg(unix)]
     if metadata.unix_mode != 0 {
         use std::os::unix::fs::PermissionsExt;
-        let permissions = std::fs::Permissions::from_mode(metadata.unix_mode & 0o7777);
+        // Never restore setuid/setgid/sticky from an archive: extraction may run as
+        // root, and those bits turn a crafted entry into a privilege escalation.
+        let permissions = std::fs::Permissions::from_mode(metadata.unix_mode & 0o777);
         let _ = std::fs::set_permissions(path, permissions);
     }
     #[cfg(windows)]
@@ -153,11 +155,6 @@ pub fn apply_entry_metadata(path: &Path, metadata: &EntryMetadata) -> Result<()>
         }
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-fn apply_metadata(path: &Path, metadata: &[u8]) -> Result<()> {
-    apply_entry_metadata(path, &decode_metadata(metadata))
 }
 
 /// Default path for a compressed archive.
@@ -231,7 +228,9 @@ pub struct BundleContents {
 struct RawEntry {
     path: String,
     is_dir: bool,
-    data: Vec<u8>,
+    /// File to stream from when writing the payload; `None` for directories.
+    source: Option<PathBuf>,
+    size: u64,
     metadata: EntryMetadata,
 }
 
@@ -280,7 +279,8 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
             entries.push(RawEntry {
                 path: root_name.clone(),
                 is_dir: true,
-                data: Vec::new(),
+                source: None,
+                size: 0,
                 metadata: metadata_for(input)?,
             });
             for item in walkdir::WalkDir::new(input).min_depth(1).follow_links(false) {
@@ -299,27 +299,33 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
                     entries.push(RawEntry {
                         path,
                         is_dir: true,
-                        data: Vec::new(),
+                        source: None,
+                        size: 0,
                         metadata,
                     });
                 } else {
-                    let data = std::fs::read(item.path())
-                        .with_context(|| format!("read {}", item.path().display()))?;
+                    let size = item
+                        .metadata()
+                        .with_context(|| format!("stat {}", item.path().display()))?
+                        .len();
                     entries.push(RawEntry {
                         path,
                         is_dir: false,
-                        data,
+                        source: Some(item.path().to_path_buf()),
+                        size,
                         metadata,
                     });
                 }
             }
         } else {
-            let data = std::fs::read(input)
-                .with_context(|| format!("read {}", input.display()))?;
+            let size = std::fs::metadata(input)
+                .with_context(|| format!("stat {}", input.display()))?
+                .len();
             entries.push(RawEntry {
                 path: root_name,
                 is_dir: false,
-                data,
+                source: Some(input.clone()),
+                size,
                 metadata: metadata_for(input)?,
             });
         }
@@ -339,7 +345,7 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
         out.push(if entry.is_dir { 0 } else { 1 });
         out.extend_from_slice(&(name.len() as u32).to_le_bytes());
         out.extend_from_slice(name);
-        out.extend_from_slice(&(entry.data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&entry.size.to_le_bytes());
         let metadata = encode_metadata(
             entry.metadata.modified,
             entry.metadata.unix_mode,
@@ -350,7 +356,15 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
         );
         out.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
         out.extend_from_slice(&metadata);
-        out.extend_from_slice(&entry.data);
+        if let Some(source) = entry.source {
+            let mut file = std::fs::File::open(&source)
+                .with_context(|| format!("read {}", source.display()))?;
+            let copied = std::io::copy(&mut file, &mut out)
+                .with_context(|| format!("read {}", source.display()))?;
+            if copied != entry.size {
+                bail!("file changed while packing: {}", source.display());
+            }
+        }
     }
     Ok(out)
 }
@@ -484,6 +498,7 @@ pub fn unpack_selected_with(
             continue;
         }
         let relative = safe_relative_path(&entry.path)?;
+        reject_symlink_components(destination, &relative)?;
         let target = destination.join(&relative);
         if entry.is_dir {
             std::fs::create_dir_all(&target)?;
@@ -534,6 +549,27 @@ fn safe_relative_path(name: &str) -> Result<PathBuf> {
         bail!("unsafe bundle path: {name}");
     }
     Ok(safe)
+}
+
+/// Refuse to write through any existing symlink below `destination`.
+///
+/// `safe_relative_path` keeps the archive from naming `..`/absolute paths, but an
+/// attacker can pre-create `destination/sub -> /etc`; writing `sub/passwd` would then
+/// escape the destination.
+fn reject_symlink_components(destination: &Path, relative: &Path) -> Result<()> {
+    let mut current = destination.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("refusing to write through a symbolic link: {}", current.display())
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn portable_path(path: &Path) -> Result<String> {

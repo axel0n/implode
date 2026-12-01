@@ -318,8 +318,9 @@ pub fn recompress(
         };
         stats.verified = Some(ok);
         if !ok {
+            let _ = fs::remove_file(dst);
             return Err(SecError::Integrity(format!(
-                "verification failed for {}; the output may be corrupt",
+                "verification failed for {}; the output was removed",
                 dst.display()
             )));
         }

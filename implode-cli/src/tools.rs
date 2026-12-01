@@ -12,8 +12,10 @@ use clap::Args;
 
 const ZSTD_URL: &str =
     "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip";
+const ZSTD_SHA256: &str = "acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9";
 const WINRAR_URL: &str =
     "https://www.win-rar.com/fileadmin/winrar-versions/winrar-x64-711.exe";
+const WINRAR_SHA256: &str = "9a266e4fcc51599d067973e962a077972339cd5cdf97ba2b6b8f8da93697905c";
 
 #[derive(Args)]
 pub struct ToolsArgs {
@@ -194,6 +196,7 @@ fn download_zstd(root: &Path) -> Result<()> {
     std::fs::create_dir_all(&destination)?;
     println!("zstd: downloading {}", ZSTD_URL);
     download(ZSTD_URL, &archive)?;
+    verify_sha256(&archive, ZSTD_SHA256)?;
     extract_zip(&archive, &destination)?;
     if discover_zstd().is_none() {
         bail!(
@@ -209,8 +212,34 @@ fn download_winrar(root: &Path) -> Result<()> {
     let installer = root.join("winrar-x64-711.exe");
     println!("WinRAR: downloading {}", WINRAR_URL);
     download(WINRAR_URL, &installer)?;
+    verify_sha256(&installer, WINRAR_SHA256)?;
     println!("WinRAR: installer saved to {}", installer.display());
     println!("WinRAR: run the installer once to make Rar.exe available");
+    Ok(())
+}
+
+fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 << 10];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let got: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    if got != expected {
+        bail!(
+            "checksum mismatch for {}: expected {expected}, got {got}",
+            path.display()
+        );
+    }
     Ok(())
 }
 

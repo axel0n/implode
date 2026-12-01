@@ -39,9 +39,15 @@ impl<R: Read + Seek> PhotonFile<R> {
             }
             Header::from_bytes(&buf)?
         } else {
-            // Compact containers are single-chunk and small. Read the rest and parse.
+            // Compact headers are a handful of varints plus an 8-byte checksum (well
+            // under 64 bytes). Read a bounded prefix: `Header::from_bytes` derives the
+            // header length from the prefix, so there is no need to load the body.
             let mut buf = first.to_vec();
-            reader.read_to_end(&mut buf).map_err(io_error)?;
+            reader
+                .by_ref()
+                .take(52)
+                .read_to_end(&mut buf)
+                .map_err(io_error)?;
             Header::from_bytes(&buf)?
         };
         let mut chunk_offsets = Vec::with_capacity(header.chunks.len());

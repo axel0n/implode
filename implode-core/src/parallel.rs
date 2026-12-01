@@ -34,7 +34,10 @@ use rayon::prelude::*;
 use crate::checksum::xxh64;
 use crate::dict::Dictionary;
 use crate::filters::Filter;
-use crate::format::{flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, FORMAT_VERSION};
+use crate::format::{
+    flag, tlv, ChunkEntry, ContentType, Header, LossyParams, Mode, CHUNK_ENTRY_LEN, FIXED_HEADER_LEN,
+    FORMAT_VERSION,
+};
 use crate::pipeline::generic::{decode_chunk_with, GenericTextBinaryPipeline, Stats};
 use crate::pipeline::{ContentPipeline, ImagePipeline, ModelPipeline, VideoPipeline};
 use crate::progress::ChunkProgress;
@@ -645,11 +648,12 @@ pub fn compress_with_observer(
         Ok((payload, stats, flags))
     };
     let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && plan.len() > 1 {
-        install_pool(nthreads);
-        plan.par_iter()
-            .enumerate()
-            .map(|(index, c)| encode_one((index, c)))
-            .collect()
+        with_pool(nthreads, || {
+            plan.par_iter()
+                .enumerate()
+                .map(|(index, c)| encode_one((index, c)))
+                .collect()
+        })
     } else {
         plan.iter()
             .enumerate()
@@ -1227,28 +1231,40 @@ pub(crate) fn assemble_passthrough_header(
 /// an input whose chunk table is too long for the field is an error here rather than a
 /// corrupt file. (At the mode target sizes that is roughly 32 GiB of Neutron input.)
 pub(crate) fn header_bytes(header: &Header) -> Result<Vec<u8>> {
-    if let Some(compact) = header.to_compact_bytes() {
-        return Ok(compact);
-    }
-    let bytes = header.to_bytes();
-    if bytes.len() > u16::MAX as usize {
+    // Compute the wire length before serialising: `to_bytes` asserts on an over-long
+    // header, and the assert would otherwise fire before the friendly error below.
+    let tlv_len = if header.lossy.is_some() {
+        4 + LossyParams::TLV_LEN
+    } else {
+        0
+    } + header
+        .extra
+        .iter()
+        .filter(|(tag, _)| *tag != tlv::LOSSY_PARAMS)
+        .map(|(_, value)| 4 + value.len())
+        .sum::<usize>();
+    let header_len = FIXED_HEADER_LEN + tlv_len + header.chunks.len() * CHUNK_ENTRY_LEN;
+    if header_len > u16::MAX as usize {
         if header.tlv(tlv::DICT_PAYLOAD).is_some() {
             return Err(Error::TooLarge(format!(
-                "custom dictionary payload makes the header {} bytes, over the {} byte \
+                "custom dictionary payload makes the header {header_len} bytes, over the {} byte \
                  format limit; retrain with a smaller --size (about 48 KiB max) or use a \
                  built-in dictionary",
-                bytes.len(),
                 u16::MAX
             )));
         }
         return Err(Error::TooLarge(format!(
-            "{} chunks need a {} byte header, over the {} byte limit the format's header \
+            "{} chunks need a {header_len} byte header, over the {} byte limit the format's header \
              length field can express; compress in larger chunks",
             header.chunks.len(),
-            bytes.len(),
             u16::MAX
         )));
     }
+    if let Some(compact) = header.to_compact_bytes() {
+        return Ok(compact);
+    }
+    let bytes = header.to_bytes();
+    debug_assert_eq!(bytes.len(), header_len);
     Ok(bytes)
 }
 
@@ -1874,16 +1890,15 @@ fn passthrough_tlvs(route: &Route, opts: &CompressOptions) -> Vec<(u16, Vec<u8>)
     v
 }
 
-/// Install a rayon pool of exactly `n` threads, if that is different from the global one.
+/// Run `work` on a pool of exactly `n` threads for this call.
 ///
-/// Best effort: if a pool is already installed (e.g. the caller is itself inside rayon)
-/// we leave it alone rather than fighting over it.
-pub(crate) fn install_pool(n: usize) {
-    use std::sync::OnceLock;
-    static N: OnceLock<usize> = OnceLock::new();
-    if N.get().is_none() {
-        let _ = N.set(n);
-        let _ = rayon::ThreadPoolBuilder::new().num_threads(n).build_global();
+/// A global pool cannot honour a later `-j` value: the first caller fixes the size for
+/// the whole process. A per-call pool keeps `CompressOptions::threads` honest in library
+/// hosts that change it between calls.
+pub(crate) fn with_pool<T: Send>(n: usize, work: impl FnOnce() -> T + Send) -> T {
+    match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
+        Ok(pool) => pool.install(work),
+        Err(_) => work(),
     }
 }
 
@@ -2161,12 +2176,13 @@ pub fn decompress_with(body: &[u8], head: &[u8], opts: &DecompressOptions) -> Re
     };
 
     let mut stats = if nthreads > 1 && n > 1 {
-        install_pool(nthreads);
-        let per: Vec<Result<Stats>> = windows
-            .into_par_iter()
-            .enumerate()
-            .map(|(i, w)| decode_into(i, w))
-            .collect();
+        let per: Vec<Result<Stats>> = with_pool(nthreads, || {
+            windows
+                .into_par_iter()
+                .enumerate()
+                .map(|(i, w)| decode_into(i, w))
+                .collect()
+        });
         let mut stats = Stats::default();
         for r in per {
             merge_stats(&mut stats, &r?);
@@ -2253,6 +2269,19 @@ mod tests {
         }
         v.truncate(n);
         v
+    }
+
+    #[test]
+    fn oversized_header_is_an_error_not_a_panic() {
+        let mut header = Header::raw(
+            ContentType::Generic,
+            Mode::Neutron,
+            0,
+            0,
+            vec![(tlv::DICT_PAYLOAD, vec![0u8; 70_000])],
+        );
+        header.dict_id = 1;
+        assert!(matches!(header_bytes(&header), Err(Error::TooLarge(_))));
     }
 
     #[test]
@@ -2679,7 +2708,8 @@ mod tests {
         assert_eq!(&f[..2], b"vx");
         assert!(h.tlv(tlv::PIPELINE).is_none());
         let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
-        big.resize(20_000, 0xA5);
+        // Past the compact container's size cap, so the full header is required.
+        big.resize(crate::format::COMPACT_MAX_ORIGINAL as usize + 1, 0xA5);
         let (f, _) = compress(&big, &CompressOptions::new(Mode::Neutron, 9)).unwrap();
         let (back, _) = decompress(&f, &DecompressOptions::default()).unwrap();
         assert_eq!(back, big);

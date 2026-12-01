@@ -24,7 +24,14 @@ use implode_core::stream::{compress_stream_to_vec, decompress_stream, Control};
 use implode_core::{Error, Mode};
 
 fn pack(bytes: &[u8]) -> Vec<u8> {
-    let opts = CompressOptions { threads: 1, verify: false, ..Default::default() };
+    // Force a full header: these tests patch fields in the fixed header and chunk
+    // table, which the compact `vx` container does not have.
+    let opts = CompressOptions {
+        threads: 1,
+        verify: false,
+        source_mtime: Some(0),
+        ..Default::default()
+    };
     compress(bytes, &opts).expect("compress").0
 }
 
@@ -292,8 +299,8 @@ fn stream_path_recompresses_an_archive_without_staging_files() {
 }
 
 /// The streaming decoder refuses a declared-size bomb *before* allocating or writing, with
-/// the default limits and with an explicit absolute cap. Defaults are 4096x expansion and
-/// no absolute byte cap; the caller can lower either.
+/// the default limits and with an explicit absolute cap. Defaults are 1,000,000x expansion
+/// and no absolute byte cap; the caller can lower either.
 #[test]
 fn stream_decoder_rejects_size_bombs_before_allocating() {
     let data = noise(64 * 1024);

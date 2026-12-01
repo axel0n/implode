@@ -1128,6 +1128,12 @@ fn undo_csv_transpose(
     if rows == 0 || cols < 2 || head > data.len() || tail > data.len() - head {
         return Err(crate::format_err("csv layout outside chunk"));
     }
+    // `rows` comes from the chunk header and is otherwise unbounded. Every row needs
+    // at least one byte in the decoded stream, so a larger claim cannot be valid and
+    // must not drive the per-row allocation below.
+    if rows > data.len().saturating_add(1) {
+        return Err(crate::format_err("csv row count exceeds chunk size"));
+    }
     let mid = &data[head..data.len() - tail];
     let parts: Vec<&[u8]> = mid.split(|&b| b == 0).collect();
     if parts.len() != cols + 1 || !parts[cols].is_empty() {
@@ -2089,6 +2095,18 @@ mod tests {
             head,
             padded: std::sync::Arc::new(Vec::new()),
         }
+    }
+
+    #[test]
+    fn csv_undo_rejects_an_impossible_row_count() {
+        let filter = Filter::CsvTranspose {
+            head: 0,
+            rows: u32::MAX,
+            cols: 2,
+            tail: 0,
+        };
+        let err = filter.undo(b"\0\0").unwrap_err();
+        assert!(err.to_string().contains("row count"), "{err}");
     }
 
     #[test]

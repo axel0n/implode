@@ -761,7 +761,7 @@ async function ensureRoutePack(route, codec = "brotli") {
       const result = await run(photonWebExe, ["c", input, output]);
       if (result.code !== 0) throw new Error((result.stderr || result.stdout).trim());
       payload = await readFile(output);
-      verified = result.stderr.includes("round-trip") || true;
+      verified = result.stderr.includes("round-trip");
     } finally {
       await rm(work, { recursive: true, force: true });
     }

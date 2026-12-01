@@ -38,10 +38,6 @@ pub const FIXED_HEADER_LEN: usize = 56;
 /// Size of a single chunk table entry.
 pub const CHUNK_ENTRY_LEN: usize = 16;
 
-/// Largest chunk payload that fits the `u32` fields of the chunk table.
-/// (`TODO(vNext)`: widen to `u64` sizes so >4 GiB single chunks become possible.)
-pub const MAX_CHUNK_PAYLOAD: usize = u32::MAX as usize;
-
 // ---------------------------------------------------------------------------------------
 // flags
 // ---------------------------------------------------------------------------------------
@@ -751,6 +747,11 @@ impl Header {
         let mode = Mode::from_u8(cm >> 3)?;
         let mut q = p;
         let original_size = get_varint(&mut q)?;
+        if original_size > COMPACT_MAX_ORIGINAL {
+            return Err(format_err(format!(
+                "compact container declares {original_size} original bytes; the compact form is capped at {COMPACT_MAX_ORIGINAL}"
+            )));
+        }
         let compressed_size = get_varint(&mut q)?;
         let dict_id = get_varint(&mut q)?;
         if q.len() < 8 {
@@ -870,6 +871,19 @@ mod tests {
         let (back, body_off) = Header::from_bytes(&bytes).unwrap();
         assert_eq!(body_off, bytes.len());
         assert_eq!(back, h);
+    }
+
+    #[test]
+    fn compact_rejects_a_declared_oversize_file() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&COMPACT_MAGIC);
+        bytes.push(0); // flags
+        bytes.push(0); // content/mode
+        put_varint(&mut bytes, COMPACT_MAX_ORIGINAL + 1);
+        put_varint(&mut bytes, 16);
+        put_varint(&mut bytes, 0);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        assert!(Header::from_bytes(&bytes).is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
@@ -18,13 +18,13 @@ pub fn open(path: &Path) -> Result<()> {
             "the archive explorer needs a terminal; use `implode list` or `implode extract`"
         );
     }
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let (_header, _) = implode_core::format::Header::from_bytes(&bytes)?;
-    let options = implode_core::parallel::DecompressOptions {
-        verify_checksum: true,
-        ..Default::default()
-    };
-    let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
+    let payload = crate::decompress_file_to_vec(
+        path,
+        0,
+        0,
+        implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO,
+        Vec::new(),
+    )?;
     let entries = if bundle::is_bundle(&payload) {
         bundle::list(&payload)?
     } else {
@@ -176,12 +176,13 @@ fn draw(
 }
 
 pub fn extract_to(path: &Path, destination: &Path, overwrite: bool) -> Result<Vec<String>> {
-    let bytes = std::fs::read(path)?;
-    let options = implode_core::parallel::DecompressOptions {
-        verify_checksum: true,
-        ..Default::default()
-    };
-    let (payload, _) = implode_core::parallel::decompress(&bytes, &options)?;
+    let payload = crate::decompress_file_to_vec(
+        path,
+        0,
+        0,
+        implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO,
+        Vec::new(),
+    )?;
     if bundle::is_bundle(&payload) {
         bundle::unpack_with(&payload, destination, overwrite)
     } else {

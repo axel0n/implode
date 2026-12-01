@@ -37,6 +37,9 @@ pub unsafe extern "C" fn decompress(pointer: *const u8, len: usize) -> usize {
     let options = implode_core::parallel::DecompressOptions {
         threads: 1,
         verify_checksum: true,
+        // The browser decodes web assets and user-supplied containers. A crafted
+        // header must not be able to allocate the tab away.
+        max_output_bytes: 64 << 20,
         ..Default::default()
     };
     match implode_core::parallel::decompress(bytes, &options) {

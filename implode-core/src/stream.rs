@@ -53,7 +53,7 @@ use crate::checksum::Xxh64;
 use crate::format::{ChunkEntry, Header, COMPACT_MAX_ORIGINAL, FIXED_HEADER_LEN};
 use crate::parallel::{
     assemble_header, assemble_passthrough_header, chunk_floor_bytes, chunk_size, header_bytes,
-    install_pool, merge_stats, plan_chunks_with, worker_count, Chunk, ChunkEncoder,
+    merge_stats, plan_chunks_with, with_pool, worker_count, Chunk, ChunkEncoder,
     CompressOptions, CompressReport, DEFAULT_MAX_EXPANSION_RATIO,
 };
 use crate::pipeline::generic::{decode_chunk_with, Stats};
@@ -739,13 +739,14 @@ fn compress_body<R: Read>(
             Ok((payload, stats, flags))
         };
         let encoded: Vec<Result<(Vec<u8>, Stats, u8)>> = if nthreads > 1 && n_in > 1 {
-            install_pool(nthreads);
             use rayon::prelude::*;
-            inputs
-                .par_iter()
-                .enumerate()
-                .map(|(index, b)| encode_one((index, b)))
-                .collect()
+            with_pool(nthreads, || {
+                inputs
+                    .par_iter()
+                    .enumerate()
+                    .map(|(index, b)| encode_one((index, b)))
+                    .collect()
+            })
         } else {
             inputs
                 .iter()
@@ -954,12 +955,13 @@ pub fn decompress_stream<R: Read, W: Write>(
         }
         // --- decode in parallel ---
         let decoded: Vec<Result<Vec<u8>>> = if nthreads > 1 && count > 1 {
-            install_pool(nthreads);
             use rayon::prelude::*;
-            payloads
-                .par_iter()
-                .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
-                .collect()
+            with_pool(nthreads, || {
+                payloads
+                    .par_iter()
+                    .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
+                    .collect()
+            })
         } else {
             payloads
                 .iter()

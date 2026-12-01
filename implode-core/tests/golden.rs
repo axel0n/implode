@@ -183,6 +183,9 @@ fn version_18_len_ctx_round_trips() {
     let mut o = CompressOptions::new(Mode::Balanced, 4);
     o.threads = 1;
     o.verify = false;
+    // Keep the full header: the assertions below read fixed header offsets, and the
+    // compact `vx` form (eligible at 1 MiB) does not carry a chunk table.
+    o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v18 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
     assert_eq!(fresh[hlen + 1], 23, "expected the v18-equivalent v23 context to win");
@@ -202,6 +205,8 @@ fn version_19_three_class_ctx_round_trips() {
     let mut o = CompressOptions::new(Mode::Balanced, 4);
     o.threads = 1;
     o.verify = false;
+    // Keep the full header; see the v18 test above.
+    o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v19 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
     assert_eq!(fresh[hlen + 1], 24, "expected the v19-equivalent v24 context to win");

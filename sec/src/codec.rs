@@ -19,6 +19,11 @@ use crate::error::{SecError, SecResult};
 
 pub const BROTLI_LEVEL_MAX: u32 = 11;
 pub const ZSTD_LEVEL_MAX: i32 = 22;
+/// Decoder dictionary/model budget for LZMA and XZ, in KiB. The shared buffer pool
+/// bounds streaming memory; this bounds what the codec itself may allocate from a
+/// header field in an untrusted archive. 256 MiB admits the usual `xz -9e` dictionary
+/// (64 MiB) plus decoder overhead while rejecting a multi-gigabyte header claim.
+pub const DECODER_MEM_LIMIT_KB: u32 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -260,9 +265,14 @@ impl<R: Read> Decoder<R> {
             StreamCodec::Store => Self::Store(reader),
             StreamCodec::Gzip => Self::Gzip(Box::new(MultiGzDecoder::new(reader))),
             StreamCodec::Bzip2 => Self::Bzip2(Box::new(MultiBzDecoder::new(reader))),
-            StreamCodec::Xz => Self::Xz(Box::new(XzReader::new(reader, true))),
+            StreamCodec::Xz => Self::Xz(Box::new(XzReader::new_mem_limit(
+                reader,
+                true,
+                DECODER_MEM_LIMIT_KB,
+            ))),
             StreamCodec::Lzma => Self::Lzma(Box::new(
-                LzmaReader::new_mem_limit(reader, u32::MAX, None).map_err(SecError::Io)?,
+                LzmaReader::new_mem_limit(reader, DECODER_MEM_LIMIT_KB, None)
+                    .map_err(SecError::Io)?,
             )),
             StreamCodec::Zstd => {
                 Self::Zstd(Box::new(ZstdDecoder::new(reader).map_err(SecError::Io)?))
