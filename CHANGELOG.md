@@ -12,6 +12,12 @@ Notable changes, newest first. The container format is defined by
   JSON, edgehtml.dll, GHCN) single-thread: 14,875,079 B / 4.95 s vs the old fixed
   depth 11 at 14,700,537 B / 6.73 s (-26 % time, +1.2 % size), level with zstd -12
   (14,884,826 B). `-m fast -l 4` reproduces the old output byte-for-byte.
+- **Block literal coder, ~25 % faster, byte-identical.** `MixedLitModel3::encode_block`
+  codes a whole literal run with the range-coder state in locals and `move_bits` as a
+  const generic (a variable shift count was spilling the loop to the stack every
+  bit). 76 -> 57 ns per literal on 11.2 M literals of edgehtml.dll
+  (`examples/lit3_bench.rs`); in-situ `lit_mix3` 1006 -> 703 ms; Fast on the 5-file
+  set 4.89 -> 4.46 s. Every mode that uses the 3-model coder gets the gain.
 
 ### Browser benchmark
 

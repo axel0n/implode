@@ -470,6 +470,17 @@ impl BitTreeModel {
     }
 }
 
+/// One literal for [`MixedLitModel3::encode_block`]: its three model contexts, the
+/// byte, and the matched-literal prediction (`None` when no match precedes it).
+#[derive(Debug, Clone, Copy)]
+pub struct Lit3 {
+    pub ctx1: u16,
+    pub ctx2: u16,
+    pub ctx3: u16,
+    pub byte: u8,
+    pub matched: Option<u8>,
+}
+
 /// Three-model mixed-order literal coder (class + exact + order-2 contexts), blended by a
 /// simple average per bit. Same bit-tree shape as [`MixedLitModel`].
 #[derive(Debug, Clone)]
@@ -552,6 +563,136 @@ impl MixedLitModel3 {
             step!(symbol, bit);
             symbol = (symbol << 1) | bit as usize;
         }
+    }
+
+    /// Code a whole run of literals; byte-identical to calling [`MixedLitModel3::encode`]
+    /// on a fresh [`RangeEncoder`] for each literal in order and then `finish`.
+    ///
+    /// Why it is faster than the per-literal path (measured on 11.2 M literals of
+    /// edgehtml.dll, `examples/lit3_bench.rs`: 76 -> 57 ns per literal):
+    /// - the coder state lives in locals for the whole run instead of a struct;
+    /// - `move_bits` is a const generic, so the adaptation shifts take immediates and
+    ///   the shift count no longer pins `cl` (a variable count spilled the loop's state
+    ///   to the stack every bit);
+    /// - each bit's tree node is computed from the byte, `(1 << k) | (byte >> (8 - k))`,
+    ///   instead of carried from the previous bit, so the eight table loads are
+    ///   independent and only the range arithmetic is serial.
+    pub fn encode_block(&mut self, lits: impl IntoIterator<Item = Lit3>) -> Vec<u8> {
+        let lits = lits.into_iter();
+        match self.move_bits {
+            4 => self.encode_block_mv::<4>(lits),
+            5 => self.encode_block_mv::<5>(lits),
+            _ => {
+                let mut rc = RangeEncoder::new();
+                for l in lits {
+                    self.encode(
+                        &mut rc,
+                        l.ctx1 as usize,
+                        l.ctx2 as usize,
+                        l.ctx3 as usize,
+                        l.byte,
+                        l.matched,
+                    );
+                }
+                rc.finish()
+            }
+        }
+    }
+
+    fn encode_block_mv<const MV: u32>(&mut self, lits: impl Iterator<Item = Lit3>) -> Vec<u8> {
+        debug_assert_eq!(MV, self.move_bits);
+        let mut low: u64 = 0;
+        let mut range: u32 = 0xFFFF_FFFF;
+        let mut cache: u8 = 0;
+        let mut cache_size: u64 = 1;
+        // Adaptive literals land well under one byte each; this avoids regrowth.
+        let mut out: Vec<u8> = Vec::with_capacity(lits.size_hint().0 + 16);
+
+        #[inline(always)]
+        fn shift_low(low: &mut u64, cache: &mut u8, cache_size: &mut u64, out: &mut Vec<u8>) {
+            if (*low as u32) < 0xFF00_0000 || (*low >> 32) != 0 {
+                let carry = (*low >> 32) as u8;
+                let mut temp = *cache;
+                loop {
+                    out.push(temp.wrapping_add(carry));
+                    temp = 0xFF;
+                    *cache_size -= 1;
+                    if *cache_size == 0 {
+                        break;
+                    }
+                }
+                *cache = ((*low as u32) >> 24) as u8;
+            }
+            *cache_size += 1;
+            *low = ((*low as u32) << 8) as u64;
+        }
+
+        #[inline(always)]
+        fn bump<const MV: u32>(prob: &mut u16, bit: u32) {
+            let p = *prob as u32;
+            let up = p + ((PROB_TOTAL - p) >> MV);
+            let down = p - (p >> MV);
+            *prob = if bit == 0 { up } else { down } as u16;
+        }
+
+        for l in lits {
+            let (o1, o2, o3) = (
+                l.ctx1 as usize * 0x300,
+                l.ctx2 as usize * 0x300,
+                l.ctx3 as usize * 0x300,
+            );
+            let r1: &mut [u16; 0x300] = (&mut self.m1[o1..o1 + 0x300]).try_into().unwrap();
+            let r2: &mut [u16; 0x300] = (&mut self.m2[o2..o2 + 0x300]).try_into().unwrap();
+            let r3: &mut [u16; 0x300] = (&mut self.m3[o3..o3 + 0x300]).try_into().unwrap();
+            let b = l.byte as usize;
+            macro_rules! step {
+                ($idx:expr, $bit:expr) => {{
+                    let idx: usize = $idx;
+                    let bit: u32 = $bit;
+                    let p = ((r1[idx] as u32 + r2[idx] as u32 + r3[idx] as u32) / 3) as u16;
+                    let bound = (range >> PROB_BITS) * (p as u32);
+                    if bit == 0 {
+                        range = bound;
+                    } else {
+                        low += bound as u64;
+                        range -= bound;
+                    }
+                    bump::<MV>(&mut r1[idx], bit);
+                    bump::<MV>(&mut r2[idx], bit);
+                    bump::<MV>(&mut r3[idx], bit);
+                    while range < TOP {
+                        range <<= 8;
+                        shift_low(&mut low, &mut cache, &mut cache_size, &mut out);
+                    }
+                }};
+            }
+            let mut symbol = 1usize;
+            let mut b = b as u8;
+            if let Some(mb) = l.matched {
+                let mut match_byte = mb;
+                loop {
+                    let match_bit = (match_byte >> 7) & 1;
+                    match_byte <<= 1;
+                    let bit = (b >> 7) & 1;
+                    b <<= 1;
+                    step!(((1 + match_bit as usize) << 8) + symbol, bit as u32);
+                    symbol = (symbol << 1) | bit as usize;
+                    if match_bit != bit || symbol >= 0x100 {
+                        break;
+                    }
+                }
+            }
+            while symbol < 0x100 {
+                let bit = (b >> 7) & 1;
+                b <<= 1;
+                step!(symbol, bit as u32);
+                symbol = (symbol << 1) | bit as usize;
+            }
+        }
+        for _ in 0..5 {
+            shift_low(&mut low, &mut cache, &mut cache_size, &mut out);
+        }
+        out
     }
 
     /// Decode one byte under the three contexts.
@@ -1005,6 +1146,60 @@ mod tests {
                 "mixed literal mismatch"
             );
             prev = b;
+        }
+    }
+
+    /// `encode_block` must be byte-identical to the per-literal path for both
+    /// specialised adaptation rates and the generic fallback, with matched literals
+    /// that agree for a while and then diverge, and with ones that diverge at once.
+    #[test]
+    fn mixed3_encode_block_matches_per_literal_encode() {
+        let mut x: u32 = 7;
+        let mut next = || {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            x
+        };
+        let mut lits = Vec::new();
+        let mut p1 = 0u8;
+        for _ in 0..50_000 {
+            let r = next();
+            let byte = if (r >> 28) < 5 {
+                b'a' + ((r >> 8) % 26) as u8
+            } else {
+                p1
+            };
+            let matched = match (r >> 4) & 3 {
+                0 => None,
+                1 => Some(byte),                  // agrees on all 8 bits
+                2 => Some(byte ^ 0x80),           // diverges on the first bit
+                _ => Some(byte ^ (1 << (r % 8))), // diverges somewhere in the middle
+            };
+            lits.push(Lit3 {
+                ctx1: (r % 16) as u16,
+                ctx2: ((p1 as u16) << 1) | (r & 1) as u16,
+                ctx3: (((p1 as u16) << 4) | ((r >> 12) & 0xF) as u16) % 4096,
+                byte,
+                matched,
+            });
+            p1 = byte;
+        }
+        for move_bits in [MOVE_BITS_FAST, MOVE_BITS, 3] {
+            let mut rc = RangeEncoder::new();
+            let mut m = MixedLitModel3::new_with_move(16, 512, 4096, move_bits);
+            for l in &lits {
+                m.encode(
+                    &mut rc,
+                    l.ctx1 as usize,
+                    l.ctx2 as usize,
+                    l.ctx3 as usize,
+                    l.byte,
+                    l.matched,
+                );
+            }
+            let want = rc.finish();
+            let got = MixedLitModel3::new_with_move(16, 512, 4096, move_bits)
+                .encode_block(lits.iter().copied());
+            assert_eq!(want, got, "move_bits {move_bits}");
         }
     }
 

@@ -3786,27 +3786,20 @@ fn encode(
                     rc.finish()
                 }
                 _ => {
-                    let mut rc = crate::entropy::rc::RangeEncoder::new();
+                    // Block coder: byte-identical to per-literal `encode`, ~25 % faster.
                     let mut model = crate::entropy::rc::MixedLitModel3::new_with_move(
                         n_ctx, 512, 4096, move_bits,
                     );
-                    for &i in idx {
+                    model.encode_block(idx.iter().map(|&i| {
                         let v = lits[i];
-                        let matched = if lit_pred[i] >= 0 {
-                            Some(lit_pred[i] as u8)
-                        } else {
-                            None
-                        };
-                        model.encode(
-                            &mut rc,
-                            ctx_of(v),
-                            lit_actx[i] as usize,
-                            lit_c3[i] as usize,
-                            (v & 0xFF) as u8,
-                            matched,
-                        );
-                    }
-                    rc.finish()
+                        crate::entropy::rc::Lit3 {
+                            ctx1: ctx_of(v) as u16,
+                            ctx2: lit_actx[i],
+                            ctx3: lit_c3[i],
+                            byte: (v & 0xFF) as u8,
+                            matched: (lit_pred[i] >= 0).then_some(lit_pred[i] as u8),
+                        }
+                    }))
                 }
             }
         };
@@ -3821,6 +3814,25 @@ fn encode(
         // so neutron keeps full trials. Sparse chunks run class only (unchanged).
         // Encoder-only: the wire sees the same trial winners. (v13 exact-single
         // remains decodable; never newly written.)
+        // Measurement knob: `IMPLODE_DUMP_LITS=<dir>` writes each chunk's literal stream
+        // (contexts, byte, matched prediction) for `examples/lit3_bench.rs`.
+        if let Some(dir) = std::env::var_os("IMPLODE_DUMP_LITS") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let k = N.fetch_add(1, Ordering::Relaxed);
+            let mut d = Vec::with_capacity(16 + lits.len() * 9);
+            d.extend_from_slice(&(n_ctx as u32).to_le_bytes());
+            d.extend_from_slice(&move_bits.to_le_bytes());
+            d.extend_from_slice(&(lits.len() as u64).to_le_bytes());
+            for i in 0..lits.len() {
+                d.extend_from_slice(&(ctx_of(lits[i]) as u16).to_le_bytes());
+                d.extend_from_slice(&lit_actx[i].to_le_bytes());
+                d.extend_from_slice(&lit_c3[i].to_le_bytes());
+                d.push((lits[i] & 0xFF) as u8);
+                d.extend_from_slice(&lit_pred[i].to_le_bytes());
+            }
+            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("lits{k}.bin")), d);
+        }
         let full_idx: Vec<usize> = (0..lits.len()).collect();
         let adaptive_lit: Vec<u8>;
         let mut winner: u8;
