@@ -871,16 +871,75 @@ impl SplitLitModel3 {
             }};
         }
         if matched.is_none() {
-            // The common case is an eight-bit plain literal. Unrolled so the loop
-            // counter and branch disappear from the dependency chain.
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
-            symbol = (symbol << 1) | step!(plain, symbol) as usize;
+            // The common case is an eight-bit plain literal, and it is latency-bound:
+            // each bit needs the previous bit to pick its tree node. Both children of
+            // the current node (`2s`, `2s + 1`) are known before the bit is decoded, so
+            // their blended probabilities are loaded and averaged *while* the current
+            // bit decodes, and the bit only selects one. That leaves the range step
+            // (multiply, compare, select) as the whole serial chain. Children are never
+            // the node being updated, so the values read are exactly the ones the
+            // sequential order would read: the decoded bytes are unchanged.
+            macro_rules! avg {
+                ($idx:expr) => {{
+                    let idx: usize = $idx;
+                    // SAFETY: `idx < 0x100` for every node of the plain tree and each
+                    // `plain` table is `ctxs * 0x100`; the contexts are byte-derived.
+                    ((unsafe { *m1.plain.get_unchecked(o1 + idx) } as u32
+                        + unsafe { *m2.plain.get_unchecked(o2 + idx) } as u32
+                        + unsafe { *m3.plain.get_unchecked(o3 + idx) } as u32)
+                        / 3) as u16
+                }};
+            }
+            macro_rules! level {
+                ($p:ident) => {{
+                    let p0 = avg!(symbol << 1);
+                    let p1 = avg!((symbol << 1) | 1);
+                    let bit = rc.decode_bit_raw($p);
+                    Self::bump(
+                        unsafe { m1.plain.get_unchecked_mut(o1 + symbol) },
+                        bit,
+                        update,
+                    );
+                    Self::bump(
+                        unsafe { m2.plain.get_unchecked_mut(o2 + symbol) },
+                        bit,
+                        update,
+                    );
+                    Self::bump(
+                        unsafe { m3.plain.get_unchecked_mut(o3 + symbol) },
+                        bit,
+                        update,
+                    );
+                    symbol = (symbol << 1) | bit as usize;
+                    $p = if bit != 0 { p1 } else { p0 };
+                }};
+            }
+            let mut p = avg!(1);
+            level!(p);
+            level!(p);
+            level!(p);
+            level!(p);
+            level!(p);
+            level!(p);
+            level!(p);
+            // Last level: the children would be past the tree, so no speculation.
+            let bit = rc.decode_bit_raw(p);
+            Self::bump(
+                unsafe { m1.plain.get_unchecked_mut(o1 + symbol) },
+                bit,
+                update,
+            );
+            Self::bump(
+                unsafe { m2.plain.get_unchecked_mut(o2 + symbol) },
+                bit,
+                update,
+            );
+            Self::bump(
+                unsafe { m3.plain.get_unchecked_mut(o3 + symbol) },
+                bit,
+                update,
+            );
+            symbol = (symbol << 1) | bit as usize;
             return (symbol & 0xFF) as u8;
         }
         if let Some(mb) = matched {

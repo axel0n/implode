@@ -18,6 +18,13 @@ Notable changes, newest first. The container format is defined by
   bit). 76 -> 57 ns per literal on 11.2 M literals of edgehtml.dll
   (`examples/lit3_bench.rs`); in-situ `lit_mix3` 1006 -> 703 ms; Fast on the 5-file
   set 4.89 -> 4.46 s. Every mode that uses the 3-model coder gets the gain.
+- **Speculative literal decode, ~10 % faster, same bytes.** Plain literals (93 % on
+  edgehtml.dll) load and blend both child probabilities while the current bit
+  decodes, so the per-bit serial chain is only the range step. 58-61 -> 51-54 ns per
+  literal (`lit3_bench`, interleaved best-of-15); DLL decode 1023 -> 939 ms. No format
+  change. Decode is still ~7x zstd: bitwise adaptive literals are latency-bound, and
+  splitting them into parallel streams cannot help while contexts use the previous
+  byte.
 
 ### Browser benchmark
 

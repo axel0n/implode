@@ -2,14 +2,15 @@
 //!
 //! Replays a literal stream dumped by the encoder (`IMPLODE_DUMP_LITS=<dir>`) through
 //! the reference per-literal `encode` and through `encode_block`, checks the payloads
-//! are byte-identical, and reports best-of-N time for each.
+//! are byte-identical, and reports best-of-N time for each. It then decodes the payload
+//! with the production decoder (`SplitLitModel3`), checks every byte, and times that.
 //!
 //! ```text
 //! cargo run --release -p implode-core --example lit3_bench -- <lits.bin> [rounds]
 //! ```
 use std::time::Instant;
 
-use implode_core::entropy::rc::{Lit3, MixedLitModel3, RangeEncoder};
+use implode_core::entropy::rc::{Lit3, MixedLitModel3, RangeDecoder, RangeEncoder, SplitLitModel3};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -75,4 +76,37 @@ fn main() {
             best * 1e9 / n as f64
         );
     }
+
+    let decode = || {
+        let mut rc = RangeDecoder::new(&want);
+        let mut m = SplitLitModel3::new_with_move(n_ctx, 512, 4096, move_bits);
+        let mut bytes = Vec::with_capacity(n);
+        for l in &lits {
+            bytes.push(m.decode(
+                &mut rc,
+                l.ctx1 as usize,
+                l.ctx2 as usize,
+                l.ctx3 as usize,
+                l.matched,
+            ));
+        }
+        bytes
+    };
+    let decoded = decode();
+    assert!(
+        decoded.iter().zip(&lits).all(|(d, l)| *d == l.byte),
+        "decode does not reproduce the literals"
+    );
+    let mut best = f64::MAX;
+    for _ in 0..rounds {
+        let t = Instant::now();
+        std::hint::black_box(decode());
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    println!(
+        "{:>10}: {:7.1} ms  ({:.1} ns/literal), all {n} literals exact",
+        "decode",
+        best * 1e3,
+        best * 1e9 / n as f64
+    );
 }
