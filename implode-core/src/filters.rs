@@ -613,7 +613,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             let rows = get_u32_varint(b, &mut i, "csv rows")?;
             let cols = get_u32_varint(b, &mut i, "csv cols")?;
             let tail = get_u32_varint(b, &mut i, "csv tail")?;
-            if rows < 2 || cols < 2 || cols > 512 {
+            if rows < 2 || !(2..=512).contains(&cols) {
                 return Err(crate::format_err("csv layout out of range"));
             }
             Ok((
@@ -637,7 +637,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if width == 0 || width > 4096 || rows < 2 {
                 return Err(crate::format_err("prefix layout out of range"));
             }
-            let want = (rows as usize + 7) / 8;
+            let want = (rows as usize).div_ceil(8);
             if mask_len != 0 && mask_len != want {
                 return Err(crate::format_err("prefix mask length mismatch"));
             }
@@ -690,7 +690,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             let rows = get_u32_varint(b, &mut i, "record rows")?;
             let record_size = get_u32_varint(b, &mut i, "record size")?;
             let tail = get_u32_varint(b, &mut i, "record tail")?;
-            if rows < 2 || record_size < 2 || record_size > 65536 {
+            if rows < 2 || !(2..=65536).contains(&record_size) {
                 return Err(crate::format_err("record layout out of range"));
             }
             Ok((
@@ -720,7 +720,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if width == 0 || width > 4096 || rows < 2 {
                 return Err(crate::format_err("prefix split layout out of range"));
             }
-            if mask_len > (rows as usize + 7) / 8 {
+            if mask_len > (rows as usize).div_ceil(8) {
                 return Err(crate::format_err("prefix split mask too long"));
             }
             if i + mask_len > b.len() {
@@ -957,7 +957,7 @@ fn undo_transpose(data: &[u8], width: usize, stride: usize, head: usize) -> crat
     if width == 0 {
         return Err(crate::format_err("transpose width must be >= 1"));
     }
-    if stride < 2 || stride > MAX_TRANSPOSE_STRIDE {
+    if !(2..=MAX_TRANSPOSE_STRIDE).contains(&stride) {
         return Err(crate::format_err("transpose stride out of range"));
     }
     if head >= stride {
@@ -1013,7 +1013,7 @@ pub fn transpose_layout(padded: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let stride = nl[1] - nl[0];
-    if stride < 2 || stride > MAX_TRANSPOSE_STRIDE {
+    if !(2..=MAX_TRANSPOSE_STRIDE).contains(&stride) {
         return None;
     }
     // Head: bytes before the first complete row. Empty when the chunk starts
@@ -1215,7 +1215,7 @@ fn csv_layout(data: &[u8]) -> Option<(usize, usize, usize, usize)> {
             return None;
         }
         if rows == 0 {
-            if n < 2 || n > 512 {
+            if !(2..=512).contains(&n) {
                 return None;
             }
             cols = n;
@@ -1545,7 +1545,7 @@ fn undo_prefix_transpose(
     if width == 0 || width > 4096 || rows < 2 || head > data.len() || tail > data.len() - head {
         return Err(crate::format_err("prefix layout outside chunk"));
     }
-    let want_mask = (rows + 7) / 8;
+    let want_mask = rows.div_ceil(8);
     if !mask.is_empty() && mask.len() != want_mask {
         return Err(crate::format_err("prefix mask length mismatch"));
     }
@@ -2128,7 +2128,7 @@ fn undo_prefix_split(
     if width == 0 || width > 4096 || rows < 2 || head > data.len() || tail > data.len() - head {
         return Err(crate::format_err("prefix split layout outside chunk"));
     }
-    let want_mask = (rows + 7) / 8;
+    let want_mask = rows.div_ceil(8);
     if !mask.is_empty() && mask.len() != want_mask {
         return Err(crate::format_err("prefix split mask length mismatch"));
     }
@@ -2242,8 +2242,6 @@ pub(crate) fn indent_filter_for(data: &[u8]) -> Option<Filter> {
     })
 }
 
-/// Detect x86 code worth trying [`Filter::X86Bcj`] on.
-
 /// Strip leading spaces from every complete line, storing the counts in `mask`.
 /// The partial first/last lines (`head`/`tail`) are copied verbatim.
 fn apply_indent_strip(data: &[u8], rows: usize, head: usize, tail: usize, mask: &[u8]) -> Vec<u8> {
@@ -2344,7 +2342,7 @@ pub fn record_transpose_gate(data: &[u8]) -> Option<Filter> {
     // GHCN is 270 bytes; other weather data is similar.
     const CANDIDATE_SIZES: &[u32] = &[270, 180, 200, 272, 276, 280, 288, 290, 300, 360];
     for &rec in CANDIDATE_SIZES {
-        if rec < 2 || rec > 65536 {
+        if !(2..=65536).contains(&rec) {
             continue;
         }
         // Try to find head/tail that make the middle an exact multiple of rec.
@@ -2463,7 +2461,7 @@ pub fn best_delta_distance(data: &[u8], candidates: &[usize]) -> usize {
             }
             bits.iter().filter(|x| **x).count()
         };
-        let score = (distinct as u64) << 32 | u64::MAX - dupes.min(u64::MAX);
+        let score = ((distinct as u64) << 32) | (u64::MAX - dupes);
         if score < best_score {
             best_score = score;
             best = d;
@@ -2695,8 +2693,8 @@ t";
         for i in 0..500 {
             data.extend_from_slice(format!("    fn foo{i}() {{\n").as_bytes());
             data.extend_from_slice(format!("        return {i};\n").as_bytes());
-            data.extend_from_slice(format!("    }}\n").as_bytes());
-            data.extend_from_slice(format!("x\n").as_bytes());
+            data.extend_from_slice("    }\n".to_string().as_bytes());
+            data.extend_from_slice("x\n".to_string().as_bytes());
             data.extend_from_slice(format!("    bar{i}();\n").as_bytes());
         }
         data.extend_from_slice(b"partial-tail");
@@ -2980,7 +2978,7 @@ t";
 
     #[test]
     fn transpose_undo_rejects_corrupt_input() {
-        let f = tw(4, 8, 0);
+        let _f = tw(4, 8, 0);
         // Truncated column data still parses structurally (transpose is a
         // permutation) — corruption surfaces in the numbers layer or length
         // checks; direct structural violations must error here.

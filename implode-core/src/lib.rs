@@ -26,6 +26,10 @@
 //!
 //! Design notes live in `DECISIONS.md`, the byte-level container spec in `FORMAT.md`
 //! and the measured behaviour in `BENCHMARKS.md`.
+// Codec loops index several parallel tables (symbol, frequency, code, state) by the
+// same counter, and model tables are filled with repeated pushes of a prior value.
+// Iterator rewrites of those hot loops obscure the table layout without helping.
+#![allow(clippy::needless_range_loop, clippy::same_item_push)]
 
 use std::fmt;
 

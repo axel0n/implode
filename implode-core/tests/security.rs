@@ -187,9 +187,8 @@ fn truncated_container_is_an_error_not_a_panic() {
         "need a real container"
     );
     for n in 0..packed.len() {
-        match unpack(&packed[..n]) {
-            Ok(v) => panic!("a {n}-byte prefix decoded to {} bytes", v.len()),
-            Err(_) => {}
+        if let Ok(v) = unpack(&packed[..n]) {
+            panic!("a {n}-byte prefix decoded to {} bytes", v.len())
         }
     }
     // A byte appended after a valid container is a length mismatch, not a silent success.

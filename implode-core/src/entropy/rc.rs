@@ -628,7 +628,6 @@ pub struct SplitLitModel3 {
     m1: SplitTree,
     m2: SplitTree,
     m3: SplitTree,
-    move_bits: u32,
     /// `update[bit << 11 | p]` is the post-bit probability. Replacing the shift
     /// sequence with one L1 lookup keeps the adaptive update off the critical path.
     update: Vec<u16>,
@@ -673,7 +672,6 @@ impl SplitLitModel3 {
             m1: SplitTree::new(c1),
             m2: SplitTree::new(c2),
             m3: SplitTree::new(c3),
-            move_bits,
             update,
         }
     }
@@ -774,7 +772,7 @@ mod tests {
 
     #[test]
     fn range_coder_round_trips_random_bits() {
-        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut probs = [PROB_TOTAL as u16 / 2; 8];
         let mut bits = Vec::new();
         let mut x: u32 = 0x1234_5678;
         for _ in 0..20_000 {
@@ -786,7 +784,7 @@ mod tests {
             enc.encode_bit(&mut probs[(i * 7) % 8], b);
         }
         let payload = enc.finish();
-        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut probs = [PROB_TOTAL as u16 / 2; 8];
         let mut dec = RangeDecoder::new(&payload);
         for (i, &b) in bits.iter().enumerate() {
             assert_eq!(dec.decode_bit(&mut probs[(i * 7) % 8]), b);
@@ -795,7 +793,7 @@ mod tests {
 
     #[test]
     fn range_coder_rate3_round_trips_random_bits() {
-        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut probs = [PROB_TOTAL as u16 / 2; 8];
         let mut bits = Vec::new();
         let mut x: u32 = 0x1234_5678;
         for _ in 0..20_000 {
@@ -807,7 +805,7 @@ mod tests {
             enc.encode_bit_mv(&mut probs[(i * 7) % 8], b, 3);
         }
         let payload = enc.finish();
-        let mut probs = vec![PROB_TOTAL as u16 / 2; 8];
+        let mut probs = [PROB_TOTAL as u16 / 2; 8];
         let mut dec = RangeDecoder::new(&payload);
         for (i, &b) in bits.iter().enumerate() {
             assert_eq!(dec.decode_bit_mv(&mut probs[(i * 7) % 8], 3), b);
@@ -1016,7 +1014,6 @@ mod tests {
         let mut data = Vec::new();
         let mut x: u32 = 21;
         let mut p1 = 0u8;
-        let mut p2 = 0u8;
         for _ in 0..60_000 {
             x = x.wrapping_mul(1664525).wrapping_add(1013904223);
             let b = if (x >> 27) < 6 {
@@ -1025,7 +1022,6 @@ mod tests {
                 p1
             };
             data.push(b);
-            p2 = p1;
             p1 = b;
         }
         let mut enc = RangeEncoder::new();

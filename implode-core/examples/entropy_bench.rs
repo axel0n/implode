@@ -47,15 +47,14 @@ fn main() {
         freqs[i] = c;
     }
     let codec = HuffmanCodec::new(&freqs);
-    let mut hbuf = Vec::new();
-    {
+    let hbuf = {
         use implode_core::entropy::rans::BitWriter;
         let mut w = BitWriter::new();
         for &s in &syms {
             codec.encode_into(&mut w, s as u8).unwrap();
         }
-        hbuf = w.finish();
-    }
+        w.finish()
+    };
 
     let iters = 2000;
     let bytes = syms.len();

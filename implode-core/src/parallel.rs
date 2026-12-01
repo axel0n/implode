@@ -878,7 +878,7 @@ fn compress_byte_plane(
     let checksum = xxh64(data);
     let words = total / 4;
     let tail = &data[words * 4..];
-    let mut planes: Vec<Vec<u8>> = vec![Vec::with_capacity(words); 4];
+    let mut planes: Vec<Vec<u8>> = (0..4).map(|_| Vec::with_capacity(words)).collect();
     for word in data[..words * 4].chunks_exact(4) {
         for (plane, byte) in planes.iter_mut().zip(word) {
             plane.push(*byte);
@@ -2484,7 +2484,7 @@ mod tests {
         // The floor never adds splitting: with -j1 the plan is one chunk either way.
         assert_eq!(plan(64 * MIB, Mode::Balanced, 1, Some(2 * MIB)).len(), 1);
         // ...and it never applies below the parallel threshold.
-        assert_eq!(plan(2 * MIB, Mode::Neutron, 8, Some(1 * MIB)).len(), 1);
+        assert_eq!(plan(2 * MIB, Mode::Neutron, 8, Some(MIB)).len(), 1);
     }
 
     /// Pins the shipped policy, not just the mechanism: changing the floor is a documented

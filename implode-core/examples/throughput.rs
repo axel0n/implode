@@ -145,7 +145,7 @@ fn main() {
 
 /// Fixed fresh-text blob for decode staging: distinct _dictsrc files concatenated to
 /// >= `mb` megabytes (sorted paths = deterministic). Repeats would push decoders into
-/// memcpy-regime; distinct bytes keep it representative. Cached after first build.
+/// > memcpy-regime; distinct bytes keep it representative. Cached after first build.
 fn fresh_text_blob(mb: usize) -> Vec<u8> {
     use std::sync::OnceLock;
     static BLOB: OnceLock<Vec<u8>> = OnceLock::new();
@@ -207,7 +207,8 @@ fn ref_columns(path: &str, data: &[u8], iters: usize, warmup: usize, stage_mb: u
     // (label, exe, comp args, dec args, spawn_ms). All I/O is file-in / memory-out;
     // nothing but the codec is timed. Spawn constants are .NET-measured `--version`
     // medians (zstd 26 ms, xz 25 ms).
-    let cfgs: Vec<(&str, std::path::PathBuf, Vec<&str>, Vec<&str>, f64)> = vec![
+    type Rival<'a> = (&'a str, std::path::PathBuf, Vec<&'a str>, Vec<&'a str>, f64);
+    let cfgs: Vec<Rival> = vec![
         (
             "zstd/3",
             zstd.clone(),
@@ -239,7 +240,6 @@ fn ref_columns(path: &str, data: &[u8], iters: usize, warmup: usize, stage_mb: u
     ];
     for (label, exe, cargs, dargs, spawn) in &cfgs {
         let mut ct = Vec::with_capacity(iters);
-        let mut cbytes = 0usize;
         let mut comp_bytes = Vec::new();
         for _ in 0..warmup.max(1) {
             let (_, b) = run_mem(exe, cargs, &src);
@@ -250,7 +250,7 @@ fn ref_columns(path: &str, data: &[u8], iters: usize, warmup: usize, stage_mb: u
             ct.push(ms);
             comp_bytes = b;
         }
-        cbytes = comp_bytes.len();
+        let cbytes = comp_bytes.len();
         // Verify once via a file-staged decode (outside timing).
         let cf = dir.join(format!("{}.c", label.replace('/', "_")));
         std::fs::write(&cf, &comp_bytes).expect("stage comp bytes");

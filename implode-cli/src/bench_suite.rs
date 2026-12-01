@@ -549,7 +549,7 @@ fn generate(root: &Path, count: usize) -> Result<Vec<PathBuf>> {
         };
         let mut data = Vec::with_capacity(size);
         match index % 10 {
-            0 | 1 | 2 => {
+            0..=2 => {
                 let mut line = 0usize;
                 while data.len() < size {
                     data.extend_from_slice(

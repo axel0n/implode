@@ -359,12 +359,8 @@ impl<'a> MatchFinder<'a> {
     /// Cheap trick: rather than maintaining a per-position "too old" flag we simply
     /// re-insert the surviving dictionary window back into a fresh chain from the
     /// oldest in-window position forward. Called once, not per byte.
-    fn trim(&mut self, input_start: usize) {
-        let limit = input_start.saturating_sub(self.cfg.window as usize);
-        if limit == 0 {
-            return;
-        }
-        // Positions < limit are unreachable; the chain links pointing at them will be
+    fn trim(&mut self, _input_start: usize) {
+        // Positions < `input_start - window` are unreachable; the chain links pointing at them will be
         // rejected by `search` anyway, so nothing to do. This function exists as the
         // single place where that policy is documented and where a future
         // "generational chain" optimisation would hook in.
@@ -450,7 +446,7 @@ impl<'a> MatchFinder<'a> {
     /// Walk the hash chain at `pos` and write the best `max_candidates` matches into
     /// `out`, longest first, ties toward the newer (smaller) offset.
     ///
-    /// This is the DP's hot path: `parse_optimal` calls it at every byte. The old
+    /// This is the DP's hot path: `parse_optimal_range` calls it at every byte. The old
     /// implementation collected every candidate into stack arrays, then allocated a
     /// `Vec`, sorted it and truncated. Here the top-K is maintained directly (K is 4 at
     /// Balanced L5, not 20) and the caller's buffer is reused, so the DP does no

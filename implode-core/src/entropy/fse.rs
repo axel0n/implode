@@ -14,6 +14,7 @@
 use crate::entropy::rans::{Model, PROB_TOTAL};
 
 const TABLE_LOG: u32 = 12;
+#[cfg(test)]
 const TABLE_SIZE: usize = 1 << TABLE_LOG;
 
 /// A decode table for one context. `new_state`/`nb_bits`/`symbol` are indexed by state.
@@ -180,7 +181,7 @@ fn get_u32(data: &[u8], pos: &mut usize) -> crate::Result<u32> {
 /// symbol `i`; the class count is part of the stream.
 pub fn encode_blocks(symbols: &[u8], ctxs: &[u8], classes: usize, block_len: usize) -> Vec<u8> {
     assert_eq!(symbols.len(), ctxs.len());
-    assert!(classes >= 1 && classes <= 16);
+    assert!((1..=16).contains(&classes));
     let blocks = symbols.len().div_ceil(block_len.max(1));
     let mut out = Vec::new();
     out.push(classes as u8);

@@ -1,0 +1,4 @@
+# Parser/encoder entry points thread mode, level, dictionary, models and output
+# sinks through one call; bundling them into structs would only move the arguments.
+too-many-arguments-threshold = 9
+msrv = "1.75"

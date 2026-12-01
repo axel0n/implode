@@ -25,8 +25,6 @@ jobs:
 
   clippy:
     runs-on: windows-latest
-    # Advisory until the existing lint backlog (~80 findings) is cleared; then remove.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

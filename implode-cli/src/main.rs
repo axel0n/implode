@@ -607,7 +607,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         let output = a
             .output
             .clone()
-            .unwrap_or_else(|| bundle::default_archive_path(&[input.clone()]));
+            .unwrap_or_else(|| bundle::default_archive_path(std::slice::from_ref(&input)));
         if is_archive_input(&input)
             && output
                 .extension()
@@ -1084,7 +1084,6 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 max_output_bytes: a.max_output,
                 max_expansion_ratio: a.max_ratio,
                 extra_dicts,
-                ..Default::default()
             };
             let (decoded, _) = implode_core::parallel::decompress(&bytes, &dopts)?;
             std::fs::write(&out_path, &decoded).map_err(|e| io(out_path.display(), e))?;
@@ -2390,7 +2389,6 @@ fn cmd_dict_train(a: DictTrainArgs) -> anyhow::Result<()> {
         min_ngram: a.min_ngram.max(2),
         max_ngram: a.max_ngram.max(a.min_ngram.max(2)),
         min_docs: a.min_docs,
-        ..Default::default()
     };
     let rep = dict::train(&corpus, cfg);
     if let Some(why) = rep.relaxed {

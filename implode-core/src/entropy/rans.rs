@@ -810,6 +810,15 @@ impl<'a> BitReader<'a> {
     }
 }
 
+impl BitWriter {
+    /// Total bits written so far. Test-only, which is why it lives in a separate impl.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    fn nbits_debug(&self) -> usize {
+        self.nbits as usize + self.out.len() * 8
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------------------
@@ -1205,7 +1214,7 @@ mod tests {
         );
         // A non-byte-aligned run must not silently round up to a whole extra byte of
         // nothing, or the extra-bit stream grows for every match.
-        assert_eq!(payload.len(), (bits + 7) / 8, "payload is over-padded");
+        assert_eq!(payload.len(), bits.div_ceil(8), "payload is over-padded");
         let mut r = BitReader::new(&payload);
         for (v, n) in &cases {
             assert_eq!(r.get(*n).unwrap(), *v & mask_of(*n), "n={n}");
@@ -1339,14 +1348,5 @@ mod tests {
             }
         }
         assert_eq!(detected, trials, "every single-bit flip must be detected");
-    }
-}
-
-impl BitWriter {
-    /// Total bits written so far. Test-only, which is why it lives in a separate impl.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn nbits_debug(&self) -> usize {
-        self.nbits as usize + self.out.len() * 8
     }
 }

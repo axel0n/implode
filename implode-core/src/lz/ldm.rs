@@ -243,7 +243,7 @@ impl<'a> Ldm<'a> {
             return None;
         }
         let max_len = (self.end - pos).min(crate::entropy::rans::MAX_MATCH_LEN as usize);
-        let len = compare(&self.data, pos, cand, max_len);
+        let len = compare(self.data, pos, cand, max_len);
         if len >= self.cfg.min_match {
             Some(Match {
                 offset: off as u32,

@@ -672,7 +672,7 @@ pub fn huffman_stream_len(codecs: &[HuffmanCodec], hists: &[[u32; 256]]) -> usiz
             }
         }
     }
-    ((bits + 7) / 8) as usize
+    bits.div_ceil(8) as usize
 }
 
 /// Serialize a per-context codec list: per context, `varint(n_used)` followed by

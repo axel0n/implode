@@ -128,7 +128,6 @@ const CHUNK_VERSION_MODES: u8 = 9;
 const CHUNK_VERSION_ADAPT: u8 = 10;
 /// Version written when adaptive literals also use the matched-literal context (v11).
 const CHUNK_VERSION_MATCHED: u8 = 11;
-const CHUNK_VERSION_RANS_LIT: u8 = 7;
 
 /// Stream-coding mode bits in the v9/v10 modes byte.
 const MODE_LIT_HUFF: u8 = 1 << 0;
@@ -830,9 +829,9 @@ impl Hist {
     #[inline]
     fn add_len(&mut self, len: u32, is_rep: bool) {
         if is_rep {
-            self.len_rep[len_code(len) as usize] += 1;
+            self.len_rep[len_code(len)] += 1;
         } else {
-            self.len_new[len_code(len) as usize] += 1;
+            self.len_new[len_code(len)] += 1;
         }
     }
 }
@@ -1091,13 +1090,13 @@ impl Models {
 
     #[inline]
     fn price_len_new(&self, len: u32) -> f64 {
-        let c = len_code(len) as usize;
+        let c = len_code(len);
         self.price_len_new[c] + len_extra_bits(c) as f64
     }
 
     #[inline]
     fn price_len_rep(&self, len: u32) -> f64 {
-        let c = len_code(len) as usize;
+        let c = len_code(len);
         self.price_len_rep[c] + len_extra_bits(c) as f64
     }
 
@@ -1220,7 +1219,7 @@ impl GenericTextBinaryPipeline {
                     self.compress_chunk_bits(data, dict, mode, total, filter.clone(), Some(bits))?;
                 if best
                     .as_ref()
-                    .is_none_or(|b| r.payload.len() < b.payload.len())
+                    .map_or(true, |b| r.payload.len() < b.payload.len())
                 {
                     best = Some(r);
                 }
@@ -2869,14 +2868,6 @@ impl Step {
     }
 }
 
-/// Dynamic programming over sequence prices.
-///
-/// Restarts every [`DP_BLOCK`] bytes to bound memory; the repeat-offset state carries
-/// across the restart, so only a tiny amount of cross-block optimality is lost.
-fn parse_optimal(buf: &[u8], start: usize, params: &ParseParams, models: &Models) -> Vec<Seq> {
-    parse_optimal_range(buf, start, buf.len(), params, models, true)
-}
-
 /// Parse `[start, end)` with the DP, optionally without LDM.
 ///
 /// `start` is both the first emitted byte and the finder's `data_start`, so
@@ -3104,15 +3095,6 @@ fn parse_optimal_range(
             }
         }
         path.sort_by_key(|(p, _)| *p);
-        {
-            let mut covered = 0usize;
-            for (p, step) in &path {
-                let len = step.len() as usize;
-                if *p != covered {}
-                covered = p + len;
-            }
-            if covered != m {}
-        }
 
         let mut pos = block_start;
 
@@ -3188,7 +3170,7 @@ fn probe_lengths(max_len: u32) -> Probe {
         return p;
     }
     let push = |v: u32, p: &mut Probe| {
-        if (p.n as usize) < p.lens.len() {
+        if p.n < p.lens.len() {
             p.lens[p.n] = v;
             p.n += 1;
         }
@@ -3521,7 +3503,7 @@ fn encode(
                 let b1 = if pos > 0 { buf[pos - 1] } else { 0 };
                 let b2 = if pos > 1 { buf[pos - 2] } else { 0 };
                 let ctx = lit_ctx(bits, prev_was_lit, b1, b2);
-                flags.push(flags::LIT as u8);
+                flags.push(flags::LIT);
                 lits.push(pack_ctx(ctx, b as u16));
                 // Matched literal: the byte a just-finished match predicts.
                 let pred = if has_match && (last_match_off as usize) <= pos {
@@ -3537,7 +3519,7 @@ fn encode(
                 pos += 1;
             }
             Seq::New(len, off) => {
-                flags.push(flags::MATCH_NEW as u8);
+                flags.push(flags::MATCH_NEW);
                 len_prev.push(prev_len);
                 off_len.push(len);
                 collect_len(&mut lens, &mut bit_enc, len);
@@ -3551,7 +3533,7 @@ fn encode(
                 pos += len as usize;
             }
             Seq::Rep0(len) => {
-                flags.push(flags::MATCH_REP0 as u8);
+                flags.push(flags::MATCH_REP0);
                 rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
@@ -3561,7 +3543,7 @@ fn encode(
                 pos += len as usize;
             }
             Seq::Rep0Short(len) => {
-                flags.push(flags::MATCH_REP0_SHORT as u8);
+                flags.push(flags::MATCH_REP0_SHORT);
                 rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
@@ -3574,7 +3556,7 @@ fn encode(
                 // `k` is 1..=3 here: slot 0 goes through `Rep0`/`Rep0Short`. The flag index
                 // is `MATCH_REP1 + (k - 1)`, which is contiguous and leaves `MATCH_REP0_SHORT`
                 // reachable â€” the two must not overlap.
-                flags.push(flags::MATCH_REP1 as u8 + (k as u8 - 1));
+                flags.push(flags::MATCH_REP1 + (k - 1));
                 rep_prev.push(prev_len);
                 collect_len(&mut rep_lens, &mut bit_enc, len);
                 prev_len = len;
@@ -3588,7 +3570,7 @@ fn encode(
                 pos += len as usize;
             }
             Seq::Ldm(len, off) => {
-                flags.push(flags::MATCH_LDM as u8);
+                flags.push(flags::MATCH_LDM);
                 len_prev.push(prev_len);
                 off_len.push(len);
                 collect_len(&mut lens, &mut bit_enc, len);
@@ -3741,8 +3723,7 @@ fn encode(
                 for &v in &lits {
                     hists[ctx_of(v)][(v & 0xFF) as usize] += 1;
                 }
-                let codecs: Vec<HuffmanCodec> =
-                    hists.iter().map(|h| HuffmanCodec::new(h)).collect();
+                let codecs: Vec<HuffmanCodec> = hists.iter().map(HuffmanCodec::new).collect();
                 let mut w = BitWriter::new();
                 for &v in &lits {
                     codecs[ctx_of(v)].encode_into(&mut w, (v & 0xFF) as u8)?;
@@ -4000,7 +3981,6 @@ fn encode(
     // v18: choose the flat (v17) or match-length-context adaptive models per chunk.
     // The choice is ONE version bit, so it must cover both length and offset; encode all
     // four adaptive variants and compare the combined footprint.
-    let mut use_len_ctx: u8 = 0;
     let (rans_len, rans_rep) = trial!(7, {
         let rans_len = if !len_syms.is_empty() {
             let mut enc = RansEncoder::default();
@@ -4077,7 +4057,7 @@ fn encode(
     if force_fse || fse_trial_win {
         best = 0;
     }
-    use_len_ctx = best as u8;
+    let use_len_ctx = best as u8;
     let (adapt_len, adapt_rep) = std::mem::take(&mut len_variants[best]);
     let adapt_off = std::mem::take(&mut off_variants[best]);
 
@@ -4170,7 +4150,7 @@ fn ctx_of(packed: u16) -> usize {
 
 #[inline]
 fn collect_len(lens: &mut Vec<u8>, bits: &mut BitWriter, len: u32) {
-    let c = len_code(len) as usize;
+    let c = len_code(len);
     debug_assert!(c < LEN_ALPHABET);
     lens.push(c as u8);
     let eb = len_extra_bits(c);
@@ -4189,7 +4169,7 @@ fn collect_off(
 ) {
     let (code, low, extra) = off_encode(off);
     debug_assert!(
-        (code as usize) < OFF_ALPHABET,
+        code < OFF_ALPHABET,
         "offset code {code} exceeds the alphabet"
     );
     offs.push(pack_ctx(off_ctx(prev_off), code as u16));
@@ -5058,10 +5038,10 @@ pub fn decode_chunk_with(
     }
     let backend = Backend::from_u8(payload[0])?;
     let version = payload[1];
-    if version < CHUNK_VERSION_MIN || version > CHUNK_VERSION {
-        return Err(Error::CorruptStream(
-            format!("chunk payload version {version} mismatch").into(),
-        ));
+    if !(CHUNK_VERSION_MIN..=CHUNK_VERSION).contains(&version) {
+        return Err(Error::CorruptStream(format!(
+            "chunk payload version {version} mismatch"
+        )));
     }
     if backend == Backend::Store {
         return Ok((
@@ -6171,8 +6151,8 @@ mod tests {
         // Dictionary dominated by 'z': 4096 bytes stride-sampled to ~4096 counts.
         let dict = vec![b'z'; 4096];
         let primed = Models::build(&h, &dict);
-        let z = 1 * 256 + b'z' as usize;
-        let a = 1 * 256 + b'a' as usize;
+        let z = 256 + b'z' as usize;
+        let a = 256 + b'a' as usize;
         assert!(
             primed.price_lit[z] < plain.price_lit[z] - 1.0,
             "'z' should be dramatically cheaper primed ({} vs {})",
@@ -6505,7 +6485,7 @@ mod tests {
         assert!(
             lined_cands
                 .iter()
-                .any(|f| matches!(f, Filter::Transpose { width, stride, head: _, .. } if (2..=32).contains(width) && *stride >= 2)),
+                .any(|f| matches!(f, Filter::Transpose { width, stride, .. } if (2..=32).contains(width) && *stride >= 2)),
             "line-numbered text must offer Transpose, got {lined_cands:?}"
         );
         // Digit-dense but NON-uniform lines keep plain Numbers (transpose
@@ -6665,12 +6645,11 @@ mod tests {
             .compress_chunk(&data, &a, Mode::Balanced, data.len())
             .unwrap();
         // Different dictionary => different history => must not silently produce bytes.
-        match p.decompress_chunk(&r.payload, &b) {
-            Ok((out, _)) => assert_ne!(
+        if let Ok((out, _)) = p.decompress_chunk(&r.payload, &b) {
+            assert_ne!(
                 out, data,
                 "decoded to the input despite the wrong dictionary"
-            ),
-            Err(_) => {}
+            )
         }
     }
 
