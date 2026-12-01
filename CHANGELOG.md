@@ -5,6 +5,14 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Fast mode
+
+- **Fast defaults to chain depth 3 and `--level` now works in Fast.** L0..L9 map to
+  depth 3/4/6/8/11/16/24/32/48/64. On a 5-file set (apache log, owid-co2 CSV, GitHub
+  JSON, edgehtml.dll, GHCN) single-thread: 14,875,079 B / 4.95 s vs the old fixed
+  depth 11 at 14,700,537 B / 6.73 s (-26 % time, +1.2 % size), level with zstd -12
+  (14,884,826 B). `-m fast -l 4` reproduces the old output byte-for-byte.
+
 ### Browser benchmark
 
 - **Local browser UI vs Brotli 11.** `node browser/server.mjs` serves a drag-and-drop

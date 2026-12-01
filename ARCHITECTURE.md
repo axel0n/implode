@@ -7,7 +7,8 @@ Per-chunk flow in `compress_chunk_with`: prefilter → `parse_params` → parse 
 raw-store fallback (payload ≥ input ⇒ stored verbatim, +2 B). Decode mirrors it.
 
 - **Fast**: one greedy parse, no price models (provisional prefix skipped, idea-33 gate
-  off), 1 literal-context bit. Levels scale chain depth 2→11, window 1 MiB.
+  off). Levels pick chain depth 3/4/6/8/11/16/24/32/48/64 (L0 default = 3; L4 = the
+  pre-0.4.10 fixed depth 11), window 2 MiB.
 - **Balanced**: lazy greedy (2-ahead lookahead at L≥3) at L0–3 with provisional models
   from a 64 KiB prefix estimate; optimal DP at L≥4. 3 context bits. Two-pass.
 - **Neutron**: full estimate models + optimal DP always. 4 context bits, min_match 3.
@@ -20,11 +21,11 @@ Hash-chain finder over dict-prefix + input. 8-byte key, splitmix64 finalizer int
 
 | | Fast | Balanced | Neutron |
 |---|---|---|---|
-| tables × bits | 1 × 15 | 2 × 17 | 3 × 18 |
-| chain depth | 2+L | 8+3L | 32+12L |
-| min_match | 4 | 4 | 3 |
-| window | 1 MiB | 8 MiB | 64 MiB |
-| nice-len exit | 32 | 48+2L | 128 |
+| tables × bits | 1 × 16 | 2 × 20 | 2 × 20 |
+| chain depth | ladder 3…64 (L0 = 3) | 8+3L | 128 (L0: 8) |
+| min_match | 4 | 4 | 4 |
+| window | 2 MiB | 8 MiB | 64 MiB |
+| nice-len exit | 32 (L≥5: 64) | 48+2L | 56 |
 
 Multi-salt tables decorrelate collision pile-ups. 4 LZMA-style repeat slots. LDM is a
 separate grid table (min_match 64 / 32+8L / 48+16L, window 64M/64M/256M, step 8/2/1),
