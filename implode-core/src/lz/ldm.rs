@@ -283,7 +283,7 @@ impl<'a> Ldm<'a> {
         for p in from..to {
             self.advance_to(p);
             if let Some(m) = self.find(p) {
-                if best.as_ref().map_or(true, |b| m.len > b.len) {
+                if best.as_ref().is_none_or(|b| m.len > b.len) {
                     best = Some(m);
                 }
             }

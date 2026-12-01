@@ -1414,7 +1414,7 @@ fn prefix_layout(data: &[u8], width: usize) -> Option<(usize, usize, usize, Vec<
             continue;
         }
         let line_len = i - start;
-        if rows % 8 == 0 {
+        if rows.is_multiple_of(8) {
             mask.push(0);
         }
         if line_len >= width {

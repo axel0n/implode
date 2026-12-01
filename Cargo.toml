@@ -7,7 +7,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.4.9"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/voidex/implode-engine"
 description = "Implode Engine - a general purpose data compression library powering Voidex (.vdx)"

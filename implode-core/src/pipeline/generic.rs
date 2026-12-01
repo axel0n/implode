@@ -1219,7 +1219,7 @@ impl GenericTextBinaryPipeline {
                     self.compress_chunk_bits(data, dict, mode, total, filter.clone(), Some(bits))?;
                 if best
                     .as_ref()
-                    .map_or(true, |b| r.payload.len() < b.payload.len())
+                    .is_none_or(|b| r.payload.len() < b.payload.len())
                 {
                     best = Some(r);
                 }
@@ -2343,15 +2343,16 @@ fn parse_greedy_range(
         let mut rep_best: Option<(u32, usize)> = None;
         let mut choice: Option<(u32, Kind)> = None;
         for (i, &l) in rep_lens.iter().enumerate() {
-            if l > 0 && choice.as_ref().map_or(true, |(bl, _)| l > *bl) {
+            if l > 0 && choice.as_ref().is_none_or(|(bl, _)| l > *bl) {
                 choice = Some((l, Kind::Rep(i)));
                 rep_best = Some((l, i));
             }
         }
         if let Some(m) = ldm_hit {
-            if choice.as_ref().map_or(true, |(bl, k)| {
-                m.len > *bl || (m.len == *bl && matches!(k, Kind::New(_)))
-            }) {
+            if choice
+                .as_ref()
+                .is_none_or(|(bl, k)| m.len > *bl || (m.len == *bl && matches!(k, Kind::New(_))))
+            {
                 choice = Some((m.len, Kind::Ldm(m.offset)));
             }
         }
@@ -2376,7 +2377,7 @@ fn parse_greedy_range(
                     )
             });
             if !priced_out
-                && choice.as_ref().map_or(true, |(bl, k)| {
+                && choice.as_ref().is_none_or(|(bl, k)| {
                     m.len > *bl || (m.len == *bl && matches!(k, Kind::Rep(_)))
                 })
             {
@@ -2451,13 +2452,13 @@ fn parse_greedy_range(
                             .map(|(i, l)| (*l, Kind::Rep(i)))
                             .max_by_key(|(l, _)| *l);
                         if let Some(m) = ldm.as_ref().and_then(|l| l.find(ahead)) {
-                            if ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl) {
+                            if ahead_best.as_ref().is_none_or(|(bl, _)| m.len > *bl) {
                                 ahead_best = Some((m.len, Kind::Ldm(m.offset)));
                             }
                         }
                         if let Some(m) = mf.best_match(ahead) {
                             if m.len as usize >= min_match
-                                && ahead_best.as_ref().map_or(true, |(bl, _)| m.len > *bl)
+                                && ahead_best.as_ref().is_none_or(|(bl, _)| m.len > *bl)
                             {
                                 ahead_best = Some((m.len, Kind::New(m.offset)));
                             }
@@ -3975,9 +3976,6 @@ fn encode(
 
     let len_syms: Vec<usize> = lens.iter().map(|&c| c as usize).collect();
     let rep_syms: Vec<usize> = rep_lens.iter().map(|&c| c as usize).collect();
-    // The repeat-length stream is written after the offset stream (wire order:
-    // flag, lit, len, off, rep, bits); keep it here and emit it later.
-    let rep_out: Vec<u8>;
     // v18: choose the flat (v17) or match-length-context adaptive models per chunk.
     // The choice is ONE version bit, so it must cover both length and offset; encode all
     // four adaptive variants and compare the combined footprint.
@@ -4063,14 +4061,16 @@ fn encode(
 
     let rans_total = rans_len.len() + rans_rep.len() + len_tables;
     let adapt_total = adapt_len.len() + adapt_rep.len();
-    if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
+    // The repeat-length stream is written after the offset stream (wire order:
+    // flag, lit, len, off, rep, bits); keep it here and emit it later.
+    let rep_out = if !(len_syms.is_empty() && rep_syms.is_empty()) && adapt_total < rans_total {
         len_adapt = true;
         stats.stream_len += put_stream(&mut out, &adapt_len) as u64;
-        rep_out = adapt_rep;
+        adapt_rep
     } else {
         stats.stream_len += put_stream(&mut out, &rans_len) as u64;
-        rep_out = rans_rep;
-    }
+        rans_rep
+    };
     if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
         off_adapt = true;
         stats.stream_off += put_stream(&mut out, &adapt_off) as u64;

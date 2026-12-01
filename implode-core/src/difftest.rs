@@ -132,7 +132,7 @@ pub fn synthetic(pattern: Pattern, len: usize) -> Vec<u8> {
                 v.extend_from_slice(line.as_bytes());
                 // A code-looking line every few lines: longer, repeated, and at a
                 // distance that is neither the line length nor a power of two.
-                if rng(&mut s) % 5 == 0 {
+                if rng(&mut s).is_multiple_of(5) {
                     v.extend_from_slice(
                         b"    if let Some(chunk) = map.get(&key) { return chunk.len(); }\n",
                     );

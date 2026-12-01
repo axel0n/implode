@@ -1261,7 +1261,7 @@ mod tests {
         let mut v = Vec::with_capacity(n + 8192);
         while v.len() < n {
             v.extend_from_slice(&block);
-            v.extend(std::iter::repeat(b'Z').take(6000));
+            v.extend(std::iter::repeat_n(b'Z', 6000));
         }
         v.truncate(n);
         v

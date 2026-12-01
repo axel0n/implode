@@ -164,7 +164,7 @@ fn limit_lengths(freqs: &[u32; 256], lengths: &mut [u32; 256]) {
         }
     }
     // The Huffman tree guarantees an even number of over-long leaves.
-    debug_assert!(overflow % 2 == 0, "huffman overflow must be even");
+    debug_assert!(overflow.is_multiple_of(2), "huffman overflow must be even");
     overflow &= !1;
 
     let max = MAX_CODE_LEN as usize;

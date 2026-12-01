@@ -879,7 +879,7 @@ fn compress_byte_plane(
     let words = total / 4;
     let tail = &data[words * 4..];
     let mut planes: Vec<Vec<u8>> = (0..4).map(|_| Vec::with_capacity(words)).collect();
-    for word in data[..words * 4].chunks_exact(4) {
+    for word in data[..words * 4].as_chunks::<4>().0 {
         for (plane, byte) in planes.iter_mut().zip(word) {
             plane.push(*byte);
         }
@@ -1388,7 +1388,7 @@ pub fn trial_filter(
             let Some(sf) = sf else { continue };
             let c = encode_chunk(engine, sample, dict, mode, level, 0, total, sf)?;
             let n = c.payload.len();
-            if n < none.payload.len() && best.map_or(true, |(b, _, _)| n < b) {
+            if n < none.payload.len() && best.is_none_or(|(b, _, _)| n < b) {
                 best = Some((n, width, split));
             }
         }
@@ -1494,7 +1494,7 @@ fn trial_filter_inner(
                     eprintln!("  width={width} cand={cand_len}");
                 }
                 if cand_len * 100 <= (none.payload.len() as u64) * 98
-                    && widths.map_or(true, |(n, _)| cand_len < n)
+                    && widths.is_none_or(|(n, _)| cand_len < n)
                 {
                     widths = Some((cand_len, width));
                 }
@@ -1729,7 +1729,7 @@ fn trial_filter_inner(
             if trace {
                 eprintln!("full: cand={cand_len} filter={f:?}");
             }
-            if best.as_ref().map_or(true, |(b, _)| cand_len < *b) {
+            if best.as_ref().is_none_or(|(b, _)| cand_len < *b) {
                 best = Some((cand_len, f));
             }
         }
@@ -1787,7 +1787,7 @@ fn trial_deint(
                     );
                 }
                 if n * 100 <= (split_none.payload.len() as u64) * 98
-                    && best.map_or(true, |(b, _)| n < b)
+                    && best.is_none_or(|(b, _)| n < b)
                 {
                     best = Some((n, width));
                 }
