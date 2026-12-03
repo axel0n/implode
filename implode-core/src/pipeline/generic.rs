@@ -1201,6 +1201,39 @@ impl GenericTextBinaryPipeline {
         total: usize,
         filter: Filter,
     ) -> Result<ChunkResult> {
+        let lz = self.compress_chunk_lz(data, dict, mode, total, filter)?;
+        // Hadron has no time budget: also try context mixing over the raw chunk and keep
+        // the smaller payload. CM is 16-22 % smaller than the LZ path on text, JSON and
+        // source, but decodes at roughly encode speed (~0.5 MB/s), so no other mode uses it.
+        if mode == Mode::Hadron && !data.is_empty() {
+            let cm = kzx::compress_with(data, kzx::Profile::Generic, CM_MEM_LOG2)
+                .map_err(|e| Error::Format(format!("cm encode: {e:?}")))?;
+            if cm.len() + 2 < lz.payload.len() {
+                let mut payload = Vec::with_capacity(cm.len() + 2);
+                payload.push(Backend::Cm as u8);
+                payload.push(CHUNK_VERSION);
+                payload.extend_from_slice(&cm);
+                return Ok(ChunkResult {
+                    stats: Stats {
+                        coded_bytes: payload.len() as u64,
+                        ..Default::default()
+                    },
+                    payload,
+                    flag_bits: 0,
+                });
+            }
+        }
+        Ok(lz)
+    }
+
+    fn compress_chunk_lz(
+        &self,
+        data: &[u8],
+        dict: &Dictionary,
+        mode: Mode,
+        total: usize,
+        filter: Filter,
+    ) -> Result<ChunkResult> {
         // Small chunks can afford a full literal-context trial. `lit_ctx_bits` is per
         // chunk on the wire, and 6/8 bits switch the class model to order-2; notepad and
         // dictsrc prefer different depths, so try the plausible set and keep the
@@ -1800,6 +1833,9 @@ fn offset_cost_bits(off: u32) -> u64 {
     let (code, _, _) = off_encode(off);
     (OFF_LOW_BITS + off_extra_bits(code)) as u64
 }
+
+/// kzx model size for Hadron's CM backend (its maximum; ~0.5 MB/s each way).
+const CM_MEM_LOG2: u8 = 22;
 
 fn stored_payload(data: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(data.len() + 2);
@@ -5065,6 +5101,23 @@ pub fn decode_chunk_with(
             },
         ));
     }
+    if backend == Backend::Cm {
+        // The payload is untrusted: kzx refuses any stream that declares more output than
+        // a chunk may hold or a model larger than the one Hadron writes.
+        let limits = kzx::Limits {
+            max_output: crate::parallel::MAX_CHUNK_ORIGINAL as u64,
+            max_memory: kzx::memory_bytes(kzx::Profile::Generic, CM_MEM_LOG2),
+        };
+        let out = kzx::decompress(&payload[2..], &limits)
+            .map_err(|e| Error::CorruptStream(format!("cm chunk: {e:?}")))?;
+        return Ok((
+            out,
+            Stats {
+                coded_bytes: payload.len() as u64 - 2,
+                ..Default::default()
+            },
+        ));
+    }
 
     let mut p = &payload[2..];
     // v9 modes byte.
@@ -5807,6 +5860,29 @@ mod tests {
             payload: vec![],
             fingerprint: 0,
             corpus_bytes: 0,
+        }
+    }
+
+    /// Hadron trials CM against LZ; on text CM wins, writes backend tag 2, and decodes back.
+    #[test]
+    fn hadron_picks_cm_on_text_and_round_trips() {
+        let text = include_bytes!("../../tests/data/fixture_text256k.bin");
+        let p = GenericTextBinaryPipeline::new(0);
+        let r = p
+            .compress_chunk(text, &empty_dict(), Mode::Hadron, text.len())
+            .unwrap();
+        assert_eq!(r.payload[0], Backend::Cm as u8, "CM should beat LZ on text");
+        let (back, _) = decode_chunk(&r.payload, &empty_dict()).unwrap();
+        assert_eq!(back.as_slice(), text.as_slice());
+    }
+
+    /// A CM chunk body is untrusted: garbage must be an error, never a panic.
+    #[test]
+    fn corrupt_cm_chunk_is_an_error() {
+        for body in [&[][..], &[0xFF; 64][..], &[1, 2, 3, 4, 5, 6, 7, 8][..]] {
+            let mut payload = vec![Backend::Cm as u8, CHUNK_VERSION];
+            payload.extend_from_slice(body);
+            assert!(decode_chunk(&payload, &empty_dict()).is_err());
         }
     }
 

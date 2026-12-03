@@ -29,9 +29,10 @@ pub enum Backend {
     Store = 0,
     /// rANS, normalised 12-bit tables. The v0.1 compression backend.
     Rans = 1,
-    /// Reserved for an arithmetic coder ("Neutron Extrah"). Never written by v0.1, and
-    /// reserved on the wire so a future backend does not need a new chunk format.
-    Arith = 2,
+    /// Context-mixing (kzx) over the raw chunk. Written only by Hadron, and only when it
+    /// beats the LZ payload. This tag was reserved for an arithmetic backend from v0.1,
+    /// so it needs no new chunk format.
+    Cm = 2,
     /// Huffman literals with rANS for other streams. Chunk v7+.
     Huff = 3,
     /// tANS/FSE literals with the rANS model tables (v20 experiment).
@@ -47,13 +48,13 @@ impl Backend {
         match v {
             0 => Ok(Backend::Store),
             1 => Ok(Backend::Rans),
+            2 => Ok(Backend::Cm),
             3 => Ok(Backend::Huff),
             5 => Ok(Backend::Fse),
             6 => Ok(Backend::FseBlocks),
-            other => Err(crate::Error::CorruptStream(match other {
-                2 => "chunk uses an entropy backend this build does not implement".into(),
-                _ => "unknown entropy backend tag".into(),
-            })),
+            _ => Err(crate::Error::CorruptStream(
+                "unknown entropy backend tag".into(),
+            )),
         }
     }
 
@@ -62,7 +63,7 @@ impl Backend {
         match self {
             Backend::Store => "store",
             Backend::Rans => "rans",
-            Backend::Arith => "arith",
+            Backend::Cm => "cm",
             Backend::Huff => "huff",
             Backend::Fse => "fse",
             Backend::FseBlocks => "fse-blocks",

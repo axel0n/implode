@@ -27,7 +27,7 @@ logs, CSVs, executables, and SQL.
 | **Fast** | 35,396,932 B | 10.5 s | speed tier |
 | **Balanced** | 29,924,109 B | 23.7 s | middle tier; beats zstd -15 at equal time |
 | **Neutron** | **27,989,849 B** | 109.2 s | default; beats zstd -19/-22 on size |
-| **Hadron** | **27,879,825 B** | 226.1 s | no-time-budget maximum ratio |
+| **Hadron** | **24,723,405 B** | 663 s | no-time-budget maximum ratio; CM chunks decode at ~0.5 MB/s |
 | **Photon stream** | 29,316,695 B | 374.5 s | bounded-memory streaming |
 | **Photon browse** | **28,778,646 B** | 558.7 s | seekable browsing |
 
@@ -180,5 +180,7 @@ their default levels, no dictionary, zstd `-T12`. Sizes are deterministic; wall 
 are process wall and vary with host load. Full per-file data and history live in
 [BENCHMARKS.md](BENCHMARKS.md) and [SCORECARD.md](SCORECARD.md).
 
-The Hadron target is **20 % under zstd -22**; the current measured margin is ~10 %, so
-that target is not claimed yet.
+The Hadron target is **20 % under zstd -22** (≤24,828,284 B): met at 24,723,405 B
+(−20.3 %). Hadron also tries the kzx context-mixing backend per chunk and keeps the
+smaller payload; CM chunks decode at roughly encode speed, so Hadron is for archives
+where size matters more than unpack time.

@@ -9,6 +9,9 @@ description = "Implode Engine core library: LZ matching, rANS entropy coding, .v
 [dependencies]
 rayon = { workspace = true }
 twox-hash = { workspace = true }
+# Exact pin: Hadron chunks store kzx's byte format, so a kzx release that changes
+# it would make existing files undecodable. Bump only with a golden-file check.
+kzx = "=0.1.1"
 
 [dev-dependencies]
 proptest = { workspace = true }

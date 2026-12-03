@@ -146,6 +146,16 @@ fn version_12_adaptive_len_off_still_decode() {
     assert_eq!(back.as_slice(), want.as_slice(), "v12 round trip diverged");
 }
 
+/// cm_hadron_text256k.vdx is a Hadron chunk stored with the kzx CM backend (tag 2).
+/// It pins kzx's byte format: a kzx upgrade that changes it fails here, not in the field.
+#[test]
+fn hadron_cm_file_still_decodes() {
+    let file = include_bytes!("data/cm_hadron_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("cm decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "cm round trip diverged");
+}
+
 /// v13balanced_text512k.vdx exercises the richer exact-previous-byte adaptive literal
 /// context (chunk version 13, mode bit 5), on top of all the v12 adaptive streams.
 /// Generated with verify-on by the v13 encoder on a 512 KiB text prefix.

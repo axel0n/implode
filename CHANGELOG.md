@@ -5,6 +5,15 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Hadron
+
+- **Context-mixing backend: Hadron meets its 20 %-under-zstd-22 target.** Each Hadron
+  chunk also tries kzx CM (mem 22) over the raw chunk and keeps the smaller payload,
+  stored under the backend tag (2) reserved since v0.1, so no new chunk format. Full
+  22-file corpus: 27,934,141 -> 24,723,405 B (-20.34 % vs zstd -22); text/JSON/source
+  17-22 % under zstd -22. Cost: ~663 s encode, and CM chunks decode at ~0.5 MB/s.
+  kzx is pinned to =0.1.1; `golden.rs` pins its byte format.
+
 ### Fast mode
 
 - **Fast defaults to chain depth 3 and `--level` now works in Fast.** L0..L9 map to

@@ -28,7 +28,9 @@ equal-time analysis follows it.
 > **-10.42 % vs z19** and **-9.99 % vs z22**. It is 58,270 B smaller than Neutron at
 > **1.47× Neutron time**, inside the 2×/z22 budget. Q3 is gated by the Q2 predictor
 > (plus always for GHCN/hdfs); the always-Q3 point was 27,914,022 B at 324 s.
-> Hadron’s **20 %-under-z22 target (≤24,828,284 B)** is not met yet.
+> **2026-12-03: Hadron + CM backend: 24,723,405 B / 663 s (no verify), −20.34 % vs z22.**
+> The 20 %-under-z22 target (≤24,828,284 B) is **met**. Per-chunk trial of kzx context
+> mixing (mem 22) against the LZ payload; CM chunks decode at ~0.5 MB/s.
 >
 > **Fast and Balanced (current).** Fast: 35,412,292 B / 11.2 s; Balanced: 30,035,295 B /
 > 26.3 s. Balanced beats zstd -15 on size at equal time (34,581,457 / 26.2 s). Fast
