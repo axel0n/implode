@@ -31,7 +31,7 @@
 //! Paths use `/`, are relative, and are rejected on extraction if they escape
 //! the destination directory.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -379,21 +379,20 @@ pub fn pack(inputs: &[PathBuf]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Parse a bundle without touching the filesystem.
-pub fn parse(bytes: &[u8]) -> Result<BundleContents> {
-    let mut cursor = Cursor::new(bytes);
+/// Bundle preamble: whether entries carry metadata, the entry count, the archive comment.
+fn parse_preamble(cursor: &mut Cursor<&[u8]>) -> Result<(bool, u64, Vec<u8>)> {
     let mut magic = [0u8; 5];
     cursor.read_exact(&mut magic)?;
     let entry_metadata = has_entry_metadata(&magic);
     if &magic != MAGIC && !entry_metadata {
         bail!("not an Implode bundle");
     }
-    let count = read_u64(&mut cursor)?;
+    let count = read_u64(cursor)?;
     if count > 10_000_000 {
         bail!("bundle entry count is unreasonable");
     }
     let archive_comment = if is_v3(&magic) {
-        let len = read_u32(&mut cursor)? as usize;
+        let len = read_u32(cursor)? as usize;
         if len > 1024 * 1024 {
             bail!("bundle archive metadata too large");
         }
@@ -403,29 +402,45 @@ pub fn parse(bytes: &[u8]) -> Result<BundleContents> {
     } else {
         Vec::new()
     };
+    Ok((entry_metadata, count, archive_comment))
+}
+
+/// One entry header, up to (not including) its data bytes.
+fn parse_entry_header(
+    cursor: &mut Cursor<&[u8]>,
+    entry_metadata: bool,
+) -> Result<(String, bool, u64, EntryMetadata)> {
+    let mut kind = [0u8; 1];
+    cursor.read_exact(&mut kind)?;
+    let is_dir = match kind[0] {
+        0 => true,
+        1 => false,
+        _ => bail!("invalid bundle entry kind"),
+    };
+    let name_len = read_u32(cursor)? as usize;
+    if name_len == 0 || name_len > 1024 * 1024 {
+        bail!("invalid bundle path length");
+    }
+    let mut name = vec![0u8; name_len];
+    cursor.read_exact(&mut name)?;
+    let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
+    safe_relative_path(&path)?;
+    let size = read_u64(cursor)?;
+    let metadata = if entry_metadata {
+        decode_metadata(&read_meta(cursor)?)
+    } else {
+        EntryMetadata::default()
+    };
+    Ok((path, is_dir, size, metadata))
+}
+
+/// Parse a bundle without touching the filesystem.
+pub fn parse(bytes: &[u8]) -> Result<BundleContents> {
+    let mut cursor = Cursor::new(bytes);
+    let (entry_metadata, count, archive_comment) = parse_preamble(&mut cursor)?;
     let mut entries = Vec::new();
     for _ in 0..count {
-        let mut kind = [0u8; 1];
-        cursor.read_exact(&mut kind)?;
-        let is_dir = match kind[0] {
-            0 => true,
-            1 => false,
-            _ => bail!("invalid bundle entry kind"),
-        };
-        let name_len = read_u32(&mut cursor)? as usize;
-        if name_len == 0 || name_len > 1024 * 1024 {
-            bail!("invalid bundle path length");
-        }
-        let mut name = vec![0u8; name_len];
-        cursor.read_exact(&mut name)?;
-        let path = String::from_utf8(name).context("bundle path is not UTF-8")?;
-        safe_relative_path(&path)?;
-        let size = read_u64(&mut cursor)?;
-        let metadata = if entry_metadata {
-            decode_metadata(&read_meta(&mut cursor)?)
-        } else {
-            EntryMetadata::default()
-        };
+        let (path, is_dir, size, metadata) = parse_entry_header(&mut cursor, entry_metadata)?;
         let data_offset = cursor.position() as usize;
         let end = data_offset
             .checked_add(size.try_into().context("bundle entry too large")?)
@@ -474,52 +489,173 @@ pub fn unpack_selected_with(
     selected: &[String],
     overwrite: bool,
 ) -> Result<Vec<String>> {
-    let contents = parse(bytes)?;
-    if destination.exists() && !destination.is_dir() {
-        bail!(
-            "extraction destination is a file, not a directory: {}",
-            destination.display()
-        );
-    }
-    let selected: Vec<String> = selected
-        .iter()
-        .map(|name| name.trim_matches('/').to_string())
-        .filter(|name| !name.is_empty())
-        .collect();
-    for name in &selected {
-        if !contents
-            .entries
+    let mut unpacker = Unpacker::new(destination, selected, overwrite)?;
+    unpacker.feed(bytes)?;
+    unpacker.finish()
+}
+
+/// Streaming extractor: feed it the decoded bundle bytes in any slicing and it writes
+/// each entry to disk as its bytes arrive. Memory stays at one entry header plus one
+/// write buffer, so a multi-gigabyte bundle never has to exist in RAM or in a temp file.
+pub struct Unpacker {
+    destination: PathBuf,
+    overwrite: bool,
+    selected: Vec<String>,
+    matched: Vec<bool>,
+    /// Header bytes that straddle two `feed` calls.
+    pending: Vec<u8>,
+    /// `None` until the preamble is parsed; then whether entries carry metadata.
+    entry_metadata: Option<bool>,
+    entries_left: u64,
+    current: Option<OpenEntry>,
+    written: Vec<String>,
+}
+
+struct OpenEntry {
+    path: String,
+    target: PathBuf,
+    /// `None` when the entry is skipped by the selection.
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    remaining: u64,
+    metadata: EntryMetadata,
+}
+
+fn wants_more_bytes(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+impl Unpacker {
+    pub fn new(destination: &Path, selected: &[String], overwrite: bool) -> Result<Self> {
+        if destination.exists() && !destination.is_dir() {
+            bail!(
+                "extraction destination is a file, not a directory: {}",
+                destination.display()
+            );
+        }
+        let selected: Vec<String> = selected
             .iter()
-            .any(|entry| entry.path == *name || entry.path.starts_with(&format!("{name}/")))
-        {
-            bail!("bundle entry not found: {name}");
+            .map(|name| name.trim_matches('/').to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        std::fs::create_dir_all(destination)?;
+        Ok(Self {
+            destination: destination.to_path_buf(),
+            overwrite,
+            matched: vec![false; selected.len()],
+            selected,
+            pending: Vec::new(),
+            entry_metadata: None,
+            entries_left: 0,
+            current: None,
+            written: Vec::new(),
+        })
+    }
+
+    pub fn feed(&mut self, mut data: &[u8]) -> Result<()> {
+        loop {
+            if let Some(entry) = self.current.as_mut() {
+                let take = entry.remaining.min(data.len() as u64) as usize;
+                if let Some(out) = entry.out.as_mut() {
+                    out.write_all(&data[..take])
+                        .with_context(|| format!("write {}", entry.target.display()))?;
+                }
+                entry.remaining -= take as u64;
+                data = &data[take..];
+                if entry.remaining > 0 {
+                    return Ok(());
+                }
+                self.close_entry()?;
+                continue;
+            }
+            if data.is_empty() {
+                return Ok(());
+            }
+            if self.entry_metadata.is_some() && self.entries_left == 0 {
+                bail!("trailing bytes after the last bundle entry");
+            }
+            // Parse straight from `data` when nothing is pending; only a header split
+            // across two calls is copied.
+            let from_pending = !self.pending.is_empty();
+            if from_pending {
+                self.pending.extend_from_slice(data);
+            }
+            let src: &[u8] = if from_pending { &self.pending } else { data };
+            let mut cursor = Cursor::new(src);
+            let parsed = match self.entry_metadata {
+                None => parse_preamble(&mut cursor).map(|(meta, count, _)| {
+                    self.entry_metadata = Some(meta);
+                    self.entries_left = count;
+                    None
+                }),
+                Some(meta) => parse_entry_header(&mut cursor, meta).map(Some),
+            };
+            let used = cursor.position() as usize;
+            let header = match parsed {
+                Ok(header) => header,
+                Err(e) if wants_more_bytes(&e) => {
+                    if !from_pending {
+                        self.pending.extend_from_slice(data);
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let carry = if from_pending {
+                let rest = self.pending.split_off(used);
+                self.pending.clear();
+                Some(rest)
+            } else {
+                data = &data[used..];
+                None
+            };
+            if let Some((path, is_dir, size, metadata)) = header {
+                self.entries_left -= 1;
+                self.open_entry(path, is_dir, size, metadata)?;
+            }
+            // The rest of a straddling header's call: `pending` is empty again, so this
+            // nests at most one level.
+            if let Some(rest) = carry {
+                return self.feed(&rest);
+            }
         }
     }
-    std::fs::create_dir_all(destination)?;
-    let mut written = Vec::new();
-    for entry in contents.entries {
-        if !selected.is_empty()
-            && !selected
-                .iter()
-                .any(|name| entry.path == *name || entry.path.starts_with(&format!("{name}/")))
-        {
-            continue;
+
+    fn is_selected(&mut self, path: &str) -> bool {
+        if self.selected.is_empty() {
+            return true;
         }
-        let relative = safe_relative_path(&entry.path)?;
-        reject_symlink_components(destination, &relative)?;
-        let target = destination.join(&relative);
-        if entry.is_dir {
-            std::fs::create_dir_all(&target)?;
-            apply_entry_metadata(&target, &entry.metadata)?;
-        } else {
-            let end = entry
-                .data_offset
-                .checked_add(entry.size as usize)
-                .context("bundle entry too large")?;
-            let data = bytes
-                .get(entry.data_offset..end)
-                .context("truncated bundle entry")?;
-            if target.exists() && !overwrite {
+        let mut hit = false;
+        for (name, matched) in self.selected.iter().zip(self.matched.iter_mut()) {
+            if path == name || path.starts_with(&format!("{name}/")) {
+                *matched = true;
+                hit = true;
+            }
+        }
+        hit
+    }
+
+    fn open_entry(
+        &mut self,
+        path: String,
+        is_dir: bool,
+        size: u64,
+        metadata: EntryMetadata,
+    ) -> Result<()> {
+        let wanted = self.is_selected(&path);
+        let relative = safe_relative_path(&path)?;
+        let target = self.destination.join(&relative);
+        if is_dir {
+            if wanted {
+                reject_symlink_components(&self.destination, &relative)?;
+                std::fs::create_dir_all(&target)?;
+                apply_entry_metadata(&target, &metadata)?;
+            }
+            return Ok(());
+        }
+        let out = if wanted {
+            reject_symlink_components(&self.destination, &relative)?;
+            if target.exists() && !self.overwrite {
                 bail!(
                     "extraction target already exists (use --force to overwrite): {}",
                     target.display()
@@ -528,12 +664,52 @@ pub fn unpack_selected_with(
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&target, data)?;
-            apply_entry_metadata(&target, &entry.metadata)?;
-            written.push(entry.path);
-        }
+            let file = std::fs::File::create(&target)
+                .with_context(|| format!("create {}", target.display()))?;
+            Some(std::io::BufWriter::with_capacity(
+                size.clamp(1, 1 << 20) as usize,
+                file,
+            ))
+        } else {
+            None
+        };
+        self.current = Some(OpenEntry {
+            path,
+            target,
+            out,
+            remaining: size,
+            metadata,
+        });
+        Ok(())
     }
-    Ok(written)
+
+    fn close_entry(&mut self) -> Result<()> {
+        let Some(entry) = self.current.take() else {
+            return Ok(());
+        };
+        if let Some(out) = entry.out {
+            out.into_inner()
+                .map_err(|e| e.into_error())
+                .with_context(|| format!("write {}", entry.target.display()))?;
+            apply_entry_metadata(&entry.target, &entry.metadata)?;
+            self.written.push(entry.path);
+        }
+        Ok(())
+    }
+
+    /// Check the bundle ended exactly after its last entry; returns the files written.
+    pub fn finish(mut self) -> Result<Vec<String>> {
+        if self.current.is_some() || !self.pending.is_empty() || self.entries_left > 0 {
+            bail!("truncated bundle entry");
+        }
+        if self.entry_metadata.is_none() {
+            bail!("not an Implode bundle");
+        }
+        if let Some(i) = self.matched.iter().position(|m| !m) {
+            bail!("bundle entry not found: {}", self.selected[i]);
+        }
+        Ok(std::mem::take(&mut self.written))
+    }
 }
 
 pub fn is_bundle(bytes: &[u8]) -> bool {
@@ -674,5 +850,58 @@ mod tests {
         let contents = parse(&out).unwrap();
         assert_eq!(contents.entries[0].metadata.unix_mode, 0o100640);
         assert_eq!(contents.entries[0].metadata.external_attributes, 0);
+    }
+
+    #[test]
+    fn unpacker_handles_any_slicing_and_matches_parse() {
+        let meta = encode_metadata(0, 0o644, b"", b"", 0, 0);
+        let mut b = Vec::new();
+        b.extend_from_slice(MAGIC_V3);
+        b.extend_from_slice(&4u64.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        for (kind, name, data) in [
+            (0u8, "d", &b""[..]),
+            (1, "d/a.txt", b"hello"),
+            (1, "d/empty", b""),
+            (1, "b.bin", &[7u8; 3000][..]),
+        ] {
+            b.push(kind);
+            b.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            b.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+            b.extend_from_slice(&meta);
+            b.extend_from_slice(data);
+        }
+        for step in [1usize, 3, 7, 64, b.len()] {
+            let dir = std::env::temp_dir()
+                .join(format!("implode-unpacker-{}-{step}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut u = Unpacker::new(&dir, &[], false).unwrap();
+            for piece in b.chunks(step) {
+                u.feed(piece).unwrap();
+            }
+            let written = u.finish().unwrap();
+            assert_eq!(written, ["d/a.txt", "d/empty", "b.bin"], "step {step}");
+            assert_eq!(std::fs::read(dir.join("d/a.txt")).unwrap(), b"hello");
+            assert_eq!(std::fs::read(dir.join("d/empty")).unwrap(), b"");
+            assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), [7u8; 3000]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // Truncation and unsafe paths are errors, not partial successes.
+        let dir = std::env::temp_dir().join(format!("implode-unpacker-bad-{}", std::process::id()));
+        let mut u = Unpacker::new(&dir, &[], true).unwrap();
+        u.feed(&b[..b.len() - 1]).unwrap();
+        assert!(u.finish().is_err());
+        let mut evil = Vec::new();
+        evil.extend_from_slice(MAGIC);
+        evil.extend_from_slice(&1u64.to_le_bytes());
+        evil.push(1);
+        evil.extend_from_slice(&5u32.to_le_bytes());
+        evil.extend_from_slice(b"../x1");
+        evil.extend_from_slice(&0u64.to_le_bytes());
+        let mut u = Unpacker::new(&dir, &[], true).unwrap();
+        assert!(u.feed(&evil).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

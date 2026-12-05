@@ -989,6 +989,117 @@ impl<W: Write> Write for BundleStdoutGuard<W> {
     }
 }
 
+/// Decoded bytes go straight to disk: a bundle is unpacked entry by entry as it streams
+/// in, anything else lands in `tmp`. The first five bytes decide which.
+struct ExtractSink {
+    head: Vec<u8>,
+    tmp: PathBuf,
+    destination: PathBuf,
+    selected: Vec<String>,
+    force: bool,
+    target: Option<ExtractTarget>,
+    /// The unpacker's own error, kept whole; the stream decoder only sees an io::Error.
+    failure: Option<anyhow::Error>,
+}
+
+enum ExtractTarget {
+    Bundle(Box<bundle::Unpacker>),
+    File(BufWriter<std::fs::File>),
+}
+
+enum Extracted {
+    Bundle(Vec<String>),
+    File,
+}
+
+impl ExtractSink {
+    fn new(tmp: PathBuf, destination: PathBuf, selected: &[String], force: bool) -> Self {
+        Self {
+            head: Vec::with_capacity(5),
+            tmp,
+            destination,
+            selected: selected.to_vec(),
+            force,
+            target: None,
+            failure: None,
+        }
+    }
+
+    fn decide(&mut self) -> anyhow::Result<()> {
+        let target = if bundle::is_bundle(&self.head) {
+            ExtractTarget::Bundle(Box::new(bundle::Unpacker::new(
+                &self.destination,
+                &self.selected,
+                self.force,
+            )?))
+        } else {
+            let file = std::fs::File::create(&self.tmp).map_err(|e| io(self.tmp.display(), e))?;
+            ExtractTarget::File(BufWriter::with_capacity(1 << 20, file))
+        };
+        self.target = Some(target);
+        let head = std::mem::take(&mut self.head);
+        self.forward(&head)
+    }
+
+    fn forward(&mut self, buf: &[u8]) -> anyhow::Result<()> {
+        match self.target.as_mut() {
+            Some(ExtractTarget::Bundle(u)) => u.feed(buf),
+            Some(ExtractTarget::File(f)) => f.write_all(buf).map_err(|e| io(self.tmp.display(), e)),
+            None => unreachable!("forward before decide"),
+        }
+    }
+
+    fn push(&mut self, buf: &[u8]) -> anyhow::Result<()> {
+        if self.target.is_some() {
+            return self.forward(buf);
+        }
+        let take = (5 - self.head.len()).min(buf.len());
+        self.head.extend_from_slice(&buf[..take]);
+        if self.head.len() == 5 {
+            self.decide()?;
+            self.forward(&buf[take..])?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> anyhow::Result<Extracted> {
+        if self.target.is_none() {
+            self.decide()?;
+        }
+        match self.target.take() {
+            Some(ExtractTarget::Bundle(u)) => Ok(Extracted::Bundle(u.finish()?)),
+            Some(ExtractTarget::File(f)) => {
+                f.into_inner()
+                    .map_err(|e| io(self.tmp.display(), e.into_error()))?;
+                Ok(Extracted::File)
+            }
+            None => unreachable!(),
+        }
+    }
+
+    /// Prefer the unpacker's error over the stream's wrapped copy of it.
+    fn explain(&mut self, e: implode_core::Error) -> anyhow::Error {
+        self.failure.take().unwrap_or_else(|| e.into())
+    }
+}
+
+impl Write for ExtractSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.push(buf) {
+            Ok(()) => Ok(buf.len()),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.failure = Some(e);
+                Err(std::io::Error::other(msg))
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     let extra_dicts = dictionary_extra(&a.dict)?;
     let stdout_requested = a.output.as_deref() == Some(Path::new("-"));
@@ -1109,8 +1220,11 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
             }
         }
         let tmp = tmp_path(&out_path);
-        let sink_file = std::fs::File::create(&tmp).map_err(|e| io(tmp.display(), e))?;
-        let mut sink = BufWriter::with_capacity(1 << 20, sink_file);
+        let destination = a
+            .output
+            .clone()
+            .unwrap_or_else(|| default_extract_destination(input_path));
+        let mut sink = ExtractSink::new(tmp.clone(), destination.clone(), &[], a.force);
         let mut ctl = Control::new().with_threads(a.threads);
         ctl.max_output_bytes = a.max_output;
         ctl.max_expansion_ratio = a.max_ratio;
@@ -1126,44 +1240,29 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         let input_file = std::fs::File::open(input_path).map_err(|e| io(&a.input, e))?;
         let file_len = input_file.metadata().map_err(|e| io(&a.input, e))?.len();
         let mut reader = std::io::BufReader::with_capacity(1 << 20, input_file);
-        let rep = match implode_core::stream::decompress_stream(&mut reader, &mut sink, &mut ctl) {
-            Ok(rep) => rep,
+        let decoded = implode_core::stream::decompress_stream(&mut reader, &mut sink, &mut ctl)
+            .map_err(|e| sink.explain(e))
+            .and_then(|rep| {
+                if rep.file_size != file_len {
+                    anyhow::bail!(
+                        "{}: container declares {} bytes but the file is {} bytes (trailing data)",
+                        a.input,
+                        rep.file_size,
+                        file_len
+                    );
+                }
+                Ok(rep)
+            })
+            .and_then(|rep| Ok((rep, sink.finish()?)));
+        let (rep, extracted) = match decoded {
+            Ok(v) => v,
             Err(e) => {
-                drop(sink);
                 let _ = std::fs::remove_file(&tmp);
-                return Err(e.into());
+                return Err(e);
             }
         };
-        if rep.file_size != file_len {
-            drop(sink);
-            let _ = std::fs::remove_file(&tmp);
-            anyhow::bail!(
-                "{}: container declares {} bytes but the file is {} bytes (trailing data)",
-                a.input,
-                rep.file_size,
-                file_len
-            );
-        }
-        if let Err(e) = sink.flush() {
-            drop(sink);
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(tmp.display(), e));
-        }
-        drop(sink);
 
-        let mut magic = [0u8; 5];
-        let is_bundle = std::fs::File::open(&tmp)
-            .and_then(|mut file| file.read_exact(&mut magic).map(|_| ()))
-            .is_ok()
-            && bundle::is_bundle(&magic);
-        if is_bundle {
-            let payload = std::fs::read(&tmp)?;
-            let _ = std::fs::remove_file(&tmp);
-            let destination = a
-                .output
-                .clone()
-                .unwrap_or_else(|| default_extract_destination(input_path));
-            let written = bundle::unpack_with(&payload, &destination, a.force)?;
+        if let Extracted::Bundle(written) = extracted {
             println!(
                 "{} -> {}  ({} items extracted into directory, {:.2}s)",
                 a.input,
@@ -2079,6 +2178,112 @@ fn cmd_list(a: ListArgs) -> anyhow::Result<()> {
 }
 
 fn cmd_extract(a: ExtractArgs) -> anyhow::Result<()> {
+    if a.output.as_deref() == Some(Path::new("-")) {
+        return extract_to_stdout(a);
+    }
+    let input_name = a.input.to_string_lossy().into_owned();
+    let header = header_from_file(Path::new(&a.input));
+    let mut out_path = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_out_name(&input_name));
+    if a.output.is_none() {
+        if let Some(name) = header.as_ref().and_then(source_name_from_header) {
+            out_path.set_file_name(name);
+        } else if let Some(extension) = header.as_ref().and_then(source_extension_from_header) {
+            out_path.set_extension(extension);
+        }
+    }
+    let destination = a
+        .output
+        .clone()
+        .unwrap_or_else(|| default_extract_destination(Path::new(&a.input)));
+    let tmp = tmp_path(&out_path);
+    let mut sink = ExtractSink::new(tmp.clone(), destination.clone(), &a.entries, a.force);
+    let file = std::fs::File::open(&a.input).map_err(|e| io(a.input.display(), e))?;
+    let file_len = file.metadata().map_err(|e| io(a.input.display(), e))?.len();
+    let mut ctl = Control::new();
+    ctl.max_expansion_ratio = implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO;
+    ctl.extra_dicts = dictionary_extra(&a.dict)?;
+    let decoded = implode_core::stream::decompress_stream(
+        &mut std::io::BufReader::with_capacity(1 << 20, file),
+        &mut sink,
+        &mut ctl,
+    )
+    .map_err(|e| sink.explain(e))
+    .and_then(|rep| {
+        if rep.file_size != file_len {
+            anyhow::bail!(
+                "{}: container declares {} bytes but the file is {} bytes (trailing data)",
+                a.input.display(),
+                rep.file_size,
+                file_len
+            );
+        }
+        Ok(rep)
+    })
+    .and_then(|rep| Ok((rep, sink.finish()?)));
+    let (rep, extracted) = match decoded {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    match extracted {
+        Extracted::Bundle(written) => {
+            println!(
+                "{} -> {}  ({} items)",
+                a.input.display(),
+                destination.display(),
+                written.len()
+            );
+        }
+        Extracted::File => {
+            let place = || -> anyhow::Result<()> {
+                if !a.entries.is_empty() {
+                    anyhow::bail!(
+                        "{} is a single-file archive, not a bundle",
+                        a.input.display()
+                    );
+                }
+                if out_path.exists() && !a.force {
+                    anyhow::bail!(
+                        "output already exists (use --force to overwrite): {}",
+                        out_path.display()
+                    );
+                }
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                if out_path.exists() {
+                    std::fs::remove_file(&out_path).map_err(|e| io(out_path.display(), e))?;
+                }
+                std::fs::rename(&tmp, &out_path).map_err(|e| io(out_path.display(), e))?;
+                Ok(())
+            };
+            if let Err(e) = place() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            if let Some(header) = &header {
+                apply_header_object_metadata(&out_path, header);
+            }
+            println!(
+                "{} -> {}  ({} bytes)",
+                a.input.display(),
+                out_path.display(),
+                rep.original_size
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `extract -o -`: one selected bundle entry, or a whole single-file archive, to stdout.
+fn extract_to_stdout(a: ExtractArgs) -> anyhow::Result<()> {
     let payload = decompress_file_to_vec(
         Path::new(&a.input),
         0,
@@ -2086,43 +2291,25 @@ fn cmd_extract(a: ExtractArgs) -> anyhow::Result<()> {
         implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO,
         dictionary_extra(&a.dict)?,
     )?;
-    let stdout_requested = a.output.as_deref() == Some(Path::new("-"));
     if bundle::is_bundle(&payload) {
         let contents = bundle::parse(&payload)?;
-        if stdout_requested {
-            if a.entries.len() != 1 {
-                anyhow::bail!("stdout extraction needs exactly one selected file");
-            }
-            let name = a.entries[0].trim_matches('/');
-            let entry = contents
-                .entries
-                .iter()
-                .find(|entry| entry.path == name)
-                .with_context(|| format!("bundle entry not found: {name}"))?;
-            if entry.is_dir {
-                anyhow::bail!("{name} is a directory, not a file");
-            }
-            let end = entry
-                .data_offset
-                .checked_add(entry.size as usize)
-                .context("bundle entry too large")?;
-            std::io::stdout().write_all(&payload[entry.data_offset..end])?;
-            return Ok(());
+        if a.entries.len() != 1 {
+            anyhow::bail!("stdout extraction needs exactly one selected file");
         }
-        let destination = a
-            .output
-            .unwrap_or_else(|| default_extract_destination(Path::new(&a.input)));
-        let written = if a.entries.is_empty() {
-            bundle::unpack_with(&payload, &destination, a.force)?
-        } else {
-            bundle::unpack_selected_with(&payload, &destination, &a.entries, a.force)?
-        };
-        println!(
-            "{} -> {}  ({} items)",
-            a.input.display(),
-            destination.display(),
-            written.len()
-        );
+        let name = a.entries[0].trim_matches('/');
+        let entry = contents
+            .entries
+            .iter()
+            .find(|entry| entry.path == name)
+            .with_context(|| format!("bundle entry not found: {name}"))?;
+        if entry.is_dir {
+            anyhow::bail!("{name} is a directory, not a file");
+        }
+        let end = entry
+            .data_offset
+            .checked_add(entry.size as usize)
+            .context("bundle entry too large")?;
+        std::io::stdout().write_all(&payload[entry.data_offset..end])?;
         return Ok(());
     }
     if !a.entries.is_empty() {
@@ -2131,44 +2318,7 @@ fn cmd_extract(a: ExtractArgs) -> anyhow::Result<()> {
             a.input.display()
         );
     }
-    if stdout_requested {
-        std::io::stdout().write_all(&payload)?;
-        return Ok(());
-    }
-    let input_name = a.input.to_string_lossy();
-    let mut out_path = a
-        .output
-        .clone()
-        .unwrap_or_else(|| default_out_name(&input_name));
-    if a.output.is_none() {
-        let header = header_from_file(Path::new(&a.input));
-        if let Some(name) = header.as_ref().and_then(source_name_from_header) {
-            out_path.set_file_name(name);
-        } else if let Some(extension) = header.as_ref().and_then(source_extension_from_header) {
-            out_path.set_extension(extension);
-        }
-    }
-    if out_path.exists() && !a.force {
-        anyhow::bail!(
-            "output already exists (use --force to overwrite): {}",
-            out_path.display()
-        );
-    }
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    std::fs::write(&out_path, &payload)?;
-    if let Some(header) = header_from_file(Path::new(&a.input)) {
-        apply_header_object_metadata(&out_path, &header);
-    }
-    println!(
-        "{} -> {}  ({} bytes)",
-        a.input.display(),
-        out_path.display(),
-        payload.len()
-    );
+    std::io::stdout().write_all(&payload)?;
     Ok(())
 }
 

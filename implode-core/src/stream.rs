@@ -949,8 +949,6 @@ pub fn decompress_stream<R: Read, W: Write>(
     } else {
         worker_count(ctl.threads, n)
     };
-    // One even round per window; see the note in `compress_body`.
-    let window = nthreads.max(1);
     let pipe_meta = nthreads * 2
         <= std::thread::available_parallelism()
             .map(|n| n.get())
@@ -960,53 +958,61 @@ pub fn decompress_stream<R: Read, W: Write>(
     let mut stats = Stats::default();
     let mut bytes_in = head_len as u64;
     let mut bytes_out = 0u64;
-    let mut done = 0usize;
 
-    while done < n {
-        if ctl.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let count = window.min(n - done);
-        // --- read the compressed payloads ---
-        let mut payloads: Vec<Vec<u8>> = Vec::with_capacity(count);
-        for c in &header.chunks[done..done + count] {
-            let mut buf: Vec<u8> = Vec::new();
-            read_to_len(&mut reader, &mut buf, c.compressed_size as usize).map_err(
-                |e| match e {
-                    Error::Format(_) => Error::Format(format!(
-                        "body ends inside chunk {} (wanted {} bytes)",
-                        done + payloads.len(),
-                        c.compressed_size
-                    )),
-                    other => other,
-                },
-            )?;
-            bytes_in += buf.len() as u64;
-            payloads.push(buf);
-        }
-        // --- decode in parallel ---
-        let decoded: Vec<Result<Vec<u8>>> = if nthreads > 1 && count > 1 {
-            use rayon::prelude::*;
-            with_pool(nthreads, || {
-                payloads
-                    .par_iter()
-                    .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
-                    .collect()
-            })
-        } else {
-            payloads
-                .iter()
-                .map(|p| decode_chunk_with(p, &dict, pipe_meta).map(|(d, _)| d))
-                .collect()
-        };
-        // --- write in order ---
-        for (j, r) in decoded.into_iter().enumerate() {
-            let out = r?;
-            let want = header.chunks[done + j].original_size as usize;
+    // Sliding in-order pipeline: pool workers decode up to `nthreads + 2` chunks ahead
+    // while this thread reads payloads, then hashes and writes finished chunks in table
+    // order. Writing overlaps decoding, and one slow chunk no longer stalls a whole
+    // window of finished ones.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(nthreads.max(1))
+        .build()
+        .map_err(|e| Error::Internal(format!("decode thread pool: {e}")))?;
+    let inflight = nthreads.max(1) + 2;
+    let dict = &dict;
+    pool.in_place_scope(|scope| -> Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<Vec<u8>>)>();
+        let mut ready: std::collections::BTreeMap<usize, Result<Vec<u8>>> = Default::default();
+        let mut next_read = 0usize;
+        for next_write in 0..n {
+            if ctl.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            // --- keep the workers fed ---
+            while next_read < n && next_read < next_write + inflight {
+                let c = &header.chunks[next_read];
+                let mut buf: Vec<u8> = Vec::new();
+                read_to_len(&mut reader, &mut buf, c.compressed_size as usize).map_err(
+                    |e| match e {
+                        Error::Format(_) => Error::Format(format!(
+                            "body ends inside chunk {next_read} (wanted {} bytes)",
+                            c.compressed_size
+                        )),
+                        other => other,
+                    },
+                )?;
+                bytes_in += buf.len() as u64;
+                let tx = tx.clone();
+                let i = next_read;
+                scope.spawn(move |_| {
+                    let r = decode_chunk_with(&buf, dict, pipe_meta).map(|(d, _)| d);
+                    let _ = tx.send((i, r));
+                });
+                next_read += 1;
+            }
+            // --- write chunk `next_write` once it lands ---
+            let out = loop {
+                if let Some(r) = ready.remove(&next_write) {
+                    break r?;
+                }
+                let (i, r) = rx
+                    .recv()
+                    .map_err(|_| Error::Internal("decode worker vanished".into()))?;
+                ready.insert(i, r);
+            };
+            let want = header.chunks[next_write].original_size as usize;
             if out.len() != want {
                 return Err(Error::CorruptStream(format!(
-                    "chunk {} decoded to {} bytes, table says {want}",
-                    done + j,
+                    "chunk {next_write} decoded to {} bytes, table says {want}",
                     out.len()
                 )));
             }
@@ -1022,15 +1028,15 @@ pub fn decompress_stream<R: Read, W: Write>(
             ctl.tick(Progress {
                 bytes_in,
                 bytes_out,
-                chunks_done: (done + j + 1) as u64,
+                chunks_done: (next_write + 1) as u64,
                 chunks_total: n as u64,
             });
-            if ctl.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
         }
-        done += count;
-    }
+        if ctl.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    })?;
 
     if bytes_out != header.original_size {
         return Err(Error::Format(format!(
