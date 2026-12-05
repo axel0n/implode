@@ -2,7 +2,7 @@ import { decodeCm, decodePhoton } from "/photon-decoder.js";
 import { parsePhotonPack } from "/photon-pack.js";
 
 const SCOPE = "/photon-site/";
-const MODE = "photon-stream";
+const MODE = "balanced";
 const ASSET_CACHE = "photon-site-assets-v4";
 
 let statsPromise;

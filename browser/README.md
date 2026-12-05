@@ -46,8 +46,7 @@ default (`../voidex/website`, override with `WEB_ROOT`). It precompresses
 HTML/CSS/JS/JSON/SVG/text assets with Photon; images and fonts are already
 compressed, so they bypass Photon and are served verbatim by the site route.
 The lab compares each Photon payload to Brotli 11 and fetches/decodes payloads in
-the browser through `implode_wasm.wasm`. `photon-stream` is the default web mode;
-`photon-browse` is selectable from the mode menu.
+the browser through `implode_wasm.wasm`. Web assets are compressed with `balanced`.
 
 Web assets use `--no-metadata` and the compact container: under 1 MiB, a
 single-chunk file loses the fixed header and chunk table, keeping only the 2-byte

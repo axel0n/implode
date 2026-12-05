@@ -27,10 +27,8 @@ const MODES = new Set([
   "balanced",
   "neutron",
   "hadron",
-  "photon-stream",
-  "photon-browse",
 ]);
-const WEB_MODES = new Set(["photon-stream", "photon-browse"]);
+const WEB_MODES = new Set(["balanced"]);
 const DEFAULT_SITE = resolve(ROOT, "..", "voidex", "website");
 const WEB_ROOT = resolve(
   process.env.WEB_ROOT || (existsSync(DEFAULT_SITE) ? DEFAULT_SITE : PUBLIC),
@@ -875,7 +873,7 @@ const server = createServer(async (req, res) => {
       const acceptsBrotli = /\bbr\b/i.test(req.headers["accept-encoding"] || "");
       if (acceptsBrotli) {
         try {
-          const { manifest, payloads } = await ensureWebManifest("photon-stream");
+          const { manifest, payloads } = await ensureWebManifest("balanced");
           const asset = manifest.assets.find((item) => item.path === relativePath);
           const brotli = payloads.get(relativePath)?.brotli;
           if (asset && brotli) {
@@ -903,7 +901,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/web-assets") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { manifest } = await ensureWebManifest(mode);
       json(res, 200, { ok: true, ...manifest });
       return;
@@ -976,13 +974,13 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/site-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { stats } = await ensureSitePack(mode);
       json(res, 200, { ok: true, ...stats });
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { photonPack, stats } = await ensureSitePack(mode);
       res.writeHead(200, {
         "content-type": "application/octet-stream",
@@ -995,7 +993,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-min-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { minBrotli, stats } = await ensureSitePack(mode);
       if (!minBrotli) throw new Error("minified pack is not available");
       res.writeHead(200, {
@@ -1010,7 +1008,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-cm-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { cmPack, stats } = await ensureSitePack(mode);
       if (!cmPack) throw new Error("CM pack is not available");
       res.writeHead(200, {
@@ -1024,7 +1022,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/brotli-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { brotliPack, stats } = await ensureSitePack(mode);
       res.writeHead(200, {
         "content-type": "application/octet-stream",
@@ -1038,7 +1036,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-dict-pack") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const { dictPack, stats } = await ensureSitePack(mode);
       if (!dictPack) throw new Error("dictionary pack is not available");
       res.writeHead(200, {
@@ -1052,7 +1050,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/photon-asset") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const assetPath = url.searchParams.get("path") || "";
       if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
       const { manifest, payloads } = await ensureWebManifest(mode);
@@ -1071,7 +1069,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET" && url.pathname === "/brotli-asset") {
-      const mode = url.searchParams.get("mode") || "photon-stream";
+      const mode = url.searchParams.get("mode") || "balanced";
       const assetPath = url.searchParams.get("path") || "";
       if (!insideWebRoot(assetPath)) throw new Error("invalid asset path");
       const { manifest, payloads } = await ensureWebManifest(mode);

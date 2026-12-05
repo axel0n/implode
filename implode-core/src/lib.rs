@@ -43,7 +43,6 @@ pub mod filters;
 pub mod format;
 pub mod lz;
 pub mod parallel;
-pub mod photon;
 pub mod pipeline;
 pub mod progress;
 pub mod routing;

@@ -196,34 +196,6 @@ impl Config {
                 chain3: true,
                 nice_len: 56,
             },
-            // Photon streaming uses the cheap Balanced codec; browsing spends the
-            // encode-side search on ratio, then decodes only the requested chunks.
-            crate::Mode::PhotonStreaming => Config {
-                parse: Parse::Optimal,
-                min_match: 4,
-                depth: if level == 0 { 8 } else { 128 },
-                window: 64 << 20,
-                hash_bits: 20,
-                hash_count: 2,
-                lazy_ahead: 0,
-                lazy_min_gain: 0,
-                opt_candidates: 4,
-                chain3: true,
-                nice_len: 56,
-            },
-            crate::Mode::PhotonBrowsing => Config {
-                parse: Parse::Optimal,
-                min_match: 4,
-                depth: if level == 0 { 8 } else { 128 },
-                window: 64 << 20,
-                hash_bits: 20,
-                hash_count: 2,
-                lazy_ahead: 0,
-                lazy_min_gain: 0,
-                opt_candidates: 4,
-                chain3: true,
-                nice_len: 56,
-            },
         };
         // Measurement-only overrides for the depth/nice-length sweep. They are read
         // once per finder (per chunk), not per position, and are inert unless the

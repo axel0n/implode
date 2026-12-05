@@ -419,12 +419,6 @@ fn stream_plan(
     max_speed: bool,
     fast_decode: bool,
 ) -> Vec<Chunk> {
-    // Photon is intentionally chunked: streaming wants short independently decodable
-    // blocks, browsing wants a seekable chunk table. The codec stays the same.
-    if mode.is_photon() {
-        // No floor: `Some(floor)` triggers the one-chunk policy above.
-        return plan_chunks_with(total, mode, threads, None);
-    }
     if fast_decode {
         return crate::parallel::plan_chunks_fast(
             total,

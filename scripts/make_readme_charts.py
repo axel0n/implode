@@ -86,54 +86,12 @@ def delta_bars(title, subtitle, rows, width=940):
     return "\n".join(parts)
 
 
-def photon_chart(width=940):
-    height = 360
-    left_x, left_w = 230, 560
-    top = 96
-    sizes = [
-        ("photon-browse", 28.779, GREEN),
-        ("xz -9e", 28.878, GRAY),
-        ("Brotli 11", 29.559, BLUE),
-        ("zstd -19", 31.184, ORANGE),
-    ]
-    ranges = [
-        ("photon-browse", 1.4, GREEN),
-        ("zstd -19", 1.0, ORANGE),
-        ("xz -9e", 1.6, GRAY),
-        ("Brotli 11", 0.5, BLUE),
-    ]
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Inter, Segoe UI, sans-serif">',
-        f'<rect width="{width}" height="{height}" fill="white"/>',
-        f'<text x="28" y="38" font-size="24" font-weight="700" fill="{INK}">Photon: smaller than the field, faster ranges than xz</text>',
-        f'<text x="28" y="64" font-size="14" fill="{MUTED}">22-file corpus. Range = 64 KiB request; competitors must full-decode.</text>',
-        f'<text x="28" y="100" font-size="15" font-weight="700" fill="{INK}">Compressed size (MB)</text>',
-        f'<text x="500" y="100" font-size="15" font-weight="700" fill="{INK}">Range/full-decode time (s)</text>',
-    ]
-    max_size = 33.0
-    max_time = 2.0
-    for i, (label, value, color) in enumerate(sizes):
-        y = 126 + i * 46
-        w = 360 * value / max_size
-        parts.append(f'<text x="200" y="{y+19}" font-size="13" text-anchor="end" fill="{INK}">{esc(label)}</text>')
-        parts.append(f'<rect x="214" y="{y+4}" width="{w:.1f}" height="22" rx="4" fill="{color}"/>')
-        parts.append(f'<text x="{214+w+8:.1f}" y="{y+20}" font-size="12" font-weight="600" fill="{INK}">{value:.2f}</text>')
-    for i, (label, value, color) in enumerate(ranges):
-        y = 126 + i * 46
-        w = 260 * value / max_time
-        parts.append(f'<text x="670" y="{y+19}" font-size="13" text-anchor="end" fill="{INK}">{esc(label)}</text>')
-        parts.append(f'<rect x="684" y="{y+4}" width="{w:.1f}" height="22" rx="4" fill="{color}"/>')
-        parts.append(f'<text x="{684+w+8:.1f}" y="{y+20}" font-size="12" font-weight="600" fill="{INK}">{value:.1f}</text>')
-    parts.append("</svg>")
-    return "\n".join(parts)
-
-
 charts = {
     "full-corpus-size.svg": bars(
         "Smaller than zstd -22 on the full corpus",
-        "22 files, 190 MB, shipped settings, no dictionary. Lower is better.",
+        "22 files, 203.8 MB, shipped settings, no dictionary. Lower is better.",
         [
-            ("Hadron", 27.880, GREEN_DARK),
+            ("Hadron", 24.723, GREEN_DARK),
             ("Neutron", 27.990, GREEN),
             ("xz -9e", 28.878, GRAY),
             ("Brotli 11", 29.559, BLUE),
@@ -147,7 +105,7 @@ charts = {
         [
             ("Neutron", 109.2, GREEN),
             ("zstd -19", 110.8, ORANGE),
-            ("Hadron", 226.1, GREEN_DARK),
+            ("Hadron", 663.0, GREEN_DARK),
             ("zstd -22", 350.5, ORANGE_DARK),
         ],
     ),
@@ -155,28 +113,25 @@ charts = {
         "Where the win comes from",
         "Neutron size vs zstd -19 by data class. Negative is smaller.",
         [
-            ("logs", -22.1),
+            ("logs", -22.9),
             ("csv", -17.7),
             ("exe", -7.3),
             ("sql", -10.2),
-            ("text", -1.4),
-            ("fixed", +3.4),
-            ("json", -2.2),
+            ("text", -0.1),
+            ("fixed", -0.4),
+            ("json", +0.2),
         ],
     ),
     "mode-ladder.svg": bars(
-        "One engine, five honest effort points",
+        "One engine, four honest effort points",
         "Compressed size in MB; encode wall time in parentheses.",
         [
             ("Fast (10.5 s)", 35.397, GRAY),
             ("Balanced (23.7 s)", 29.924, BLUE),
-            ("Photon stream (374 s)", 29.317, GREEN),
-            ("Photon browse (559 s)", 28.779, GREEN_DARK),
             ("Neutron (109 s)", 27.990, GREEN),
-            ("Hadron (226 s)", 27.880, GREEN_DARK),
+            ("Hadron (663 s)", 24.723, GREEN_DARK),
         ],
     ),
-    "photon.svg": photon_chart(),
 }
 
 

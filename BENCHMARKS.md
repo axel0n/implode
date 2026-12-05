@@ -105,7 +105,7 @@ No legacy `.vdx` corpus, so the mode names and mode tags are now product-facing:
   Both compare separately against Brotli 11, streaming/seekable zstd, xz block mode,
   gzip -9 and LZ4 frame.
 
-CLI: `--mode fast|balanced|neutron|hadron|photon-stream|photon-browse`, default
+CLI: `--mode fast|balanced|neutron|hadron|byteplane`, default
 `neutron`; `--mode max` aliases Hadron. Fast/Balanced/Hadron tuning is next; Neutron
 numbers above are unchanged from the previous Balanced-L4 run.
 

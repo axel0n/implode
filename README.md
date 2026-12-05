@@ -28,28 +28,8 @@ logs, CSVs, executables, and SQL.
 | **Balanced** | 29,924,109 B | 23.7 s | middle tier; beats zstd -15 at equal time |
 | **Neutron** | **27,989,849 B** | 109.2 s | default; beats zstd -19/-22 on size |
 | **Hadron** | **24,723,405 B** | 663 s | no-time-budget maximum ratio; CM chunks decode at ~0.5 MB/s |
-| **Photon stream** | 29,316,695 B | 374.5 s | bounded-memory streaming |
-| **Photon browse** | **28,778,646 B** | 558.7 s | seekable browsing |
 
 ![Mode ladder](docs/charts/mode-ladder.svg)
-
-## Photon: browsing without expanding the whole file
-
-Photon keeps the same codec and container. The difference is chunk policy and access:
-**stream** uses 3 MiB chunks; **browse** uses 4 MiB chunks and the header chunk table
-as a seek index. A 64 KiB range only decodes the chunks it overlaps.
-
-![Photon comparison](docs/charts/photon.svg)
-
-Photon-browse is the **smallest** result in our competitor set, beating xz -9e and
-Brotli 11 on size. Both Photon profiles also decode the full corpus faster than xz.
-Brotli and zstd still have faster full-file decode; Photon's advantage is seekable
-access at a competitive size.
-
-```bash
-implode compress big.bin -m photon-browse -o big.vdx
-implode decompress big.vdx --offset 1048576 --length 65536 -o preview.bin
-```
 
 ## How Implode differs from zstd
 
@@ -67,9 +47,8 @@ implode decompress big.vdx --offset 1048576 --length 65536 -o preview.bin
 - **Separate effort tiers, one format.** Fast/Balanced/Neutron/Hadron select real
   encoder configurations, not cosmetic labels. Neutron is the measured production point;
   Hadron is the no-time-budget tier.
-- **A container built for more than batch compression.** Independent chunks give parallel
-  decode and a ready-made seek index for Photon; batch mode still uses one large chunk
-  for better ratio.
+- **Chunked container.** Large inputs split into independent chunks that decode in
+  parallel; files up to 32 MiB stay in one chunk for better ratio.
 
 ## Standalone CLI
 

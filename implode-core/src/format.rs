@@ -180,23 +180,17 @@ pub enum Mode {
     Neutron = 2,
     /// No time budget. Maximum ratio; `xz -9e` and zstd -22 target.
     Hadron = 3,
-    /// Photon streaming profile: bounded-memory sequential encoding.
-    PhotonStreaming = 4,
-    /// Photon browsing profile: independently decodable chunks for seeking.
-    PhotonBrowsing = 5,
     /// Binary byte-plane split: four independently compressed stride-4 planes.
     BytePlane4 = 6,
 }
 
 impl Mode {
-    /// All modes, in increasing order of effort (Photon modes are separate profiles).
-    pub const ALL: [Mode; 7] = [
+    /// All modes, in increasing order of effort.
+    pub const ALL: [Mode; 5] = [
         Mode::Fast,
         Mode::Balanced,
         Mode::Neutron,
         Mode::Hadron,
-        Mode::PhotonStreaming,
-        Mode::PhotonBrowsing,
         Mode::BytePlane4,
     ];
 
@@ -207,8 +201,9 @@ impl Mode {
             1 => Mode::Balanced,
             2 => Mode::Neutron,
             3 => Mode::Hadron,
-            4 => Mode::PhotonStreaming,
-            5 => Mode::PhotonBrowsing,
+            // Retired photon-stream/photon-browse profiles. Their chunks are ordinary
+            // generic chunks, so old files still decode; the tag only reads back as Neutron.
+            4 | 5 => Mode::Neutron,
             6 => Mode::BytePlane4,
             other => return Err(format_err(format!("unknown mode tag {other}"))),
         })
@@ -221,8 +216,6 @@ impl Mode {
             Mode::Balanced => "balanced",
             Mode::Neutron => "neutron",
             Mode::Hadron => "hadron",
-            Mode::PhotonStreaming => "photon-stream",
-            Mode::PhotonBrowsing => "photon-browse",
             Mode::BytePlane4 => "byteplane",
         }
     }
@@ -234,11 +227,9 @@ impl Mode {
             "balanced" | "default" | "1" => Ok(Mode::Balanced),
             "neutron" | "2" => Ok(Mode::Neutron),
             "hadron" | "max" | "extreme" | "3" => Ok(Mode::Hadron),
-            "photon-stream" | "photon_streaming" | "stream" | "4" => Ok(Mode::PhotonStreaming),
-            "photon-browse" | "photon_browsing" | "browse" | "5" => Ok(Mode::PhotonBrowsing),
             "byteplane" | "byte-plane" | "plane4" | "6" => Ok(Mode::BytePlane4),
             other => Err(format_err(format!(
-                "unknown mode {other:?} (want fast|balanced|neutron|hadron|photon-stream|photon-browse|byteplane)"
+                "unknown mode {other:?} (want fast|balanced|neutron|hadron|byteplane)"
             ))),
         }
     }
@@ -250,15 +241,8 @@ impl Mode {
             Mode::Balanced => "lazy",
             Mode::Neutron => "optimal",
             Mode::Hadron => "max-ratio",
-            Mode::PhotonStreaming => "streaming",
-            Mode::PhotonBrowsing => "browsing",
             Mode::BytePlane4 => "byte-plane",
         }
-    }
-
-    /// Whether this is a Photon streaming/browsing profile.
-    pub fn is_photon(self) -> bool {
-        matches!(self, Mode::PhotonStreaming | Mode::PhotonBrowsing)
     }
 }
 
@@ -580,7 +564,7 @@ impl Header {
             return None;
         }
         let cm = (self.content_type as u8) | ((self.mode as u8) << 3);
-        // Modes 4/5 are Photon's single-chunk profiles and fit the same nibble.
+        // Retired modes 4/5 never reach here; their tags only appear in old files.
         // BytePlane4 is multi-chunk, so it never reaches here.
         if self.content_type as u8 > 0x07 || self.mode as u8 > 0x06 {
             return None; // future enum values ride the full header until compact learns them
@@ -997,16 +981,24 @@ mod tests {
     }
 
     #[test]
-    fn compact_accepts_photon_web_sized_single_chunks() {
+    fn retired_photon_mode_tags_still_parse() {
+        assert_eq!(Mode::from_u8(4).unwrap(), Mode::Neutron);
+        assert_eq!(Mode::from_u8(5).unwrap(), Mode::Neutron);
+        assert!(Mode::from_u8(7).is_err());
+        assert!(Mode::from_name("photon-browse").is_err());
+    }
+
+    #[test]
+    fn compact_accepts_web_sized_single_chunks() {
         let mut h = tiny_sample();
-        h.mode = Mode::PhotonStreaming;
+        h.mode = Mode::Balanced;
         h.original_size = 512 * 1024;
         h.chunks[0].original_size = (512 * 1024) as u32;
         let bytes = h
             .to_compact_bytes()
-            .expect("Photon single chunk fits compact");
+            .expect("512 KiB single chunk fits compact");
         let (back, _) = Header::from_bytes(&bytes).unwrap();
-        assert_eq!(back.mode, Mode::PhotonStreaming);
+        assert_eq!(back.mode, Mode::Balanced);
         assert_eq!(back.original_size, 512 * 1024);
     }
 

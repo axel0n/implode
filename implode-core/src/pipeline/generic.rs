@@ -582,11 +582,7 @@ pub fn parse_params(mode: Mode, level: u8, total: usize) -> ParseParams {
         // by the suite, but its 48 extra per-chunk tables cost ~+5.6% on text â€”
         // far more than the contexts save. Re-enable behind E10 (model-table
         // compression) or for very large chunks where tables amortize.
-        Mode::Neutron
-        | Mode::Hadron
-        | Mode::PhotonStreaming
-        | Mode::PhotonBrowsing
-        | Mode::BytePlane4 => (
+        Mode::Neutron | Mode::Hadron | Mode::BytePlane4 => (
             std::env::var("IMPLODE_LIT_CTX")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -1239,9 +1235,7 @@ impl GenericTextBinaryPipeline {
         // dictsrc prefer different depths, so try the plausible set and keep the
         // smallest payload. Gated by size and level so big files keep one encode.
         const CTX_TRIAL_MAX: usize = 512 << 10;
-        if ((mode == Mode::Neutron && self.level >= 4)
-            || (mode == Mode::Hadron && self.level >= 2)
-            || mode.is_photon())
+        if ((mode == Mode::Neutron && self.level >= 4) || (mode == Mode::Hadron && self.level >= 2))
             && data.len() <= CTX_TRIAL_MAX
             && std::env::var_os("IMPLODE_LIT_CTX").is_none()
             && self.lit_ctx_override.is_none()
@@ -1380,9 +1374,7 @@ impl GenericTextBinaryPipeline {
         // 2-4 % wins on those files only appear where the refit finds that mismatch.
         let mut q2_gain = 0.0f64;
         if ((mode == Mode::Hadron && params.level >= 2)
-            || (mode == Mode::Neutron && params.level >= 4)
-            || ((mode == Mode::PhotonBrowsing || mode == Mode::PhotonStreaming)
-                && params.level >= 2))
+            || (mode == Mode::Neutron && params.level >= 4))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q2").is_none()
         {
@@ -1471,9 +1463,7 @@ impl GenericTextBinaryPipeline {
             || std::env::var_os("IMPLODE_Q3_FORCE").is_some();
         if q3_worth_it
             && ((mode == Mode::Hadron && params.level >= 2)
-                || (mode == Mode::Neutron && params.level >= 4)
-                || ((mode == Mode::PhotonBrowsing || mode == Mode::PhotonStreaming)
-                    && params.level >= 2))
+                || (mode == Mode::Neutron && params.level >= 4))
             && buf.len() - start >= Q3_MIN_BYTES
             && std::env::var_os("IMPLODE_NO_Q3").is_none()
         {
@@ -3327,11 +3317,7 @@ fn uses_optimal(mode: Mode, level: u8) -> bool {
     match mode {
         Mode::Fast => false,
         Mode::Balanced => level >= 4,
-        Mode::Neutron
-        | Mode::Hadron
-        | Mode::PhotonStreaming
-        | Mode::PhotonBrowsing
-        | Mode::BytePlane4 => true,
+        Mode::Neutron | Mode::Hadron | Mode::BytePlane4 => true,
     }
 }
 
@@ -3368,11 +3354,7 @@ fn parse(
         ),
         Mode::Balanced => parse_greedy(buf, start, params, true, models),
         Mode::Neutron if params.level == 0 => parse_greedy(buf, start, params, true, models),
-        Mode::Neutron
-        | Mode::Hadron
-        | Mode::PhotonStreaming
-        | Mode::PhotonBrowsing
-        | Mode::BytePlane4 => parse_optimal_dispatch(
+        Mode::Neutron | Mode::Hadron | Mode::BytePlane4 => parse_optimal_dispatch(
             buf,
             start,
             params,
@@ -3889,11 +3871,7 @@ fn encode(
                     // Small chunks are cheap enough to trial all three adaptive models;
                     // notepad, for example, prefers the 2-model mix by ~0.5 %. Large
                     // chunks keep the measured mix3 champion to bound encode time.
-                    Mode::Balanced
-                    | Mode::Neutron
-                    | Mode::Hadron
-                    | Mode::PhotonStreaming
-                    | Mode::PhotonBrowsing
+                    Mode::Balanced | Mode::Neutron | Mode::Hadron
                         if buf.len() - start <= (1 << 20) =>
                     {
                         let a1 = trial!(4, { enc_adapt(1, &full_idx) });
@@ -3911,7 +3889,7 @@ fn encode(
                         }
                         adaptive_lit = best;
                     }
-                    Mode::Fast | Mode::Balanced | Mode::Neutron | Mode::PhotonStreaming => {
+                    Mode::Fast | Mode::Balanced | Mode::Neutron => {
                         adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
                     }

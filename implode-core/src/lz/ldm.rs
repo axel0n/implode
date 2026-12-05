@@ -94,11 +94,7 @@ impl LdmConfig {
                 hash_bits: 18,
                 key_len: 8,
             },
-            crate::Mode::Balanced
-            | crate::Mode::Neutron
-            | crate::Mode::PhotonStreaming
-            | crate::Mode::PhotonBrowsing
-            | crate::Mode::BytePlane4 => LdmConfig {
+            crate::Mode::Balanced | crate::Mode::Neutron | crate::Mode::BytePlane4 => LdmConfig {
                 enabled: true,
                 min_match: 32 + l * 8,
                 window: 64 << 20,

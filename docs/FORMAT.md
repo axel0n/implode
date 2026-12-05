@@ -35,7 +35,7 @@ Exactly one of two header shapes. The full header is used for everything except 
 | 0 | 4 | magic | ASCII `VDX1` |
 | 4 | 2 | format version | `1` or `2`; `> 2` is rejected |
 | 6 | 1 | content type | `0` generic, `1` text, `2` image, `3` audio, `4` video, `5` model, `6` archive; anything else is an error |
-| 7 | 1 | mode | `0` fast, `1` balanced, `2` neutron, `3` hadron, `4` photon-stream, `5` photon-browse; anything else is an error |
+| 7 | 1 | mode | `0` fast, `1` balanced, `2` neutron, `3` hadron, `6` byteplane; `4`/`5` (retired photon-stream/photon-browse) decode as ordinary chunks; anything else is an error |
 | 8 | 1 | flags | see §1.5 |
 | 9 | 1 | lossy quality | redundant copy of the `LOSSY_PARAMS` TLV's quality; `0` when lossless |
 | 10 | 2 | header length | **must** equal `56 + tlv_len + 16 * chunk_count`, and must fit a `u16` |

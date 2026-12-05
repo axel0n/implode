@@ -254,7 +254,7 @@ fn no_metadata_web_assets_keep_the_compact_container() {
             "web.vdx",
             "-f",
             "--mode",
-            "photon-stream",
+            "balanced",
             "--no-metadata",
         ],
     );
@@ -392,25 +392,6 @@ fn user_facing_errors_and_help_are_stable() {
         stdout(&compressed).contains("bytes larger"),
         "{}",
         stdout(&compressed)
-    );
-
-    let offset = run(
-        dir,
-        &[
-            "decompress",
-            "tiny.vdx",
-            "-o",
-            "range",
-            "--offset",
-            "1",
-            "-f",
-        ],
-    );
-    assert_fail(&offset, "offset on non-photon archive");
-    assert!(
-        stderr(&offset).contains("photon-browse"),
-        "{}",
-        stderr(&offset)
     );
 
     let open = Command::new(EXE)

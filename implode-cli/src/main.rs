@@ -3,7 +3,7 @@
 //! Four subcommands, one flag vocabulary:
 //!
 //! ```text
-//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|byteplane|photon-stream|photon-browse]
+//! implode compress   <in> [-o out.vdx] [--mode fast|balanced|neutron|hadron|byteplane]
 //!                    [--level N] [--progress] [--lossy] [--quality Q]
 //!                    [--dict text|prose|path.dict] [--threads N] [-v]
 //! implode decompress <in.vdx> [-o out|-] [--threads N] [--dict file] [--progress] [--max-output N] [--max-ratio R] [-v]
@@ -19,7 +19,7 @@
 //! Design notes that are not obvious from `--help`:
 //!
 //! * Product tiers: `fast`, `balanced`, `neutron` (default), `hadron` (no time budget),
-//!   plus `photon-stream` and `photon-browse` for streaming/seekable output. Hadron is
+//!   plus `byteplane` for stride-4 binary data. Hadron is
 //!   the max-ratio tier and targets zstd -22 and xz -9e. The decoder accepts every
 //!   mode tag.
 //! * `--level` (0..=9) sits *on top of* `--mode`, not instead of it. A mode is a complete
@@ -133,7 +133,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     about = "Implode Engine: a general purpose data compressor (.vdx)",
     long_about = "Implode Engine — compress, decompress and benchmark data using the .vdx container.\n\n\
                   Modes: fast, balanced, neutron (default), hadron (max ratio, no time budget), \
-                  byteplane (binary stride-4 planes), photon-stream, photon-browse.\n\n\
+                  byteplane (binary stride-4 planes).\n\n\
                   Run `implode` with no arguments for the interactive console."
 )]
 struct Cli {
@@ -188,12 +188,6 @@ enum ModeArg {
     /// Hadron: no time budget, maximum ratio.
     #[value(alias = "max")]
     Hadron,
-    /// Photon streaming profile: short independent blocks.
-    #[value(name = "photon-stream")]
-    PhotonStream,
-    /// Photon browsing profile: seekable chunk table.
-    #[value(name = "photon-browse")]
-    PhotonBrowse,
     /// Byte-plane split for binary data: four independent stride-4 planes.
     #[value(name = "byteplane", alias = "plane4")]
     BytePlane4,
@@ -206,8 +200,6 @@ impl From<ModeArg> for Mode {
             ModeArg::Balanced => Mode::Balanced,
             ModeArg::Neutron => Mode::Neutron,
             ModeArg::Hadron => Mode::Hadron,
-            ModeArg::PhotonStream => Mode::PhotonStreaming,
-            ModeArg::PhotonBrowse => Mode::PhotonBrowsing,
             ModeArg::BytePlane4 => Mode::BytePlane4,
         }
     }
@@ -224,7 +216,7 @@ struct CompressArgs {
     #[arg(short, long, value_enum, default_value_t = ModeArg::Neutron)]
     mode: ModeArg,
     /// Effort within the mode, 0..=9. 0 means the mode default:
-    /// Fast 0, Balanced 2, Neutron 2, Hadron 2, Photon 2.
+    /// Fast 0, Balanced 2, Neutron 2, Hadron 2.
     #[arg(short = 'l', long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=9))]
     level: u8,
     /// Allow lossy compression. v0.1 stores the parameters but is lossless end to end.
@@ -350,12 +342,6 @@ struct DecompressArgs {
     /// lower it when decompressing untrusted input.
     #[arg(long, default_value_t = implode_core::parallel::DEFAULT_MAX_EXPANSION_RATIO)]
     max_ratio: u32,
-    /// Photon browse: decode only this byte offset of the original input.
-    #[arg(long)]
-    offset: Option<u64>,
-    /// Photon browse: decode this many bytes (default: to EOF).
-    #[arg(long)]
-    length: Option<usize>,
     /// Custom dictionary file, if the archive does not embed one.
     #[arg(long, default_value = "none")]
     dict: String,
@@ -633,17 +619,16 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
         }
     }
 
-    // Product modes: Fast, Balanced, Neutron (default), Hadron, and the two Photon
-    // profiles. Each mode is a complete encoder configuration; the level dials effort.
+    // Product modes: Fast, Balanced, Neutron (default), Hadron, and byteplane.
+    // Each mode is a complete encoder configuration; the level dials effort.
     let mode = Mode::from(a.mode);
     // Level 0 means "the mode's default effort":
-    // Fast 0, Balanced 2, Neutron 2, Hadron 2, Photon 2.
+    // Fast 0, Balanced 2, Neutron 2, Hadron 2.
     let level = match (mode, a.level) {
         (Mode::Fast, 0) => 0,
         (Mode::Balanced, 0) => 2,
         (Mode::Neutron, 0) => 2,
         (Mode::Hadron, 0) => 2,
-        (Mode::PhotonStreaming | Mode::PhotonBrowsing, 0) => 2,
         (Mode::BytePlane4, 0) => 0,
         _ => a.level,
     };
@@ -1107,7 +1092,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
         .output
         .clone()
         .unwrap_or_else(|| default_out_name(&a.input));
-    if stdout_requested && a.offset.is_none() && a.length.is_none() {
+    if stdout_requested {
         let mut ctl = Control::new().with_threads(a.threads);
         ctl.max_output_bytes = a.max_output;
         ctl.max_expansion_ratio = a.max_ratio;
@@ -1158,7 +1143,7 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
     // Regular files stream into a sibling temp file. Only the decoded payload is
     // materialised, and only when it turns out to be a bundle; a normal archive is
     // renamed into place without ever holding the whole container in memory.
-    if a.input != "-" && a.offset.is_none() && a.length.is_none() {
+    if a.input != "-" {
         let input_path = Path::new(&a.input);
         let header = header_from_file(input_path);
         if a.output.is_none() {
@@ -1284,59 +1269,6 @@ fn cmd_decompress(a: DecompressArgs) -> anyhow::Result<()> {
                 out_path.display(),
                 rep.original_size,
                 started.elapsed().as_secs_f64()
-            );
-        }
-        return Ok(());
-    }
-
-    // Photon browse path: only decode chunks overlapping the requested range.
-    if a.offset.is_some() || a.length.is_some() {
-        if a.input == "-" {
-            anyhow::bail!("--offset/--length need a seekable .vdx file, not stdin");
-        }
-        let mut head = Vec::new();
-        let mut probe = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
-        read_prefix(&mut probe, &mut head, 1 << 16)?;
-        let (probe_header, _) = implode_core::format::Header::from_bytes(&head)?;
-        if probe_header.mode != Mode::PhotonBrowsing {
-            anyhow::bail!(
-                "--offset/--length require a photon-browse archive; {} is {}",
-                a.input,
-                probe_header.mode.as_str()
-            );
-        }
-        let f = std::fs::File::open(&a.input).map_err(|e| io(&a.input, e))?;
-        let mut photon = implode_core::photon::PhotonFile::open(f)?;
-        let orig = photon.header().original_size;
-        let offset = a.offset.unwrap_or(0);
-        if offset > orig {
-            anyhow::bail!("offset {offset} exceeds original size {orig}");
-        }
-        let len = a.length.unwrap_or((orig - offset) as usize);
-        let t = std::time::Instant::now();
-        let bytes = photon.range(offset, len)?;
-        if stdout_requested {
-            std::io::stdout().write_all(&bytes)?;
-            eprintln!(
-                "{} -> stdout  ({} bytes at offset {})",
-                a.input,
-                bytes.len(),
-                offset
-            );
-        } else {
-            if let Some(parent) = out_path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(|e| io(parent.display(), e))?;
-                }
-            }
-            std::fs::write(&out_path, &bytes).map_err(|e| io(out_path.display(), e))?;
-            println!(
-                "{} -> {}  ({} bytes at offset {}, {:.1} MB/s)",
-                a.input,
-                out_path.display(),
-                bytes.len(),
-                offset,
-                (bytes.len() as f64 / (1 << 20) as f64) / t.elapsed().as_secs_f64().max(1e-9)
             );
         }
         return Ok(());

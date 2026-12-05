@@ -158,9 +158,7 @@ $("sample-binary").addEventListener("click", () => {
 $("clear-log").addEventListener("click", () => showLog(""));
 
 function webMode() {
-  return ["photon-stream", "photon-browse"].includes(mode.value)
-    ? mode.value
-    : "photon-stream";
+  return "balanced";
 }
 
 function webAssetUrl(path, kind = "photon") {
