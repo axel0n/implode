@@ -7,13 +7,6 @@ Notable changes, newest first. The container format is defined by
 
 ### Decode speed
 
-- **Default modes pick the fast-decode backend per chunk.** Fast/Balanced/Neutron encode
-  each chunk both ways and keep the fast-decode chunk when it is at most 5 % larger
-  (Hadron stays max-ratio). Files over 16 MiB (was 32 MiB) are split into chunks so they
-  decode in parallel. Neutron, 12 threads: edgehtml.dll 8,346,192 B / 798 ms ->
-  8,564,874 B / 296 ms; 81 MB mix 22,873,497 B / 577 ms -> 23,195,916 B / 509 ms
-  (WinRAR -m5: 23,244,062 B / 453 ms). Text and CSV keep the adaptive coder: the fast
-  backend is 6-8 % larger there. Encode time roughly doubles.
 - **`--fast-decode` is a new chunk backend (tag 4), not just smaller chunks.** Same
   parser, table-driven entropy: four-stream Huffman literals with up to 16 clustered
   previous-literal contexts, Huffman literal-run/length/offset codes, 8 MiB chunks that

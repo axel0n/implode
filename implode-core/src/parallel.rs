@@ -87,13 +87,12 @@ pub const DEFAULT_CHUNK_MIN_MB: usize = 4;
 
 /// Largest input kept in a single chunk by the default planner.
 ///
-/// One chunk keeps full history and one set of models (8 MiB L4 linux: −7.0 % bytes
-/// against two chunks), but it decodes on one thread. Past 16 MiB the parallel decode
-/// is worth the boundary cost: edgehtml.dll (26 MB, neutron) +1.0 % bytes, decode
-/// 798 -> 420 ms. Around 10 MB the trade is poor (enwik8: +2.9 %, -8 %), hence the
-/// cap. `--max-speed` and `IMPLODE_CHUNK_MIN_MB=0` still force the old
-/// chunks-for-throughput plan.
-pub const ONE_CHUNK_MAX: usize = 16 << 20;
+/// One chunk plus windowed parsing beats a chunk plan on both size and wall time for
+/// every mode/level measured on T1 (8 MiB L4 linux: −7.0 % bytes and 2.2× faster than
+/// two chunks). The cap is the streaming buffer bound: 32 MiB keeps the LZ scratch and
+/// the per-window finder tables bounded. `--max-speed` and `IMPLODE_CHUNK_MIN_MB=0`
+/// still force the old chunks-for-throughput plan.
+pub const ONE_CHUNK_MAX: usize = 32 << 20;
 
 /// `--fast-decode` block size: inputs are tiled into independent chunks this size so
 /// the chunk table (and `-j`) decodes them in parallel. 8 MiB measured smaller than
@@ -1083,7 +1082,6 @@ fn encode_chunk(
         threads,
         lit_ctx_override: _engine.lit_ctx_override,
         fast_backend: _engine.fast_backend,
-        hybrid: _engine.hybrid,
     };
     engine.compress_chunk_with(slice, dict, mode, total, filter)
 }
@@ -1185,13 +1183,8 @@ impl ChunkEncoder {
             self.total,
             candidates,
         )?;
-        // Only the final encode weighs the fast backend; filter trials stay single.
-        let final_engine = GenericTextBinaryPipeline {
-            hybrid: !self.engine.fast_backend && self.mode != Mode::Hadron,
-            ..self.engine
-        };
         let r = encode_chunk(
-            &final_engine,
+            &self.engine,
             slice,
             &self.dict,
             self.mode,
