@@ -1148,6 +1148,20 @@ pub struct GenericTextBinaryPipeline {
     pub lit_ctx_override: Option<u32>,
     /// Write `Backend::Fast` chunks (`--fast-decode`): same parse, table-driven entropy.
     pub fast_backend: bool,
+    /// Also encode the chunk with the fast backend and keep it when it costs at most
+    /// [`HYBRID_SLACK`] more: it decodes several times faster. Off for trial encodes.
+    pub hybrid: bool,
+}
+
+/// How much larger a fast-decode chunk may be and still win the per-chunk choice. The fast
+/// backend runs 5-8 % larger on whole files, so 2 % never fired; at 5 % the 81 MB mix
+/// went 22.87 -> 23.20 MB and 577 -> 494 ms. `IMPLODE_HYBRID_SLACK` overrides it for
+/// measurement.
+fn hybrid_slack() -> f64 {
+    std::env::var("IMPLODE_HYBRID_SLACK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.05)
 }
 
 /// Output of compressing one chunk.
@@ -1169,6 +1183,7 @@ impl GenericTextBinaryPipeline {
             threads: 1,
             lit_ctx_override: None,
             fast_backend: false,
+            hybrid: false,
         }
     }
 
@@ -1202,7 +1217,18 @@ impl GenericTextBinaryPipeline {
         total: usize,
         filter: Filter,
     ) -> Result<ChunkResult> {
-        let lz = self.compress_chunk_lz(data, dict, mode, total, filter)?;
+        let lz = self.compress_chunk_lz(data, dict, mode, total, filter.clone())?;
+        if self.hybrid && !self.fast_backend && mode != Mode::Hadron && !lz.stats.stored_raw {
+            let fast = GenericTextBinaryPipeline {
+                fast_backend: true,
+                hybrid: false,
+                ..*self
+            }
+            .compress_chunk_lz(data, dict, mode, total, filter)?;
+            if fast.payload.len() as f64 <= lz.payload.len() as f64 * (1.0 + hybrid_slack()) {
+                return Ok(fast);
+            }
+        }
         // Hadron has no time budget: also try context mixing over the raw chunk and keep
         // the smaller payload. CM is 16-22 % smaller than the LZ path on text, JSON and
         // source, but decodes at roughly encode speed (~0.5 MB/s), so no other mode uses it.

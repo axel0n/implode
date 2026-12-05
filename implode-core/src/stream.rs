@@ -408,9 +408,9 @@ pub fn compress_stream_seek<R: Read, W: Write + Seek>(
 /// left alone.
 ///
 /// The cap is a size/time trade, not a format decision: every plan writes the same
-/// container and decodes anywhere. 32 MiB keeps the LZ scratch under a few hundred
-/// megabytes while covering the benchmark corpus (largest file 8 MiB) in one chunk.
-const STREAM_ONE_CHUNK_MAX: usize = 32 << 20;
+/// container and decodes anywhere. Shared with the buffer planner (16 MiB, see
+/// [`crate::parallel::ONE_CHUNK_MAX`]): past it, parallel decode beats the boundary cost.
+const STREAM_ONE_CHUNK_MAX: usize = crate::parallel::ONE_CHUNK_MAX;
 
 fn stream_plan(
     total: usize,
