@@ -29,7 +29,7 @@
 <text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">Neutron (109 s)</text>
 <rect x="226" y="265" width="456.9" height="22" rx="4" fill="#16a34a"/>
 <text x="690.9" y="281" font-size="13" font-weight="600" fill="#0f172a">28.0</text>
-<text x="210" y="322" font-size="14" text-anchor="end" fill="#0f172a">Hadron (226 s)</text>
-<rect x="226" y="307" width="455.1" height="22" rx="4" fill="#0f7a37"/>
-<text x="689.1" y="323" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
+<text x="210" y="322" font-size="14" text-anchor="end" fill="#0f172a">Hadron (663 s)</text>
+<rect x="226" y="307" width="403.5" height="22" rx="4" fill="#0f7a37"/>
+<text x="637.5" y="323" font-size="13" font-weight="600" fill="#0f172a">24.7</text>
 </svg>

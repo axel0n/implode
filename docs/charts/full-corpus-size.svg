@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="940" height="378" viewBox="0 0 940 378" font-family="Inter, Segoe UI, sans-serif">
 <rect width="940" height="378" fill="white"/>
 <text x="28" y="38" font-size="24" font-weight="700" fill="#0f172a">Smaller than zstd -22 on the full corpus</text>
-<text x="28" y="64" font-size="14" fill="#64748b">22 files, 190 MB, shipped settings, no dictionary. Lower is better.</text>
+<text x="28" y="64" font-size="14" fill="#64748b">22 files, 203.8 MB, shipped settings, no dictionary. Lower is better.</text>
 <line x1="226.0" y1="80" x2="226.0" y2="354" stroke="#e2e8f0"/>
 <text x="226.0" y="372" font-size="11" text-anchor="middle" fill="#64748b">0.0</text>
 <line x1="350.8" y1="80" x2="350.8" y2="354" stroke="#e2e8f0"/>
@@ -15,8 +15,8 @@
 <line x1="850.0" y1="80" x2="850.0" y2="354" stroke="#e2e8f0"/>
 <text x="850.0" y="372" font-size="11" text-anchor="middle" fill="#64748b">33.7</text>
 <text x="210" y="112" font-size="14" text-anchor="end" fill="#0f172a">Hadron</text>
-<rect x="226" y="97" width="516.6" height="22" rx="4" fill="#0f7a37"/>
-<text x="750.6" y="113" font-size="13" font-weight="600" fill="#0f172a">27.9</text>
+<rect x="226" y="97" width="458.1" height="22" rx="4" fill="#0f7a37"/>
+<text x="692.1" y="113" font-size="13" font-weight="600" fill="#0f172a">24.7</text>
 <text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">Neutron</text>
 <rect x="226" y="139" width="518.6" height="22" rx="4" fill="#16a34a"/>
 <text x="752.6" y="155" font-size="13" font-weight="600" fill="#0f172a">28.0</text>
