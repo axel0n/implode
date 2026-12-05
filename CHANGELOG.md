@@ -5,6 +5,12 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Format
+
+- **Container format 3.** The xxh64 checksum is seeded from a fixed quote
+  (`implode-core/src/quote.rs`); compact headers use magic `vy`. Format 2 files (`vx`,
+  unseeded) still decode. Short files report a typed `Truncated { have, need }` error.
+
 ### Decode speed
 
 - **`--fast-decode` is a new chunk backend (tag 4), not just smaller chunks.** Same

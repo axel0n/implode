@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::checksum::xxh64;
+use crate::checksum::{seed_for, xxh64_seeded};
 use crate::dict::Dictionary;
 use crate::filters::Filter;
 use crate::format::{
@@ -571,7 +571,7 @@ pub fn compress_with_observer(
     let t0 = std::time::Instant::now();
     let route = routing::route(&opts.name, data);
     let total = data.len();
-    let original_checksum = xxh64(data);
+    let original_checksum = xxh64_seeded(seed_for(FORMAT_VERSION), data);
 
     // --- passthrough: wrap, do not re-compress ---
     //
@@ -873,7 +873,7 @@ fn compress_byte_plane(
 ) -> Result<(Vec<u8>, CompressReport)> {
     let t0 = std::time::Instant::now();
     let total = data.len();
-    let checksum = xxh64(data);
+    let checksum = xxh64_seeded(seed_for(FORMAT_VERSION), data);
     let words = total / 4;
     let tail = &data[words * 4..];
     let mut planes: Vec<Vec<u8>> = (0..4).map(|_| Vec::with_capacity(words)).collect();
@@ -2022,7 +2022,7 @@ fn decompress_passthrough(
 
     let out = body.to_vec();
     if opts.verify_checksum {
-        let got = xxh64(&out);
+        let got = xxh64_seeded(seed_for(header.version), &out);
         if got != header.checksum {
             return Err(format_err(format!(
                 "checksum mismatch: header says {:#018x}, data is {:#018x}",
@@ -2114,13 +2114,13 @@ pub fn decompress_with(
     // instead of a confusing one from whichever chunk happened to run off the end.
     let body_len: usize = body.len();
     let mut off = 0usize;
-    for (i, c) in header.chunks.iter().enumerate() {
+    for c in &header.chunks {
         let n = c.compressed_size as usize;
         if off + n > body_len {
-            return Err(format_err(format!(
-                "chunk {i} claims bytes {off}..{} but the body is only {body_len} bytes",
-                off + n
-            )));
+            return Err(Error::Truncated {
+                have: body_len as u64,
+                need: (off + n) as u64,
+            });
         }
         off += n;
     }
@@ -2330,7 +2330,7 @@ pub fn decompress_with(
     }
 
     if opts.verify_checksum {
-        let got = xxh64(&out);
+        let got = xxh64_seeded(seed_for(header.version), &out);
         if got != header.checksum {
             return Err(format_err(format!(
                 "checksum mismatch: header says {:#018x}, data is {:#018x}",
@@ -2816,9 +2816,67 @@ mod tests {
         let (f, _) = compress(&data, &CompressOptions::new(Mode::Fast, 0)).unwrap();
         let cut = f.len() - 10;
         let e = decompress(&f[..cut], &DecompressOptions::default()).unwrap_err();
+        assert!(matches!(e, Error::Truncated { .. }), "unhelpful error: {e}");
+    }
+
+    /// Re-stamp a fresh container as format 2: legacy seed, and `vx` / version 2 header.
+    fn as_format_2(f: &[u8], data: &[u8]) -> Vec<u8> {
+        let (mut h, used) = Header::from_bytes(f).unwrap();
+        h.version = 2;
+        h.checksum = crate::checksum::xxh64(data);
+        let mut out = h.to_compact_bytes().unwrap_or_else(|| h.to_bytes());
+        out.extend_from_slice(&f[used..]);
+        out
+    }
+
+    #[test]
+    fn format_3_uses_the_quote_seed_and_still_reads_format_2() {
+        assert_ne!(seed_for(2), seed_for(3));
+        let small = b"the things you didn't do ".repeat(40);
+        let big = b"the things you did ".repeat(200_000); // past the compact cap
+        for data in [small, big] {
+            let (f, _) = compress(&data, &CompressOptions::new(Mode::Balanced, 3)).unwrap();
+            let (h, _) = Header::from_bytes(&f).unwrap();
+            assert_eq!(h.version, 3);
+            assert_eq!(h.checksum, xxh64_seeded(seed_for(3), &data));
+            let old = as_format_2(&f, &data);
+            assert!(old.starts_with(b"vx") || old[4..6] == 2u16.to_le_bytes());
+            for file in [&f, &old] {
+                let (back, _) = decompress(file, &DecompressOptions::default()).unwrap();
+                assert_eq!(back, data);
+                let mut back = Vec::new();
+                crate::stream::decompress_stream(
+                    &file[..],
+                    &mut back,
+                    &mut crate::stream::Control::new(),
+                )
+                .unwrap();
+                assert_eq!(back, data);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_off_file_says_it_is_truncated() {
+        let data = b"you'll regret it ".repeat(200_000);
+        let (f, _) = compress(&data, &CompressOptions::new(Mode::Balanced, 3)).unwrap();
+        let short = &f[..f.len() - 10];
+        let err = decompress(short, &DecompressOptions::default()).unwrap_err();
+        assert!(matches!(err, Error::Truncated { .. }), "{err:?}");
+        let msg = err.to_string();
         assert!(
-            format!("{e}").contains("body") || format!("{e}").contains("chunk"),
-            "unhelpful error: {e}"
+            msg.starts_with("file is truncated. You'll regret what you didn't finish."),
+            "{msg}"
+        );
+        assert!(msg.contains("have ") && msg.contains("need "), "{msg}");
+        let mut sink = Vec::new();
+        let err =
+            crate::stream::decompress_stream(short, &mut sink, &mut crate::stream::Control::new())
+                .unwrap_err();
+        assert!(matches!(err, Error::Truncated { .. }), "{err:?}");
+        assert_eq!(
+            Error::Truncated { have: 3, need: 56 }.to_string(),
+            "file is truncated. You'll regret what you didn't finish. (have 3 bytes, need 56)"
         );
     }
 
@@ -2837,7 +2895,7 @@ mod tests {
         assert!(h.is_passthrough());
         // Tiny passthrough rides the compact container, which drops informational
         // TLVs by design; large passthrough keeps the full header with its TLVs.
-        assert_eq!(&f[..2], b"vx");
+        assert_eq!(&f[..2], b"vy");
         assert!(h.tlv(tlv::PIPELINE).is_none());
         let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
         // Past the compact container's size cap, so the full header is required.

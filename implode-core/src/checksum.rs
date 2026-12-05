@@ -17,15 +17,36 @@
 //! on top of this rather than replacing it.
 
 use std::hash::Hasher;
+use std::sync::LazyLock;
 
-/// Seed for all Implode checksums. Fixed so a file compressed today decodes on another
-/// machine tomorrow.
-const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Seed for container checksums in format versions 1-2, and for dictionary
+/// fingerprints in every version (they are stored in files, so it never moves).
+const LEGACY_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// xxHash64 of `data`.
+/// Seed for container checksums from format version 3: the hash of [`crate::quote::QUOTE`].
+/// twox-hash 1.x has no const fn, hence the LazyLock.
+static QUOTE_SEED: LazyLock<u64> =
+    LazyLock::new(|| xxh64_seeded(0, crate::quote::QUOTE.as_bytes()));
+
+/// Container checksum seed for a given format version.
+pub fn seed_for(version: u16) -> u64 {
+    if version >= 3 {
+        *QUOTE_SEED
+    } else {
+        LEGACY_SEED
+    }
+}
+
+/// xxHash64 of `data` with the legacy seed: dictionary fingerprints, not container checksums.
 #[inline]
 pub fn xxh64(data: &[u8]) -> u64 {
-    let mut h = twox_hash::XxHash64::with_seed(SEED);
+    xxh64_seeded(LEGACY_SEED, data)
+}
+
+/// xxHash64 of `data` with an explicit seed (see [`seed_for`]).
+#[inline]
+pub fn xxh64_seeded(seed: u64, data: &[u8]) -> u64 {
+    let mut h = twox_hash::XxHash64::with_seed(seed);
     h.write(data);
     h.finish()
 }
@@ -37,10 +58,15 @@ pub struct Xxh64 {
 }
 
 impl Xxh64 {
-    /// A fresh hasher.
+    /// A fresh hasher with the legacy seed.
     pub fn new() -> Xxh64 {
+        Xxh64::with_seed(LEGACY_SEED)
+    }
+
+    /// A fresh hasher with an explicit seed (see [`seed_for`]).
+    pub fn with_seed(seed: u64) -> Xxh64 {
         Xxh64 {
-            inner: twox_hash::XxHash64::with_seed(SEED),
+            inner: twox_hash::XxHash64::with_seed(seed),
         }
     }
 

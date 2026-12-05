@@ -262,7 +262,7 @@ fn no_metadata_web_assets_keep_the_compact_container() {
     let bytes = fs::read(dir.join("web.vdx")).unwrap();
     assert_eq!(
         &bytes[..2],
-        b"vx",
+        b"vy",
         "web asset should use the compact container"
     );
     assert!(bytes.len() < body.len(), "web asset should shrink");

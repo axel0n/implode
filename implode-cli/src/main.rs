@@ -682,7 +682,10 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     } else {
         opts.dict = load_dict(&a.dict)?;
     }
-    let mut reader = std::io::Cursor::new(head).chain(reader);
+    let mut reader = SeenReader {
+        inner: std::io::Cursor::new(head).chain(reader),
+        seen: a.verbose.then_some([false; 256]),
+    };
 
     opts.lossy = if a.lossy || a.quality.is_some() {
         Some(LossyParams {
@@ -754,7 +757,7 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
             }
         }
     } else {
-        match implode_core::stream::compress_stream_seek(reader, &mut sink, &opts, &mut ctl) {
+        match implode_core::stream::compress_stream_seek(&mut reader, &mut sink, &opts, &mut ctl) {
             Ok(rep) => rep,
             Err(e) => {
                 drop(sink);
@@ -814,7 +817,35 @@ fn cmd_compress(a: CompressArgs) -> anyhow::Result<()> {
     if a.verbose {
         print_report(&rep, ms, a.threads);
     }
+    if let Some(n) = reader.never_used() {
+        println!("{n} byte values never used. The things you didn't do.");
+    }
     Ok(())
+}
+
+/// Passes reads through, marking which byte values went by (only when `seen` is set), so
+/// `-v` can report unused byte values without a second pass over the input.
+struct SeenReader<R> {
+    inner: R,
+    seen: Option<[bool; 256]>,
+}
+
+impl<R> SeenReader<R> {
+    fn never_used(&self) -> Option<usize> {
+        self.seen.map(|s| s.iter().filter(|&&b| !b).count())
+    }
+}
+
+impl<R: Read> Read for SeenReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some(seen) = &mut self.seen {
+            for &b in &buf[..n] {
+                seen[b as usize] = true;
+            }
+        }
+        Ok(n)
+    }
 }
 
 fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
@@ -2659,7 +2690,10 @@ fn preserve_compact_source_extension(path: &Path, input: &Path) -> anyhow::Resul
     }
     let mut file = std::fs::File::open(path)?;
     let mut magic = [0u8; 2];
-    if std::io::Read::read_exact(&mut file, &mut magic).is_err() || &magic != b"vx" {
+    if std::io::Read::read_exact(&mut file, &mut magic).is_err()
+        || (magic != implode_core::format::COMPACT_MAGIC
+            && magic != implode_core::format::COMPACT_MAGIC_V2)
+    {
         return Ok(());
     }
     drop(file);
@@ -2990,5 +3024,30 @@ fn fmt_us(us: u64) -> String {
         format!("{:.2} ms", us as f64 / 1e3)
     } else {
         format!("{:.2} s", us as f64 / 1e6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn never_used(data: &[u8]) -> Option<usize> {
+        let mut r = SeenReader {
+            inner: data,
+            seen: Some([false; 256]),
+        };
+        std::io::copy(&mut r, &mut std::io::sink()).unwrap();
+        r.never_used()
+    }
+
+    #[test]
+    fn unused_byte_values() {
+        assert_eq!(never_used(&[0u8; 4096]), Some(255));
+        assert_eq!(never_used(&(0..=255u8).collect::<Vec<_>>()), Some(0));
+        let off = SeenReader {
+            inner: &b"x"[..],
+            seen: None,
+        };
+        assert_eq!(off.never_used(), None);
     }
 }

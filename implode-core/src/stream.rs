@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::checksum::Xxh64;
+use crate::checksum::{seed_for, Xxh64};
 use crate::format::{ChunkEntry, Header, COMPACT_MAX_ORIGINAL, FIXED_HEADER_LEN};
 use crate::parallel::{
     assemble_header, assemble_passthrough_header, chunk_floor_bytes, chunk_size, header_bytes,
@@ -516,7 +516,7 @@ fn compress_body<R: Read>(
         opts.dict.clone()
     };
 
-    let mut hasher = Xxh64::new();
+    let mut hasher = Xxh64::with_seed(seed_for(crate::format::FORMAT_VERSION));
     hasher.update(&first);
 
     // --- passthrough: wrap verbatim, one chunk, still streamed ---
@@ -881,7 +881,7 @@ pub fn decompress_stream<R: Read, W: Write>(
             }
         }
         check_output_limits(&header, header.compressed_size, ctl)?;
-        let mut hasher = Xxh64::new();
+        let mut hasher = Xxh64::with_seed(seed_for(header.version));
         let mut copied = 0u64;
         let mut bytes_in = head_len as u64;
         loop {
@@ -911,10 +911,10 @@ pub fn decompress_stream<R: Read, W: Write>(
             });
         }
         if copied != header.compressed_size {
-            return Err(Error::Format(format!(
-                "passthrough body is {copied} bytes, the header declares {}",
-                header.compressed_size
-            )));
+            return Err(Error::Truncated {
+                have: copied,
+                need: header.compressed_size,
+            });
         }
         check_checksum(&header, hasher.finish(), ctl)?;
         return Ok(DecompressReport {
@@ -948,7 +948,7 @@ pub fn decompress_stream<R: Read, W: Write>(
             .map(|n| n.get())
             .unwrap_or(1)
         && header.original_size >= (1 << 20);
-    let mut hasher = Xxh64::new();
+    let mut hasher = Xxh64::with_seed(seed_for(header.version));
     let mut stats = Stats::default();
     let mut bytes_in = head_len as u64;
     let mut bytes_out = 0u64;
@@ -975,15 +975,7 @@ pub fn decompress_stream<R: Read, W: Write>(
             while next_read < n && next_read < next_write + inflight {
                 let c = &header.chunks[next_read];
                 let mut buf: Vec<u8> = Vec::new();
-                read_to_len(&mut reader, &mut buf, c.compressed_size as usize).map_err(
-                    |e| match e {
-                        Error::Format(_) => Error::Format(format!(
-                            "body ends inside chunk {next_read} (wanted {} bytes)",
-                            c.compressed_size
-                        )),
-                        other => other,
-                    },
-                )?;
+                read_to_len(&mut reader, &mut buf, c.compressed_size as usize)?;
                 bytes_in += buf.len() as u64;
                 let tx = tx.clone();
                 let i = next_read;
@@ -1142,7 +1134,7 @@ fn read_header(reader: &mut impl Read) -> Result<(Header, usize)> {
         }
         return Ok((header, used));
     }
-    if head[..2] == crate::format::COMPACT_MAGIC {
+    if head[..2] == crate::format::COMPACT_MAGIC || head[..2] == crate::format::COMPACT_MAGIC_V2 {
         // Compact headers are a handful of varints; feed bytes until one parses.
         loop {
             let mut one = [0u8; 1];
@@ -1181,11 +1173,10 @@ fn read_to_len(r: &mut impl Read, out: &mut Vec<u8>, len: usize) -> Result<()> {
     let want = len - out.len();
     let got = read_up_to(r, out, want)?;
     if got != want {
-        return Err(Error::Format(format!(
-            "stream ended after {} bytes, wanted {}",
-            out.len(),
-            len
-        )));
+        return Err(Error::Truncated {
+            have: out.len() as u64,
+            need: len as u64,
+        });
     }
     Ok(())
 }

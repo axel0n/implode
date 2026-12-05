@@ -45,6 +45,7 @@ pub mod lz;
 pub mod parallel;
 pub mod pipeline;
 pub mod progress;
+pub mod quote;
 pub mod routing;
 pub mod stream;
 
@@ -74,8 +75,15 @@ pub enum Error {
     BadMagic([u8; 4]),
     /// The container declares a format version this build cannot read.
     UnsupportedVersion(u16),
-    /// Structurally invalid container (bad lengths, truncated header, ...).
+    /// Structurally invalid container (bad lengths, bad fields, ...).
     Format(String),
+    /// The file (or stream) ends before the bytes its header promises.
+    Truncated {
+        /// Bytes actually present in the region that ran short.
+        have: u64,
+        /// Bytes that region needs.
+        need: u64,
+    },
     /// A compressed stream (or chunk) could not be decoded.
     ///
     /// Owned rather than `&'static str` because the useful messages here are the ones
@@ -106,6 +114,7 @@ impl PartialEq for Error {
             (BadMagic(a), BadMagic(b)) => a == b,
             (UnsupportedVersion(a), UnsupportedVersion(b)) => a == b,
             (Format(a), Format(b)) | (CorruptStream(a), CorruptStream(b)) => a == b,
+            (Truncated { have: a, need: b }, Truncated { have: c, need: d }) => a == c && b == d,
             (Internal(a), Internal(b)) | (TooLarge(a), TooLarge(b)) => a == b,
             (UnknownDictionary(a), UnknownDictionary(b)) => a == b,
             (Unsupported(a), Unsupported(b)) => a == b,
@@ -132,6 +141,10 @@ impl fmt::Display for Error {
                 "unsupported .vdx format version {v} (this build reads v1)"
             ),
             Error::Format(m) => write!(f, "invalid .vdx container: {m}"),
+            Error::Truncated { have, need } => write!(
+                f,
+                "file is truncated. You'll regret what you didn't finish. (have {have} bytes, need {need})"
+            ),
             Error::CorruptStream(m) => write!(f, "corrupt compressed stream: {m}"),
             Error::Internal(m) => write!(f, "implode internal error: {m}"),
             Error::TooLarge(m) => write!(f, "input too large: {m}"),

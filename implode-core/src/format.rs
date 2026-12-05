@@ -15,7 +15,11 @@ pub const MAGIC: [u8; 4] = *b"VDX1";
 /// `vx` = "VDX tiny". The two-byte form can never collide with [`MAGIC`]:
 /// `from_bytes` checks the four-byte magic first, so a file starting with `vx..`
 /// is compact and anything starting with `VDX1` is a full header.
-pub const COMPACT_MAGIC: [u8; 2] = *b"vx";
+pub const COMPACT_MAGIC: [u8; 2] = *b"vy";
+
+/// Compact magic written by format 2 (legacy checksum seed). Read-only: `vy` replaced it
+/// in format 3, because the compact header has no version field to say which seed applies.
+pub const COMPACT_MAGIC_V2: [u8; 2] = *b"vx";
 
 /// Largest original size eligible for the compact container: files up to 1 MiB.
 /// (Compact overhead is ~15 B at any size, so the gate is about keeping the
@@ -30,7 +34,7 @@ pub const COMPACT_MAX_ORIGINAL: u64 = 1024 * 1024;
 /// files. Readers accept both; old (v1) readers reject v2 files at the version
 /// gate, which is the point of the gate. See `tests/golden.rs`
 /// (`container_v1_full.vdx`) for the frozen v1-decode anchor.
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 /// Size of the fixed header: magic + all version-1 fields, padding included.
 pub const FIXED_HEADER_LEN: usize = 56;
@@ -570,7 +574,11 @@ impl Header {
             return None; // future enum values ride the full header until compact learns them
         }
         let mut out = Vec::with_capacity(16);
-        out.extend_from_slice(&COMPACT_MAGIC);
+        out.extend_from_slice(if self.version >= 3 {
+            &COMPACT_MAGIC
+        } else {
+            &COMPACT_MAGIC_V2
+        });
         out.push(self.flags);
         out.push(cm);
         put_varint(&mut out, self.original_size);
@@ -593,7 +601,7 @@ impl Header {
         if b.len() >= MAGIC.len() && b[..MAGIC.len()] == MAGIC {
             return Self::from_full_bytes(b);
         }
-        if b.len() >= COMPACT_MAGIC.len() && b[..COMPACT_MAGIC.len()] == COMPACT_MAGIC {
+        if b.len() >= 2 && (b[..2] == COMPACT_MAGIC || b[..2] == COMPACT_MAGIC_V2) {
             return Self::from_compact_bytes(b);
         }
         if b.len() < MAGIC.len() {
@@ -611,10 +619,10 @@ impl Header {
     /// only the version field differs.
     fn from_full_bytes(b: &[u8]) -> Result<(Header, usize)> {
         if b.len() < FIXED_HEADER_LEN {
-            return Err(format_err(format!(
-                "input is {} bytes, too short to be a .vdx container (need >= {FIXED_HEADER_LEN})",
-                b.len()
-            )));
+            return Err(Error::Truncated {
+                have: b.len() as u64,
+                need: FIXED_HEADER_LEN as u64,
+            });
         }
         let magic: [u8; 4] = b[0..4].try_into().unwrap();
         if magic != MAGIC {
@@ -649,10 +657,10 @@ impl Header {
             )));
         }
         if b.len() < header_len {
-            return Err(format_err(format!(
-                "truncated header: have {} bytes, need {header_len}",
-                b.len()
-            )));
+            return Err(Error::Truncated {
+                have: b.len() as u64,
+                need: header_len as u64,
+            });
         }
 
         // Walk the TLV region, skipping tags we do not know (that is the whole point of
@@ -763,7 +771,7 @@ impl Header {
             .try_into()
             .map_err(|_| format_err("compact container body size overflows u32"))?;
         let header = Header {
-            version: FORMAT_VERSION,
+            version: if b[..2] == COMPACT_MAGIC_V2 { 2 } else { 3 },
             content_type,
             mode,
             flags,
