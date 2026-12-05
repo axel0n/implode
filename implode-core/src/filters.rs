@@ -179,7 +179,17 @@ pub enum Filter {
     /// [`Filter::WordToken`], but the selected words ride in the filter header so
     /// they can match the actual file's vocabulary.
     WordDict(std::sync::Arc<Vec<Vec<u8>>>),
+    /// Range-checked x86/x64 address conversion (tag 90). `flags` picks the
+    /// operand kinds (see the `X86_*` constants); an operand is converted only
+    /// when it sign-extends from `bits` bits, so data bytes that merely look
+    /// like an opcode are mostly left alone. See [`x86_ex`].
+    X86Ex { flags: u8, bits: u8 },
 }
+
+/// [`Filter::X86Ex`] flag: E8/E9 call/jmp rel32.
+pub const X86_CALL: u8 = 1;
+/// [`Filter::X86Ex`] flag: x64 RIP-relative `[rip+disp32]` memory operands.
+pub const X86_RIP: u8 = 2;
 
 impl Filter {
     /// Is this the identity transform?
@@ -208,6 +218,7 @@ impl Filter {
             Filter::PrefixSplit { .. } => 0,
             Filter::WordToken => 0,
             Filter::WordDict(_) => 0,
+            Filter::X86Ex { .. } => 0,
         }
     }
 
@@ -244,6 +255,8 @@ impl Filter {
             Filter::WordToken => 0,
             // Tag 13; same.
             Filter::WordDict(_) => 0,
+            // Tag 90; same.
+            Filter::X86Ex { .. } => 0,
         }
     }
 
@@ -318,6 +331,7 @@ impl Filter {
             Filter::PrefixSplit { width, .. } => apply_prefix_split(data, *width as usize),
             Filter::WordToken => apply_word_token(data),
             Filter::WordDict(words) => apply_word_dict(data, words),
+            Filter::X86Ex { flags, bits } => x86_ex(data, *flags, *bits, true),
         }
     }
 
@@ -400,6 +414,7 @@ impl Filter {
             ),
             Filter::WordToken => undo_word_token(data),
             Filter::WordDict(words) => undo_word_dict(data, words),
+            Filter::X86Ex { flags, bits } => Ok(x86_ex(data, *flags, *bits, false)),
         }
     }
 }
@@ -514,6 +529,11 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
                 put_u32_varint(out, w.len() as u32);
                 out.extend_from_slice(w);
             }
+        }
+        Filter::X86Ex { flags, bits } => {
+            out.push(90);
+            out.push(*flags);
+            out.push(*bits);
         }
     }
 }
@@ -768,6 +788,18 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
                 i += len;
             }
             Ok((Filter::WordDict(std::sync::Arc::new(words)), &b[i..]))
+        }
+        90 => {
+            if b.len() < 3 || b[1] == 0 || !(8..=32).contains(&b[2]) {
+                return Err(crate::format_err("x86 filter header out of range"));
+            }
+            Ok((
+                Filter::X86Ex {
+                    flags: b[1],
+                    bits: b[2],
+                },
+                &b[3..],
+            ))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
@@ -2314,7 +2346,7 @@ pub fn x86_bcj_gate(data: &[u8]) -> Option<Filter> {
     }
     let magic = data.starts_with(b"\x7fELF") || data.starts_with(b"MZ");
     if magic {
-        return Some(Filter::X86Bcj);
+        return Some(X86_EX_DEFAULT);
     }
     let sample = &data[..data.len().min(64 << 10)];
     let mut branches = 0usize;
@@ -2328,7 +2360,7 @@ pub fn x86_bcj_gate(data: &[u8]) -> Option<Filter> {
         }
     }
     if branches * 1000 >= sample.len() * 9 {
-        Some(Filter::X86Bcj)
+        Some(X86_EX_DEFAULT)
     } else {
         None
     }
@@ -2389,6 +2421,103 @@ pub fn record_transpose_gate(data: &[u8]) -> Option<Filter> {
         }
     }
     None
+}
+
+/// What the x86 gate proposes.
+const X86_EX_DEFAULT: Filter = Filter::X86Ex {
+    flags: X86_CALL,
+    bits: 26,
+};
+
+/// Range-checked x86 address conversion, both directions (`enc` adds the
+/// position, decode subtracts it).
+///
+/// Each recognised instruction is a window `[i, i + head + 4)`: opcode bytes
+/// that are never modified, then a 32-bit operand. When the opcode bytes match,
+/// the whole window is skipped whether or not the operand converts, and the
+/// conversion decision reads only bytes inside the window. Earlier windows end
+/// before `i`, so encode and decode see identical bytes at every decision and
+/// walk the same windows. An operand converts only when it sign-extends from
+/// `bits` bits; the result is reduced mod `2^bits` and sign-extended again, so
+/// the converted value passes the same test (a bijection on that set).
+fn x86_ex(data: &[u8], flags: u8, bits: u8, enc: bool) -> Vec<u8> {
+    let mut out = data.to_vec();
+    let n = out.len();
+    let sh = 32 - bits as u32;
+    let fits = |v: u32| (((v << sh) as i32) >> sh) as u32 == v;
+    let mut i = 0usize;
+    while i + 5 <= n {
+        let b = out[i];
+        let head = if flags & X86_CALL != 0 && (b == 0xE8 || b == 0xE9) {
+            1
+        } else if flags & X86_RIP != 0 {
+            rip_head(&out[i..])
+        } else {
+            0
+        };
+        if head == 0 || i + head + 4 > n {
+            i += 1;
+            continue;
+        }
+        let o = i + head;
+        let v = u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
+        if fits(v) {
+            let pos = (o + 4) as u32;
+            let w = if enc {
+                v.wrapping_add(pos)
+            } else {
+                v.wrapping_sub(pos)
+            };
+            let w = (((w << sh) as i32) >> sh) as u32;
+            out[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        i = o + 4;
+    }
+    out
+}
+
+/// Length of the opcode bytes before a `[rip+disp32]` operand at `p[0]`, or 0.
+fn rip_head(p: &[u8]) -> usize {
+    let rex = (p[0] & 0xF0 == 0x40) as usize;
+    let q = &p[rex..];
+    if q.len() < 3 {
+        return 0;
+    }
+    let op_len = match q[0] {
+        0x8B | 0x89 | 0x8D | 0x3B | 0x39 | 0x03 | 0x01 | 0x2B | 0x29 | 0x33 | 0x31 | 0x23
+        | 0x21 | 0x0B | 0x09 | 0x85 | 0x87 | 0x63 => 1,
+        0xFF if matches!(q[1], 0x15 | 0x25 | 0x35) => return rex + 2,
+        0x0F if matches!(
+            q[1],
+            0x10 | 0x11
+                | 0x28
+                | 0x29
+                | 0xB6
+                | 0xB7
+                | 0xBE
+                | 0xBF
+                | 0x2E
+                | 0x2F
+                | 0x58
+                | 0x59
+                | 0x5C
+                | 0x5E
+                | 0x54
+                | 0x57
+                | 0x6F
+                | 0x7F
+                | 0x18
+                | 0x1F
+        ) =>
+        {
+            2
+        }
+        _ => return 0,
+    };
+    if q.len() < op_len + 1 || q[op_len] & 0xC7 != 0x05 {
+        return 0;
+    }
+    rex + op_len + 1
 }
 
 /// Add the instruction position to every E8/E9 relative operand.
@@ -2641,6 +2770,33 @@ mod tests {
         let t = f.apply(data);
         assert_eq!(t.len(), data.len());
         assert_eq!(f.undo(&t).unwrap(), data);
+    }
+
+    #[test]
+    fn x86_ex_round_trips_adversarial_bytes() {
+        // Dense opcode/prefix bytes and 00/FF high bytes stress the window walk.
+        let alphabet = [
+            0xE8u8, 0xE9, 0x48, 0x4C, 0x8B, 0x8D, 0x05, 0x0F, 0xFF, 0x15, 0x00, 0x10,
+        ];
+        let mut x = 0x9E37_79B9u32;
+        let data: Vec<u8> = (0..20_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                alphabet[(x % alphabet.len() as u32) as usize]
+            })
+            .collect();
+        for flags in 1..=3u8 {
+            for bits in [8u8, 24, 26, 32] {
+                let f = Filter::X86Ex { flags, bits };
+                let t = f.apply(&data);
+                assert_eq!(f.undo(&t).unwrap(), data, "flags {flags} bits {bits}");
+                let mut h = Vec::new();
+                write_filter_header(&f, &mut h);
+                assert_eq!(read_filter_header(&h).unwrap().0, f);
+            }
+        }
     }
 
     #[test]

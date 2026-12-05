@@ -1626,7 +1626,8 @@ fn trial_filter_inner(
         // offset zero: a first-64-KiB trial rejected git.elf even though the
         // full chunk saves 6%. Sample the middle for BCJ; the verdict is
         // still a real encode.
-        let sample = if matches!(candidate, Filter::X86Bcj) && slice.len() > 4 * FILTER_TRIAL_SAMPLE
+        let sample = if matches!(candidate, Filter::X86Bcj | Filter::X86Ex { .. })
+            && slice.len() > 4 * FILTER_TRIAL_SAMPLE
         {
             let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
             &slice[mid..mid + FILTER_TRIAL_SAMPLE]

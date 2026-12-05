@@ -5070,6 +5070,7 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         | Filter::EvenOdd
         | Filter::CsvTranspose { .. }
         | Filter::X86Bcj
+        | Filter::X86Ex { .. }
         | Filter::RecordTranspose { .. } => orig_len,
         // Prefix transpose adds one mask bit per complete line (at most
         // ceil(rows/8) bytes) and never removes bytes.
