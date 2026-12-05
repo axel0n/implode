@@ -148,7 +148,7 @@ the decoder must keep reading the old shapes forever.
 
 | field | encoding | present |
 | --- | --- | --- |
-| backend | `u8`: `0` store, `1` rANS, `2` reserved (arithmetic, not implemented), `3` Huffman literals, `5` tANS/FSE literals (v20), `6` block-adaptive tANS/FSE (v21) | always |
+| backend | `u8`: `0` store, `1` rANS, `2` kzx context mixing (Hadron; §2.6), `3` Huffman literals, `4` fast-decode (§2.7), `5` tANS/FSE literals (v20), `6` block-adaptive tANS/FSE (v21) | always |
 | chunk version | `u8`, `1..=24` | always |
 | modes | `u8`, §2.2 | version ≥ 9 |
 | original length | varint | always |
@@ -160,9 +160,38 @@ the decoder must keep reading the old shapes forever.
 | filter header | §2.4 | always |
 
 `backend == 0` (store) short-circuits: the payload is the raw chunk bytes and nothing after
-the two header bytes is parsed. Otherwise the prefix is followed by the tables and streams
+the two header bytes is parsed. Backends `2` and `4` have their own layouts (§2.6, §2.7). Otherwise the prefix is followed by the tables and streams
 below. The varint is LEB128: seven bits per byte, low group first, high bit set = "another
 byte follows", at most 10 bytes, and a varint that would overflow 64 bits is an error.
+
+### 2.6 Backend 2: context mixing
+
+After the two prefix bytes the payload is a kzx 0.1.1 stream (`Profile::Generic`, memory
+log2 22) over the raw chunk; no filter, no dictionary. Decoders cap its output at the chunk
+limit and its model memory at what that profile needs. Written only by Hadron.
+
+### 2.7 Backend 4: fast-decode
+
+Written by `--fast-decode`. Prefix bytes, then `varint(original length)`
+`varint(dictionary length)` `filter header` and the body (`pipeline/generic/fastlz.rs`):
+
+```text
+body      = varint(n_blocks) block*
+block     = varint(n_lits) varint(n_seq) literals [sequences if n_seq > 0]
+literals  = 0 raw bytes | 2 rle byte
+          | 1 k:u8 [map: 256 nibbles if k > 1] table*k varint(len0..len3) s0 s1 s2 s3
+sequences = table(ll) table(ml) table(of) varint(len) bits
+table     = last_symbol:u8, then 4-bit code lengths (≤ 11) for 0..=last, low nibble first
+```
+
+Codes are canonical, LSB-first. Literals split into four streams of `ceil(n/4)` symbols
+(the last shorter); each literal uses table `map[previous literal of its stream]`, with 0
+before a stream's first literal. A sequence is three codes (literal run, match length − 1,
+offset value) followed by their extra bits in the same order. Values below 16 are their own
+code; above that, code `16 + 2(n − 4) + b` covers `[(2 | b) << (n − 1), +2^(n−1))` with
+`n − 1` extra bits. Offset values 0–3 reuse repeat distance k (moved to the front; start
+`[1, 4, 8, 16]`, carried across blocks); otherwise the distance is `value − 3` and is pushed
+to the front. Distances may reach into the dictionary prefix.
 
 ### 2.2 Modes byte (version ≥ 9)
 
@@ -368,7 +397,7 @@ explicit error message rather than a default.
    not, say so in `CHANGELOG.md` and gate it on the version field.
 4. **Extend, do not reinterpret.** New header fields go in the TLV region, new payload fields
    at the end of a version's layout with their own mode bit or version gate. Reserved bits
-   (`backend 2`, header bits 7+ of a future version, the 8 reserved header bytes) exist for
+   (header bits 7+ of a future version, the 8 reserved header bytes) exist for
    exactly this and must not be reused for something else.
 5. **Update this document in the same commit.** It is the freeze: if the format changes and
    this file does not, the file is wrong and the format is not frozen.

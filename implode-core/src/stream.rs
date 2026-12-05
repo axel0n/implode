@@ -1296,7 +1296,7 @@ mod tests {
     /// The checksum caught it, but only because Voidex verifies.
     #[test]
     fn fast_decode_plan_never_takes_the_one_chunk_shortcut() {
-        let total = 8 << 20;
+        let total = 4 * crate::parallel::FAST_DECODE_CHUNK;
         let p = stream_plan(total, Mode::Neutron, 0, false, true);
         assert!(p.len() >= 4);
         assert_eq!(p.iter().map(|c| c.len).sum::<usize>(), total);

@@ -485,6 +485,8 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             put_u32_varint(out, *record_size);
             put_u32_varint(out, *tail);
         }
+        // `Deint(None)` is exactly EvenOdd, and the reader rejects an empty Deint.
+        Filter::Deint(inner) if inner.is_none() => out.push(4),
         Filter::Deint(inner) => {
             out.push(10);
             write_filter_header(inner, out);
@@ -2473,6 +2475,17 @@ pub fn best_delta_distance(data: &[u8], candidates: &[usize]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_deint_header_reads_back_as_the_same_transform() {
+        let f = Filter::Deint(Box::new(Filter::None));
+        let mut h = Vec::new();
+        write_filter_header(&f, &mut h);
+        let (back, rest) = read_filter_header(&h).expect("readable header");
+        assert!(rest.is_empty());
+        let data: Vec<u8> = (0..1001u32).map(|i| (i * 7) as u8).collect();
+        assert_eq!(back.undo(&f.apply(&data)).unwrap(), data);
+    }
 
     /// Transpose filter without a padded cache (unit tests exercise apply's
     /// recompute path; the gate-built cache path is covered by pipeline

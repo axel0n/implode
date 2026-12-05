@@ -94,9 +94,10 @@ pub const DEFAULT_CHUNK_MIN_MB: usize = 4;
 /// still force the old chunks-for-throughput plan.
 pub const ONE_CHUNK_MAX: usize = 32 << 20;
 
-/// Opt-in decode-first block size. `--fast-decode` tiles inputs this small so the
-/// existing chunk table (and `-j`) can decode independent blocks in parallel.
-pub const FAST_DECODE_CHUNK: usize = 2 << 20;
+/// `--fast-decode` block size: inputs are tiled into independent chunks this size so
+/// the chunk table (and `-j`) decodes them in parallel. 8 MiB measured smaller than
+/// both 2 MiB and 16 MiB on the 81 MB mix.
+pub const FAST_DECODE_CHUNK: usize = 8 << 20;
 
 /// Plan an input into independent blocks sized for parallel decode. Unlike the normal
 /// planner this never takes the one-chunk shortcut: the whole point is a block table.
@@ -330,8 +331,9 @@ pub struct CompressOptions {
     /// costs in ratio. Decoding is parallel either way - this is purely an encoder
     /// trade (see [`DEFAULT_CHUNK_MIN_MB`]).
     pub max_speed: bool,
-    /// Opt-in decode-first layout: two-megabyte independent blocks so a single file
-    /// decompresses across all cores. This is a size/encode trade, never the default.
+    /// Opt-in decode-first layout (`Backend::Fast`): table-driven Huffman chunks instead
+    /// of the adaptive coders, tiled into [`FAST_DECODE_CHUNK`] blocks that decode in
+    /// parallel. Several times faster to decode for a few percent of size.
     pub fast_decode: bool,
     /// Internal: skip the per-chunk prefilter trial. Used by the byte-plane mode,
     /// whose child planes are already transformed and must not be filtered again.
@@ -1079,6 +1081,7 @@ fn encode_chunk(
         level,
         threads,
         lit_ctx_override: _engine.lit_ctx_override,
+        fast_backend: _engine.fast_backend,
     };
     engine.compress_chunk_with(slice, dict, mode, total, filter)
 }
@@ -1137,6 +1140,7 @@ impl ChunkEncoder {
             engine.threads = nthreads;
         }
         engine.lit_ctx_override = opts.lit_ctx_bits;
+        engine.fast_backend = opts.fast_decode;
         ChunkEncoder {
             engine,
             pipeline: generic_pipeline_for(content, opts.level),

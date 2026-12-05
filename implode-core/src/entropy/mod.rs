@@ -35,6 +35,9 @@ pub enum Backend {
     Cm = 2,
     /// Huffman literals with rANS for other streams. Chunk v7+.
     Huff = 3,
+    /// Fast-decode layout: Huffman literals and sequences, no adaptive models
+    /// (`--fast-decode`; see `pipeline::generic::fastlz`).
+    Fast = 4,
     /// tANS/FSE literals with the rANS model tables (v20 experiment).
     Fse = 5,
     /// Block-adaptive tANS/FSE literals; each block carries its own per-context tables
@@ -50,6 +53,7 @@ impl Backend {
             1 => Ok(Backend::Rans),
             2 => Ok(Backend::Cm),
             3 => Ok(Backend::Huff),
+            4 => Ok(Backend::Fast),
             5 => Ok(Backend::Fse),
             6 => Ok(Backend::FseBlocks),
             _ => Err(crate::Error::CorruptStream(
@@ -65,6 +69,7 @@ impl Backend {
             Backend::Rans => "rans",
             Backend::Cm => "cm",
             Backend::Huff => "huff",
+            Backend::Fast => "fast",
             Backend::Fse => "fse",
             Backend::FseBlocks => "fse-blocks",
         }

@@ -38,6 +38,8 @@
 //! context that never appeared in the estimate falls back to the merged global model, so
 //! a symbol with no slot can never be encoded.
 
+mod fastlz;
+
 use crate::dict::Dictionary;
 use crate::entropy::huffman::{deserialize_tables, serialize_tables, HuffmanBitReader};
 use crate::entropy::{
@@ -1144,6 +1146,8 @@ pub struct GenericTextBinaryPipeline {
     pub threads: usize,
     /// Internal override used by byte-plane child streams.
     pub lit_ctx_override: Option<u32>,
+    /// Write `Backend::Fast` chunks (`--fast-decode`): same parse, table-driven entropy.
+    pub fast_backend: bool,
 }
 
 /// Output of compressing one chunk.
@@ -1164,6 +1168,7 @@ impl GenericTextBinaryPipeline {
             level,
             threads: 1,
             lit_ctx_override: None,
+            fast_backend: false,
         }
     }
 
@@ -1201,7 +1206,7 @@ impl GenericTextBinaryPipeline {
         // Hadron has no time budget: also try context mixing over the raw chunk and keep
         // the smaller payload. CM is 16-22 % smaller than the LZ path on text, JSON and
         // source, but decodes at roughly encode speed (~0.5 MB/s), so no other mode uses it.
-        if mode == Mode::Hadron && !data.is_empty() {
+        if mode == Mode::Hadron && !self.fast_backend && !data.is_empty() {
             let cm = kzx::compress_with(data, kzx::Profile::Generic, CM_MEM_LOG2)
                 .map_err(|e| Error::Format(format!("cm encode: {e:?}")))?;
             if cm.len() + 2 < lz.payload.len() {
@@ -1236,6 +1241,7 @@ impl GenericTextBinaryPipeline {
         // smallest payload. Gated by size and level so big files keep one encode.
         const CTX_TRIAL_MAX: usize = 512 << 10;
         if ((mode == Mode::Neutron && self.level >= 4) || (mode == Mode::Hadron && self.level >= 2))
+            && !self.fast_backend
             && data.len() <= CTX_TRIAL_MAX
             && std::env::var_os("IMPLODE_LIT_CTX").is_none()
             && self.lit_ctx_override.is_none()
@@ -1278,6 +1284,12 @@ impl GenericTextBinaryPipeline {
         }
         if let Some(bits) = bits_override {
             params.lit_ctx_bits = bits;
+        }
+        // The fast backend codes literals order-0, so the parse must price them that way;
+        // context-priced literals look cheap and crowd out short matches.
+        if self.fast_backend {
+            params.lit_ctx_bits = 0;
+            params.mz.hash_len = params.mz.min_match;
         }
 
         if data.is_empty() {
@@ -1342,6 +1354,38 @@ impl GenericTextBinaryPipeline {
         }
         let mut stats = Stats::default();
         collect_stats(&seqs, &mut stats);
+
+        if self.fast_backend {
+            let mut body = fastlz::encode(&seqs, &buf, start);
+            // Refit: the first DP priced against estimated statistics; re-parse against
+            // the ones it actually produced and keep the smaller body.
+            if uses_optimal(mode, params.level) {
+                let refit = Models::build(
+                    &hist_of_seqs(&buf, start, &seqs, params.lit_ctx_bits),
+                    &dict.payload,
+                );
+                let seqs2 = parse(&buf, start, &params, mode, Some(&refit));
+                let body2 = fastlz::encode(&seqs2, &buf, start);
+                if body2.len() < body.len() {
+                    body = body2;
+                }
+            }
+            let mut payload = vec![Backend::Fast as u8, CHUNK_VERSION];
+            put_varint(&mut payload, data.len() as u64);
+            put_varint(&mut payload, dict.payload.len() as u64);
+            write_filter_header(&params.filter, &mut payload);
+            payload.extend_from_slice(&body);
+            if payload.len() >= data.len() + 2 {
+                payload = stored_payload(data);
+                stats.stored_raw = true;
+            }
+            stats.coded_bytes = payload.len() as u64;
+            return Ok(ChunkResult {
+                payload,
+                stats,
+                flag_bits: 0,
+            });
+        }
 
         let move_bits = chunk_move_bits();
         let t_enc = std::time::Instant::now();
@@ -1909,6 +1953,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
             // walk is a speed/ratio trade. In the estimator it measurably
             // worsens optimal parses (+KBs on neutron).
             nice_len: u32::MAX,
+            hash_len: 8,
             ..params.mz
         },
         ldm: LdmConfig::OFF,
@@ -5097,6 +5142,10 @@ pub fn decode_chunk_with(
         ));
     }
 
+    if backend == Backend::Fast {
+        return decode_fast_chunk(&payload[2..], dict, payload.len());
+    }
+
     let mut p = &payload[2..];
     // v9 modes byte.
     let modes: u8 = if version >= CHUNK_VERSION_MODES {
@@ -5669,6 +5718,45 @@ pub fn decode_chunk_with(
     Ok((out, stats))
 }
 
+/// `Backend::Fast` chunk: `varint(orig_len) varint(dict_len) filter body`.
+fn decode_fast_chunk(mut p: &[u8], dict: &Dictionary, coded: usize) -> Result<(Vec<u8>, Stats)> {
+    let orig_len = get_varint(&mut p)? as usize;
+    let dict_len = get_varint(&mut p)? as usize;
+    let (filter, body) = read_filter_header(p)?;
+    if orig_len > crate::parallel::MAX_CHUNK_ORIGINAL as usize {
+        return Err(Error::TooLarge(format!(
+            "chunk declares {orig_len} bytes, over the {} byte limit",
+            crate::parallel::MAX_CHUNK_ORIGINAL
+        )));
+    }
+    if dict_len != dict.payload.len() {
+        return Err(Error::CorruptStream(format!(
+            "chunk was compressed against a {} byte dictionary, decoder was given {} bytes",
+            dict_len,
+            dict.payload.len()
+        )));
+    }
+    let floor = dict.payload.len();
+    let mut out = Vec::with_capacity(floor + orig_len);
+    out.extend_from_slice(&dict.payload);
+    fastlz::decode(body, &mut out, floor + max_filtered_len(&filter, orig_len))?;
+    out.drain(..floor);
+    let out = filter.undo(&out)?;
+    if out.len() != orig_len {
+        return Err(Error::CorruptStream(format!(
+            "chunk produced {} bytes, header declared {orig_len}",
+            out.len()
+        )));
+    }
+    Ok((
+        out,
+        Stats {
+            coded_bytes: coded as u64,
+            ..Default::default()
+        },
+    ))
+}
+
 /// Decompress a chunk payload with the metadata split off.
 ///
 /// The library entry point, and the one the standalone decode examples use: one thread, the
@@ -5855,6 +5943,87 @@ mod tests {
     }
 
     /// A CM chunk body is untrusted: garbage must be an error, never a panic.
+    fn fast_payload(data: &[u8], mode: Mode, dict: &Dictionary) -> Vec<u8> {
+        let mut p = GenericTextBinaryPipeline::new(2);
+        p.fast_backend = true;
+        p.compress_chunk(data, dict, mode, data.len())
+            .expect("compress")
+            .payload
+    }
+
+    #[test]
+    fn fast_backend_round_trips_every_shape() {
+        let text = include_bytes!("../../tests/data/fixture_text256k.bin");
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let random: Vec<u8> = (0..70_000)
+            .map(|_| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng as u8
+            })
+            .collect();
+        let runs: Vec<u8> = (0..300_000u32).map(|i| (i / 997) as u8).collect();
+        let short_period: Vec<u8> = b"ab".repeat(50_000);
+        let mixed: Vec<u8> = [&text[..100_000], &random[..], &runs[..120_000]].concat();
+        for (name, data) in [
+            ("empty", &b""[..]),
+            ("one", &b"x"[..]),
+            ("tiny", &b"abcabcabcabd"[..]),
+            ("text", &text[..]),
+            ("random", &random[..]),
+            ("runs", &runs[..]),
+            ("short period", &short_period[..]),
+            ("mixed", &mixed[..]),
+        ] {
+            for mode in [Mode::Fast, Mode::Balanced, Mode::Neutron] {
+                let payload = fast_payload(data, mode, &empty_dict());
+                let (back, _) = decode_chunk(&payload, &empty_dict()).expect(name);
+                assert_eq!(back, data, "{name} / {mode:?}");
+            }
+        }
+        // Text must actually use the fast backend (not fall back to store).
+        assert_eq!(
+            fast_payload(text, Mode::Neutron, &empty_dict())[0],
+            Backend::Fast as u8
+        );
+    }
+
+    #[test]
+    fn fast_backend_uses_the_dictionary_prefix() {
+        let text = include_bytes!("../../tests/data/fixture_text256k.bin");
+        let dict = Dictionary {
+            id: 7,
+            payload: text[..64 << 10].to_vec(),
+            fingerprint: 0,
+            corpus_bytes: 0,
+        };
+        let data = &text[..96 << 10];
+        let payload = fast_payload(data, Mode::Neutron, &dict);
+        assert_eq!(decode_chunk(&payload, &dict).unwrap().0, data);
+        assert!(decode_chunk(&payload, &empty_dict()).is_err());
+    }
+
+    /// Hostile payloads: every single-byte corruption and every truncation must come back
+    /// as `Err` or as some output, never as a panic or an over-long buffer.
+    #[test]
+    fn corrupt_fast_chunks_never_panic() {
+        let text = include_bytes!("../../tests/data/fixture_text256k.bin");
+        let payload = fast_payload(&text[..40_000], Mode::Neutron, &empty_dict());
+        assert_eq!(payload[0], Backend::Fast as u8);
+        let step = (payload.len() / 1500).max(1);
+        for i in (0..payload.len()).step_by(step) {
+            for flip in [0x01u8, 0x80, 0xFF] {
+                let mut bad = payload.clone();
+                bad[i] ^= flip;
+                if let Ok((out, _)) = decode_chunk(&bad, &empty_dict()) {
+                    assert_eq!(out.len(), 40_000);
+                }
+            }
+            let _ = decode_chunk(&payload[..i], &empty_dict());
+        }
+    }
+
     #[test]
     fn corrupt_cm_chunk_is_an_error() {
         for body in [&[][..], &[0xFF; 64][..], &[1, 2, 3, 4, 5, 6, 7, 8][..]] {

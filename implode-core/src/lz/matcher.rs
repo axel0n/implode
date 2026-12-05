@@ -125,6 +125,20 @@ pub struct Config {
     /// asks for N candidates and always gets the full walk — capping there would
     /// trade ratio for nothing, since the DP needs the whole list to price well.
     pub nice_len: u32,
+    /// Bytes the hash keys on (at most 8). 8 finds long matches cheaply and suits the
+    /// adaptive coders, where literals are cheap; the Huffman fast-decode backend wants
+    /// the short matches a 4-byte key finds.
+    pub hash_len: u32,
+}
+
+/// Mask that keeps the low `hash_len` bytes of an 8-byte little-endian key.
+#[inline(always)]
+fn key_mask(hash_len: u32) -> u64 {
+    if hash_len >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * hash_len)) - 1
+    }
 }
 
 impl Config {
@@ -152,6 +166,7 @@ impl Config {
                 opt_candidates: 0,
                 chain3: false,
                 nice_len: if level <= 4 { 32 } else { 64 },
+                hash_len: 8,
             },
             // Middle tier: the historical lazy/level ladder.
             crate::Mode::Balanced => Config {
@@ -166,6 +181,7 @@ impl Config {
                 opt_candidates: 4,
                 chain3: level >= 3,
                 nice_len: 48 + 2 * level,
+                hash_len: 8,
             },
             // Default production point: the former Balanced L4 shape.
             crate::Mode::Neutron => Config {
@@ -180,6 +196,7 @@ impl Config {
                 opt_candidates: 4,
                 chain3: true,
                 nice_len: 56,
+                hash_len: 8,
             },
             // No time budget. This is the measured gated-Neutron shape for now; the
             // Hadron tuning pass will raise depth/candidates/model work later.
@@ -195,6 +212,7 @@ impl Config {
                 opt_candidates: 4,
                 chain3: true,
                 nice_len: 56,
+                hash_len: 8,
             },
         };
         // Measurement-only overrides for the depth/nice-length sweep. They are read
@@ -286,7 +304,7 @@ impl<'a> MatchFinder<'a> {
         // `hash_bits`; fall back to a short key near the end of the buffer.
         let k = &self.data[pos..];
         if k.len() >= 8 {
-            let v = u64::from_le_bytes(k[..8].try_into().unwrap());
+            let v = u64::from_le_bytes(k[..8].try_into().unwrap()) & key_mask(self.cfg.hash_len);
             // 64-bit mix (splitmix64 finaliser) — cheap and good avalanche.
             let mut h = v.wrapping_mul(0x9E3779B97F4A7C15);
             h ^= h >> 29;
@@ -756,7 +774,7 @@ impl<'a> MultiHashMatchFinder<'a> {
     fn hash_with_salt(&self, pos: usize, salt: u64) -> usize {
         let k = &self.data[pos..];
         if k.len() >= 8 {
-            let v = u64::from_le_bytes(k[..8].try_into().unwrap());
+            let v = u64::from_le_bytes(k[..8].try_into().unwrap()) & key_mask(self.cfg.hash_len);
             let mut h = v.wrapping_mul(salt);
             h ^= h >> 29;
             h = h.wrapping_mul(0xBF58476D1CE4E5B9);

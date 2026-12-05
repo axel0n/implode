@@ -254,9 +254,10 @@ struct CompressArgs {
     /// parallel either way. See `docs/BENCH.md`.
     #[arg(long)]
     max_speed: bool,
-    /// Opt into a decode-first layout: 2 MiB independent blocks so one file
-    /// decompresses across all cores. This changes the chunk plan and therefore
-    /// can help or hurt ratio depending on the input; it is never used by default.
+    /// Decode-first layout for installers and archives that are unpacked often:
+    /// Huffman-coded chunks (one table lookup per symbol) tiled into 8 MiB blocks that
+    /// decode in parallel. Several times faster to decompress than the default
+    /// coders, a few percent larger. Combine with any mode; neutron is the usual pick.
     #[arg(long)]
     fast_decode: bool,
     /// Print the routing decision, statistics and timings.
@@ -294,6 +295,10 @@ struct CmprsArgs {
     /// Print progress on stderr.
     #[arg(long)]
     progress: bool,
+    /// Decode-first layout (see `compress --fast-decode`): several times faster to
+    /// extract, a few percent larger. Meant for installers.
+    #[arg(long)]
+    fast_decode: bool,
 }
 
 #[derive(Args)]
@@ -829,7 +834,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
             force: a.force,
             progress: a.progress,
             max_speed: false,
-            fast_decode: false,
+            fast_decode: a.fast_decode,
             verbose: false,
             preserve_container: false,
         });
@@ -871,6 +876,7 @@ fn cmd_cmprs(a: CmprsArgs) -> anyhow::Result<()> {
     let mut opts = CompressOptions::new(mode, level);
     opts.threads = a.threads;
     opts.verify = !a.no_verify;
+    opts.fast_decode = a.fast_decode;
     opts.name = output
         .file_name()
         .map(|name| name.to_string_lossy().to_string())

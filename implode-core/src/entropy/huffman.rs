@@ -76,7 +76,7 @@ impl PartialEq for HeapItem {
 /// Compute raw (unlimited) Huffman code lengths from a frequency table.
 ///
 /// Symbols with zero frequency get length 0.
-fn raw_code_lengths(freqs: &[u32; 256]) -> [u32; 256] {
+pub(crate) fn raw_code_lengths(freqs: &[u32; 256]) -> [u32; 256] {
     let mut nodes: Vec<ArenaNode> = Vec::with_capacity(512);
     let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(256);
 

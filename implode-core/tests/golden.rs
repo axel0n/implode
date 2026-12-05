@@ -156,6 +156,21 @@ fn hadron_cm_file_still_decodes() {
     assert_eq!(back.as_slice(), want.as_slice(), "cm round trip diverged");
 }
 
+/// fast_neutron_text256k.vdx pins the `--fast-decode` chunk format (`Backend::Fast`:
+/// clustered-context Huffman literals, Huffman sequences). Made with
+/// `implode compress -m neutron --fast-decode --no-metadata`.
+#[test]
+fn fast_decode_file_still_decodes() {
+    let file = include_bytes!("data/fast_neutron_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("fast decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "fast-decode round trip diverged"
+    );
+}
+
 /// v13balanced_text512k.vdx exercises the richer exact-previous-byte adaptive literal
 /// context (chunk version 13, mode bit 5), on top of all the v12 adaptive streams.
 /// Generated with verify-on by the v13 encoder on a 512 KiB text prefix.

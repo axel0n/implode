@@ -5,6 +5,27 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Decode speed
+
+- **`--fast-decode` is a new chunk backend (tag 4), not just smaller chunks.** Same
+  parser, table-driven entropy: four-stream Huffman literals with up to 16 clustered
+  previous-literal contexts, Huffman literal-run/length/offset codes, 8 MiB chunks that
+  decode in parallel. The parse prices literals order-0, hashes 4 bytes (short matches
+  pay off when literals are not context-coded) and refits once. 81 MB mixed file (DLLs,
+  text, CSV, JSON), 12 threads, wall clock including the write: 24,104,492 B / 197 ms
+  vs neutron 22,873,497 B / 652 ms and WinRAR 7.11 -m5 23,244,062 B / 453 ms. Older
+  decoders reject the tag cleanly. Golden: `fast_neutron_text256k.vdx`.
+- **Streaming decode pipeline.** Chunks decode up to `workers + 2` ahead while finished
+  ones are hashed and written in order, instead of lockstep windows.
+- **Bundles extract straight to disk.** `decompress`/`extract` parse the bundle as it
+  streams out of the decoder and write each file directly; no temp file, no full copy in
+  RAM. 159 MB folder: 1.85 -> 1.20 s.
+
+### Removed
+
+- **`photon-stream` and `photon-browse` modes**, `decompress --offset/--length` and
+  `implode_core::photon`. Old files still decode (mode tags 4/5 read as Neutron).
+
 ### Hadron
 
 - **Context-mixing backend: Hadron meets its 20 %-under-zstd-22 target.** Each Hadron
