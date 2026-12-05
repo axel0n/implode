@@ -163,3 +163,6 @@ The Hadron target is **20 % under zstd -22** (≤24,828,284 B): met at 24,723,40
 (−20.3 %). Hadron also tries the kzx context-mixing backend per chunk and keeps the
 smaller payload; CM chunks decode at roughly encode speed, so Hadron is for archives
 where size matters more than unpack time.
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

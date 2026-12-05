@@ -19,8 +19,8 @@ zero oral history. Everything needed to resume lives in git: this file, `IDEAS.m
 
 ### Bootstrap a fresh clone
 ```bash
-git clone https://github.com/portal112/implode-engine.git
-cd implode-engine
+git clone https://github.com/axel0n/implode.git
+cd implode
 rustup toolchain install stable          # project developed on Rust 1.97.1 (1.75+)
 cargo build --release --workspace
 cargo test --workspace --release         # MUST be all green before you touch anything

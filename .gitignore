@@ -83,3 +83,6 @@ bench-cache/results.csv
 
 # browser WASM build artifact (built by browser/build.ps1)
 /browser/public/implode_wasm.wasm
+
+# Local-only trees: third-party game assets must never be committed
+/build/

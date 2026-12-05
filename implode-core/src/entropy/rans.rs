@@ -813,7 +813,6 @@ impl<'a> BitReader<'a> {
 impl BitWriter {
     /// Total bits written so far. Test-only, which is why it lives in a separate impl.
     #[cfg(test)]
-    #[allow(dead_code)]
     fn nbits_debug(&self) -> usize {
         self.nbits as usize + self.out.len() * 8
     }
