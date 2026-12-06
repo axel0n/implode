@@ -301,3 +301,18 @@ fn container_v1_full_header_still_decodes() {
         "v1 container round trip diverged"
     );
 }
+
+/// v25neutron_numdelta_owid1m.vdx pins the numeric column delta filter (tag 80:
+/// per-column delta orders, then the CSV transpose) on the 1 MiB owid prefix.
+/// Made with `implode compress -m neutron --no-metadata`.
+#[test]
+fn num_delta_filter_file_still_decodes() {
+    let file = include_bytes!("data/v25neutron_numdelta_owid1m.vdx");
+    let want = include_bytes!("data/fixture_owid1m.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("tag 80 decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "tag 80 round trip diverged"
+    );
+}
