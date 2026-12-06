@@ -195,6 +195,12 @@ pub enum Filter {
     /// bytes are the per-column delta order (0 off, 1 first, 2 second; columns
     /// past the end use 1). See [`apply_num_delta`].
     NumDelta(std::sync::Arc<Vec<u8>>, Box<Filter>),
+    /// Log timestamp delta, then `inner` (tag 150). The first `dd:dd:dd[.,ddd]`
+    /// field in each line's first 48 units has its digits replaced by the
+    /// decimal difference from the previous line's field (mod 10^digits), so a
+    /// steady clock becomes a run of small numbers. Only digits change, so the
+    /// field is found at the same place on decode. `true` = UTF-16LE units.
+    TsDelta(bool, Box<Filter>),
 }
 
 /// [`Filter::X86Ex`] flag: E8/E9 call/jmp rel32.
@@ -233,6 +239,7 @@ impl Filter {
             Filter::WordDict(_) => 0,
             Filter::X86Ex { .. } => 0,
             Filter::NumDelta(..) => 0,
+            Filter::TsDelta(..) => 0,
         }
     }
 
@@ -273,6 +280,7 @@ impl Filter {
             Filter::X86Ex { .. } => 0,
             // Tag 80; same.
             Filter::NumDelta(..) => 0,
+            Filter::TsDelta(..) => 0,
         }
     }
 
@@ -354,6 +362,7 @@ impl Filter {
                 tab_n,
             } => x86_ex(data, *flags, *bits, *tab as usize, *tab_n as usize, true),
             Filter::NumDelta(modes, inner) => inner.apply(&apply_num_delta(data, modes)),
+            Filter::TsDelta(wide, inner) => inner.apply(&apply_ts_delta(data, *wide, true)),
         }
     }
 
@@ -470,6 +479,7 @@ impl Filter {
                 ),
                 _ => undo_num_delta(&inner.undo(data)?, modes),
             },
+            Filter::TsDelta(wide, inner) => Ok(apply_ts_delta(&inner.undo(data)?, *wide, false)),
         }
     }
 }
@@ -603,6 +613,11 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             out.push(80);
             put_u32_varint(out, modes.len() as u32);
             out.extend_from_slice(modes);
+            write_filter_header(inner, out);
+        }
+        Filter::TsDelta(wide, inner) => {
+            out.push(150);
+            out.push(u8::from(*wide));
             write_filter_header(inner, out);
         }
     }
@@ -894,6 +909,15 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
                 Filter::NumDelta(std::sync::Arc::new(modes), Box::new(inner)),
                 rest,
             ))
+        }
+        150 => {
+            let wide = match b.get(1) {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return Err(crate::format_err("ts-delta flags out of range")),
+            };
+            let (inner, rest) = read_filter_header_at(&b[2..], depth + 1)?;
+            Ok((Filter::TsDelta(wide, Box::new(inner)), rest))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
@@ -1259,6 +1283,94 @@ fn undo_even_odd(data: &[u8]) -> Vec<u8> {
 /// UTF-16LE/BE. This is only a candidate: `trial_filter` encodes the sample
 /// with and without the filter and keeps it only on a real ≥1% win, so a
 /// false positive costs one 64 KiB trial, never bytes.
+/// Units (bytes, or UTF-16LE code units when `wide`) of the first
+/// `dd:dd:dd[.,ddd]` field in a line's first 48 units, as digit offsets.
+fn ts_field(ch: impl Fn(usize) -> u8, p: usize, n: usize) -> Option<&'static [usize]> {
+    let d = |i: usize| ch(p + i).is_ascii_digit();
+    if p + 8 > n || !(d(0) && d(1) && ch(p + 2) == b':' && d(3) && d(4) && ch(p + 5) == b':') {
+        return None;
+    }
+    if !(d(6) && d(7)) {
+        return None;
+    }
+    if p + 12 <= n && matches!(ch(p + 8), b'.' | b',') && d(9) && d(10) && d(11) {
+        Some(&[0, 1, 3, 4, 6, 7, 9, 10, 11])
+    } else {
+        Some(&[0, 1, 3, 4, 6, 7])
+    }
+}
+
+/// Encode (`encode`) or decode [`Filter::TsDelta`]. Total: any input is valid,
+/// because the field is located by character class and only digits change.
+pub fn apply_ts_delta(data: &[u8], wide: bool, encode: bool) -> Vec<u8> {
+    let u = 1 + usize::from(wide);
+    let n = data.len() / u;
+    let ch = |i: usize| {
+        if wide && data[2 * i + 1] != 0 {
+            0
+        } else {
+            data[u * i]
+        }
+    };
+    let mut out = data.to_vec();
+    let mut prev = 0u64;
+    let mut s = 0usize;
+    while s < n {
+        let mut p = s;
+        while p < n && p < s + 48 && ch(p) != b'\n' {
+            if let Some(pos) = ts_field(ch, p, n) {
+                let m = 10u64.pow(pos.len() as u32);
+                let x = pos
+                    .iter()
+                    .fold(0u64, |a, &k| a * 10 + u64::from(ch(p + k) - b'0'));
+                let y = if encode {
+                    (x + m - prev % m) % m
+                } else {
+                    (x + prev % m) % m
+                };
+                prev = if encode { x } else { y };
+                let mut t = y;
+                for &k in pos.iter().rev() {
+                    out[u * (p + k)] = b'0' + (t % 10) as u8;
+                    t /= 10;
+                }
+                break;
+            }
+            p += 1;
+        }
+        while p < n && ch(p) != b'\n' {
+            p += 1;
+        }
+        s = p + 1;
+    }
+    out
+}
+
+/// Fire [`Filter::TsDelta`] when most lines of a 64 KiB sample carry a clock
+/// field; returns the unit width (`true` = UTF-16LE).
+pub fn ts_delta_gate(data: &[u8]) -> Option<bool> {
+    let s = &data[..data.len().min(64 << 10)];
+    let wide = even_odd_gate(s).is_some();
+    let u = 1 + usize::from(wide);
+    let n = s.len() / u;
+    let ch = |i: usize| {
+        if wide && s[2 * i + 1] != 0 {
+            0
+        } else {
+            s[u * i]
+        }
+    };
+    let (mut lines, mut hits, mut start) = (0usize, 0usize, 0usize);
+    for i in 0..n {
+        if ch(i) == b'\n' {
+            lines += 1;
+            hits += usize::from((start..i.min(start + 48)).any(|p| ts_field(ch, p, i).is_some()));
+            start = i + 1;
+        }
+    }
+    (lines >= 64 && hits * 2 >= lines).then_some(wide)
+}
+
 pub fn even_odd_gate(data: &[u8]) -> Option<Filter> {
     const SAMPLE: usize = 64 << 10;
     let s = &data[..data.len().min(SAMPLE)];
@@ -3922,5 +4034,38 @@ t";
     #[test]
     fn best_delta_handles_empty_candidates() {
         assert_eq!(best_delta_distance(b"abc", &[]), 0);
+    }
+
+    #[test]
+    fn ts_delta_round_trips_narrow_wide_and_garbage() {
+        let mut log = Vec::new();
+        for i in 0..200u32 {
+            let line = format!(
+                "03-17 16:{:02}:{:02}.{:03} 99:99:99 x{i}\n",
+                i / 60,
+                i % 60,
+                i * 7 % 1000
+            );
+            log.extend_from_slice(line.as_bytes());
+        }
+        log.extend_from_slice(b"12:3x:00 short\n00:00:00,99 tail");
+        let wide: Vec<u8> = log.iter().flat_map(|&b| [b, 0]).collect();
+        let mut junk = vec![0u8; 5000];
+        for (i, b) in junk.iter_mut().enumerate() {
+            *b = b"0123456789:.,\n"[(i * 7919) % 14];
+        }
+        for (d, w) in [(&log, false), (&wide, true), (&junk, false), (&junk, true)] {
+            let f = Filter::TsDelta(w, Box::new(Filter::None));
+            let enc = f.apply(d);
+            assert_eq!(enc.len(), d.len());
+            assert_eq!(&f.undo(&enc).unwrap(), d);
+            let mut h = Vec::new();
+            write_filter_header(&f, &mut h);
+            assert_eq!(read_filter_header_at(&h, 0).unwrap().0, f);
+        }
+        assert_eq!(ts_delta_gate(&log), Some(false));
+        assert_eq!(ts_delta_gate(&wide), Some(true));
+        assert!(Filter::TsDelta(false, Box::new(Filter::None)).apply(&log) != log);
+        assert!(read_filter_header_at(&[150, 2, 0], 0).is_err());
     }
 }
