@@ -5296,6 +5296,8 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
         // Numeric delta never lengthens a field.
         Filter::NumDelta(_, inner) => max_filtered_len(inner, orig_len),
+        // Timestamp delta only rewrites digits in place.
+        Filter::TsDelta(_, inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
         Filter::WordToken | Filter::WordDict(_) => orig_len.saturating_mul(2).saturating_add(64),
         // Per line: a <=10-digit id and its newline; the table at most doubles a line.

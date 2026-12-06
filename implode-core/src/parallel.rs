@@ -1158,11 +1158,60 @@ impl ChunkEncoder {
         &self.dict
     }
 
+    /// Log clock delta (idea 91): when most lines carry a `dd:dd:dd` field, choose
+    /// the inner filter on the delta-coded chunk (the best prefix width moves) and
+    /// keep [`Filter::TsDelta`] only when a 1 MiB middle sample says the deltas pay
+    /// (linux.log gains nothing in its first MiB and 9.8 % over the whole file).
+    fn ts_delta(&self, slice: &[u8]) -> Result<Option<Filter>> {
+        let Some(wide) = crate::filters::ts_delta_gate(slice) else {
+            return Ok(None);
+        };
+        let d = crate::filters::apply_ts_delta(slice, wide, true);
+        let cands = self.pipeline.prefilter_candidates(&d);
+        let inner = trial_filter(
+            &self.engine,
+            &d,
+            &self.dict,
+            self.mode,
+            self.level,
+            self.total,
+            cands,
+        )?;
+        let mid = (slice.len().saturating_sub(1 << 20) / 2) & !1;
+        let sample = &slice[mid..slice.len().min(mid + (1 << 20))];
+        let small = rebuild_for_sample(&inner, sample);
+        let tl = trial_level(self.mode, self.level);
+        let enc = |f: Filter| {
+            encode_chunk(
+                &self.engine,
+                sample,
+                &self.dict,
+                self.mode,
+                tl,
+                0,
+                self.total,
+                f,
+            )
+            .map(|r| r.payload.len())
+        };
+        let raw = enc(small.clone())?;
+        let delta = enc(Filter::TsDelta(wide, Box::new(small)))?;
+        Ok((delta * 1000 < raw * 995).then(|| Filter::TsDelta(wide, Box::new(inner))))
+    }
+
     /// Encode one chunk: payload bytes, its counters, and its container flag bits.
     pub(crate) fn encode(&self, slice: &[u8]) -> Result<(Vec<u8>, Stats, u8)> {
         // The prefilter is a per-chunk decision: its parameters ride in the chunk payload,
         // so every chunk stays independently decodable.
-        let candidates = if self.mode == Mode::Fast || !self.prefilter {
+        let ts = if self.mode == Mode::Fast || !self.prefilter || self.content == ContentType::Audio
+        {
+            None
+        } else {
+            self.ts_delta(slice)?
+        };
+        let candidates = if ts.is_some() {
+            Vec::new()
+        } else if self.mode == Mode::Fast || !self.prefilter {
             // Fast is a speed tier, and byte-plane children are already
             // transformed: no prefilter trial in either case.
             vec![Filter::None]
@@ -1174,15 +1223,18 @@ impl ChunkEncoder {
                 _ => self.pipeline.prefilter_candidates(slice),
             }
         };
-        let filter = trial_filter(
-            &self.engine,
-            slice,
-            &self.dict,
-            self.mode,
-            self.level,
-            self.total,
-            candidates,
-        )?;
+        let filter = match ts {
+            Some(f) => f,
+            None => trial_filter(
+                &self.engine,
+                slice,
+                &self.dict,
+                self.mode,
+                self.level,
+                self.total,
+                candidates,
+            )?,
+        };
         let r = encode_chunk(
             &self.engine,
             slice,
