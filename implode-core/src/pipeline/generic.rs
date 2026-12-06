@@ -120,6 +120,10 @@ const LEN_DIRECT: usize = 64;
 const CHUNK_VERSION: u8 = 24;
 /// First version using the faster adaptive move rate. Add the length-context variant.
 const CHUNK_VERSION_MOVE4: u8 = 22;
+/// Count-adaptive 3-mix literal model (`entropy::litmix`): after the modes byte comes one
+/// extension byte, `len_ctx | LITMIX_EXT << 2`. Written only when that model wins.
+const CHUNK_VERSION_LITMIX: u8 = 25;
+const EXT_LITMIX: u8 = 1 << 2;
 
 /// Version written when only the literal stream is Huffman-coded (no modes byte).
 const CHUNK_VERSION_HUFF: u8 = 8;
@@ -3498,6 +3502,8 @@ struct EncodedStreams {
     lit_actx_exact: bool,
     lit_mix: bool,
     lit_mix3: bool,
+    /// Logistic-mixing literal model (v25).
+    lit_mx: bool,
     /// tANS/FSE literal backend (v20 experiment).
     lit_fse: bool,
     /// Block-adaptive FSE literals with per-block tables (v21 experiment).
@@ -3669,6 +3675,7 @@ fn encode(
     let mut lit_actx_exact = false;
     let mut lit_mix = false;
     let mut lit_mix3 = false;
+    let mut lit_mx = false;
     let mut len_adapt = false;
     let mut off_adapt = false;
     let mut flag_order1 = false;
@@ -3848,6 +3855,20 @@ fn encode(
                     }
                     rc.finish()
                 }
+                5 => {
+                    let mut rc = crate::entropy::rc::RangeEncoder::new();
+                    let mut model = crate::entropy::litmix::CountLit3::new(n_ctx, 512, 4096);
+                    for &i in idx {
+                        let v = lits[i];
+                        model.encode(
+                            &mut rc,
+                            [ctx_of(v), lit_actx[i] as usize, lit_c3[i] as usize],
+                            (v & 0xFF) as u8,
+                            (lit_pred[i] >= 0).then_some(lit_pred[i] as u8),
+                        );
+                    }
+                    rc.finish()
+                }
                 _ => {
                     // Block coder: byte-identical to per-literal `encode`, ~25 % faster.
                     let mut model = crate::entropy::rc::MixedLitModel3::new_with_move(
@@ -3921,7 +3942,13 @@ fn encode(
                     {
                         let a1 = trial!(4, { enc_adapt(1, &full_idx) });
                         let a3 = trial!(5, { enc_adapt(3, &full_idx) });
-                        let a4 = trial!(6, { enc_adapt(4, &full_idx) });
+                        // Neutron/Hadron trial the count-adaptive mix3 in place of mix3.
+                        let w3 = if matches!(mode, Mode::Neutron | Mode::Hadron) {
+                            5
+                        } else {
+                            4
+                        };
+                        let a4 = trial!(6, { enc_adapt(w3, &full_idx) });
                         let mut best = a1;
                         winner = 1;
                         if a3.len() < best.len() {
@@ -3930,11 +3957,17 @@ fn encode(
                         }
                         if a4.len() < best.len() {
                             best = a4;
-                            winner = 4;
+                            winner = w3;
                         }
                         adaptive_lit = best;
                     }
-                    Mode::Fast | Mode::Balanced | Mode::Neutron => {
+                    // Count-adaptive mix3 beat mix3 on every dense stream measured
+                    // (lab idea 8), so large Neutron chunks code it without a trial.
+                    Mode::Neutron => {
+                        adaptive_lit = trial!(6, { enc_adapt(5, &full_idx) });
+                        winner = 5;
+                    }
+                    Mode::Fast | Mode::Balanced => {
                         adaptive_lit = trial!(6, { enc_adapt(4, &full_idx) });
                         winner = 4;
                     }
@@ -3966,6 +3999,7 @@ fn encode(
         lit_actx_exact = exact_ctx;
         lit_mix = mix;
         lit_mix3 = mix3;
+        lit_mx = winner == 5;
 
         // Both rANS and Huffman layouts write the same `varint(n_ctx)`; account for it so
         // the comparison is apples-to-apples. The adaptive layout also writes `n_ctx`.
@@ -4023,6 +4057,7 @@ fn encode(
             lit_huffman = false;
             lit_mix = false;
             lit_mix3 = false;
+            lit_mx = false;
             lit_actx_exact = false;
             stats.stream_lit += put_stream(&mut out, &fse_lit) as u64;
         } else if force_static.as_deref() == Some("huff") && !huff.0.is_empty() {
@@ -4189,6 +4224,7 @@ fn encode(
         lit_actx_exact,
         lit_mix,
         lit_mix3,
+        lit_mx: lit_mx && lit_adaptive,
         lit_fse,
         lit_fse_blocks,
         len_ctx: use_len_ctx,
@@ -4342,6 +4378,8 @@ fn assemble(
         CHUNK_VERSION_FSE_BLOCKS
     } else if streams.lit_fse {
         CHUNK_VERSION_FSE
+    } else if streams.lit_mx {
+        CHUNK_VERSION_LITMIX
     } else {
         CHUNK_VERSION_MOVE4 + streams.len_ctx
     };
@@ -4368,6 +4406,9 @@ fn assemble(
             | (if streams.len_adapt { MODE_LEN_ADAPT } else { 0 })
             | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
         out.push(modes);
+    }
+    if version == CHUNK_VERSION_LITMIX {
+        out.push(streams.len_ctx | EXT_LITMIX);
     }
     put_varint(&mut out, orig_len as u64);
     put_varint(&mut out, params.ldm.enabled as u64);
@@ -4855,6 +4896,7 @@ struct Consumer<'a> {
     lit_adapt_model: Option<crate::entropy::rc::LitModel>,
     lit_mix_model: Option<crate::entropy::rc::MixedLitModel>,
     lit_mix3_model: Option<crate::entropy::rc::SplitLitModel3>,
+    lit_mx_model: Option<crate::entropy::litmix::CountLit3>,
     lit_adapt_rc: Option<crate::entropy::rc::RangeDecoder<'a>>,
     lit_models: Vec<Model>,
     lit_codecs: Vec<HuffmanCodec>,
@@ -4888,7 +4930,18 @@ impl Consumer<'_> {
                 } else {
                     lit_ctx_legacy(self.bits, self.prev_was_lit, b1, b2)
                 };
-                let b = if self.lit_mix3 {
+                let b = if let Some(model) = self.lit_mx_model.as_mut() {
+                    let matched = if self.has_match && (self.last_match_off as usize) <= n {
+                        Some(self.out[n - self.last_match_off as usize])
+                    } else {
+                        None
+                    };
+                    // SAFETY: the range decoder exists whenever a literal model does.
+                    let rc = unsafe { self.lit_adapt_rc.as_mut().unwrap_unchecked() };
+                    let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
+                    let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
+                    model.decode(rc, [ctx, ctx2, ctx3], matched)
+                } else if self.lit_mix3 {
                     let matched = self.matched_literal();
                     let ctx2 = ((b1 as usize) << 1) | (self.prev_was_lit as usize);
                     let ctx3 = ((b1 as usize) << 4) | ((b2 >> 4) as usize);
@@ -5109,7 +5162,7 @@ pub fn decode_chunk_with(
     }
     let backend = Backend::from_u8(payload[0])?;
     let version = payload[1];
-    if !(CHUNK_VERSION_MIN..=CHUNK_VERSION).contains(&version) {
+    if !(CHUNK_VERSION_MIN..=CHUNK_VERSION_LITMIX).contains(&version) {
         return Err(Error::CorruptStream(format!(
             "chunk payload version {version} mismatch"
         )));
@@ -5160,6 +5213,19 @@ pub fn decode_chunk_with(
     } else {
         0
     };
+    let ext: u8 = if version >= CHUNK_VERSION_LITMIX {
+        let e = *p
+            .first()
+            .ok_or_else(|| Error::CorruptStream("missing v25 extension byte".into()))?;
+        p = &p[1..];
+        if e & 3 > 2 || e & !(3 | EXT_LITMIX) != 0 {
+            return Err(Error::CorruptStream("bad v25 extension byte".into()));
+        }
+        e
+    } else {
+        0
+    };
+    let lit_mx = ext & EXT_LITMIX != 0;
     let orig_len = get_varint(&mut p)? as usize;
     let _ldm_on = get_varint(&mut p)? != 0;
     let mz = get_varint(&mut p)? as u32;
@@ -5273,7 +5339,7 @@ pub fn decode_chunk_with(
             "3-model literal model needs chunk version 15".into(),
         ));
     }
-    if (lit_mix || lit_mix3) && !lit_adaptive {
+    if (lit_mix || lit_mix3 || lit_mx) && !lit_adaptive {
         return Err(Error::CorruptStream(
             "mixed literal model needs adaptive literals".into(),
         ));
@@ -5500,7 +5566,8 @@ pub fn decode_chunk_with(
     } else {
         None
     };
-    let lit_mix3_model = if lit_adaptive && lit_mix3 {
+    let lit_mx_model = lit_mx.then(|| crate::entropy::litmix::CountLit3::new(n_ctx, 512, 4096));
+    let lit_mix3_model = if lit_adaptive && lit_mix3 && !lit_mx {
         Some(crate::entropy::rc::SplitLitModel3::new_with_move(
             n_ctx,
             512,
@@ -5518,7 +5585,9 @@ pub fn decode_chunk_with(
     // Every metadata decoder (lengths, offsets, repeats, extra bits) lives in one place:
     // nothing downstream of them reads the output, so they are the half that a producer can
     // run ahead of the literal/copy half. See `MetaState`.
-    let len_ctx = if version >= CHUNK_VERSION_MOVE4 {
+    let len_ctx = if version >= CHUNK_VERSION_LITMIX {
+        ext & 3
+    } else if version >= CHUNK_VERSION_MOVE4 {
         version - CHUNK_VERSION_MOVE4
     } else if version >= CHUNK_VERSION_FSE {
         0
@@ -5587,6 +5656,7 @@ pub fn decode_chunk_with(
         lit_adapt_model,
         lit_mix_model,
         lit_mix3_model,
+        lit_mx_model,
         lit_adapt_rc,
         lit_models,
         lit_codecs,
@@ -6866,7 +6936,7 @@ mod tests {
             .compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len())
             .unwrap();
         let mut bad = r.payload.clone();
-        bad[1] = CHUNK_VERSION + 1;
+        bad[1] = CHUNK_VERSION_LITMIX + 1;
         assert!(p.decompress_chunk(&bad, &Dictionary::default()).is_err());
     }
 

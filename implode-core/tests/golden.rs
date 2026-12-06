@@ -284,6 +284,16 @@ fn version_21_block_fse_literals_still_decode() {
     );
 }
 
+/// v25neutron_text256k.vdx pins chunk v25: the extension byte after the modes byte and
+/// the count-adaptive 3-mix literal model (`entropy::litmix::CountLit3`).
+#[test]
+fn version_25_count_literals_still_decode() {
+    let file = include_bytes!("data/v25neutron_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v25 round trip diverged");
+}
+
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
 /// fixed header + TLV + chunk table, version field 1): format generation 2
 /// readers must still accept it. Frozen with the last v1-writing encoder
