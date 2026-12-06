@@ -50,6 +50,7 @@ fn label(f: &Filter) -> String {
         Filter::WordDict(words) => format!("word-dict-{}", words.len()),
         Filter::NumDelta(_, inner) => format!("num-delta-{}", label(inner)),
         Filter::TsDelta(_, inner) => format!("ts-delta-{}", label(inner)),
+        Filter::LogTemplate => "log-template".to_string(),
     }
 }
 

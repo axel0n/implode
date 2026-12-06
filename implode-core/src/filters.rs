@@ -201,6 +201,9 @@ pub enum Filter {
     /// steady clock becomes a run of small numbers. Only digits change, so the
     /// field is found at the same place on decode. `true` = UTF-16LE units.
     TsDelta(bool, Box<Filter>),
+    /// Log template split (tag 151): per-line templates (digit-free tokens),
+    /// template ids and per-slot value streams. See [`apply_log_template`].
+    LogTemplate,
 }
 
 /// [`Filter::X86Ex`] flag: E8/E9 call/jmp rel32.
@@ -240,6 +243,7 @@ impl Filter {
             Filter::X86Ex { .. } => 0,
             Filter::NumDelta(..) => 0,
             Filter::TsDelta(..) => 0,
+            Filter::LogTemplate => 0,
         }
     }
 
@@ -281,6 +285,7 @@ impl Filter {
             // Tag 80; same.
             Filter::NumDelta(..) => 0,
             Filter::TsDelta(..) => 0,
+            Filter::LogTemplate => 0,
         }
     }
 
@@ -363,6 +368,7 @@ impl Filter {
             } => x86_ex(data, *flags, *bits, *tab as usize, *tab_n as usize, true),
             Filter::NumDelta(modes, inner) => inner.apply(&apply_num_delta(data, modes)),
             Filter::TsDelta(wide, inner) => inner.apply(&apply_ts_delta(data, *wide, true)),
+            Filter::LogTemplate => apply_log_template(data),
         }
     }
 
@@ -480,6 +486,7 @@ impl Filter {
                 _ => undo_num_delta(&inner.undo(data)?, modes),
             },
             Filter::TsDelta(wide, inner) => Ok(apply_ts_delta(&inner.undo(data)?, *wide, false)),
+            Filter::LogTemplate => undo_log_template(data),
         }
     }
 }
@@ -620,6 +627,7 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
             out.push(u8::from(*wide));
             write_filter_header(inner, out);
         }
+        Filter::LogTemplate => out.push(151),
     }
 }
 
@@ -919,6 +927,7 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             let (inner, rest) = read_filter_header_at(&b[2..], depth + 1)?;
             Ok((Filter::TsDelta(wide, Box::new(inner)), rest))
         }
+        151 => Ok((Filter::LogTemplate, &b[1..])),
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
     }
 }
@@ -1369,6 +1378,164 @@ pub fn ts_delta_gate(data: &[u8]) -> Option<bool> {
         }
     }
     (lines >= 64 && hits * 2 >= lines).then_some(wide)
+}
+
+/// A log token is a template variable when it holds a digit.
+fn tmpl_var(tok: &[u8]) -> bool {
+    tok.iter().any(u8::is_ascii_digit)
+}
+
+/// [`Filter::LogTemplate`] encode. Lines are split on single spaces; tokens with a
+/// digit become variable slots, the rest is the line's template. Output (all text):
+/// `<templates>\n<lines>\n`, one template per line (`\x01` = slot, a literal token
+/// starting with `\x01`/`\x02` gets a `\x02` prefix), one decimal template id per
+/// line, then every (template, slot) stream in order, one value per line.
+pub fn apply_log_template(data: &[u8]) -> Vec<u8> {
+    let mut ids: std::collections::HashMap<Vec<u8>, u32> = std::collections::HashMap::new();
+    let mut table: Vec<Vec<u8>> = Vec::new();
+    let mut vars: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut idtext = Vec::new();
+    let mut lines = 0usize;
+    let mut key = Vec::new();
+    for line in data.split(|&b| b == b'\n') {
+        lines += 1;
+        key.clear();
+        for (i, tok) in line.split(|&b| b == b' ').enumerate() {
+            if i > 0 {
+                key.push(b' ');
+            }
+            if tmpl_var(tok) {
+                key.push(1);
+            } else {
+                if matches!(tok.first(), Some(1 | 2)) {
+                    key.push(2);
+                }
+                key.extend_from_slice(tok);
+            }
+        }
+        let id = match ids.get(&key) {
+            Some(&id) => id,
+            None => {
+                let id = table.len() as u32;
+                ids.insert(key.clone(), id);
+                let slots = line.split(|&b| b == b' ').filter(|t| tmpl_var(t)).count();
+                table.push(key.clone());
+                vars.push(vec![Vec::new(); slots]);
+                id
+            }
+        };
+        idtext.extend_from_slice(id.to_string().as_bytes());
+        idtext.push(b'\n');
+        let streams = &mut vars[id as usize];
+        for (k, tok) in line
+            .split(|&b| b == b' ')
+            .filter(|t| tmpl_var(t))
+            .enumerate()
+        {
+            streams[k].extend_from_slice(tok);
+            streams[k].push(b'\n');
+        }
+    }
+    let mut out = format!("{}\n{lines}\n", table.len()).into_bytes();
+    for t in &table {
+        out.extend_from_slice(t);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(&idtext);
+    for s in vars.iter().flatten() {
+        out.extend_from_slice(s);
+    }
+    out
+}
+
+/// Inverse of [`apply_log_template`]; Err on any malformed or trailing input.
+pub fn undo_log_template(data: &[u8]) -> crate::Result<Vec<u8>> {
+    let bad = || crate::format_err("log template stream is corrupt");
+    let mut rest = data;
+    let mut next = || -> crate::Result<&[u8]> {
+        let i = rest.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
+        let (l, r) = (&rest[..i], &rest[i + 1..]);
+        rest = r;
+        Ok(l)
+    };
+    let num = |l: &[u8]| -> crate::Result<usize> {
+        if l.is_empty() || l.len() > 10 || !l.iter().all(u8::is_ascii_digit) {
+            return Err(bad());
+        }
+        std::str::from_utf8(l)
+            .map_err(|_| bad())?
+            .parse()
+            .map_err(|_| bad())
+    };
+    let nt = num(next()?)?;
+    let nl = num(next()?)?;
+    if nt > data.len() || nl > data.len() || nl == 0 {
+        return Err(bad());
+    }
+    let mut table = Vec::with_capacity(nt);
+    for _ in 0..nt {
+        table.push(next()?);
+    }
+    let mut line_ids = Vec::with_capacity(nl);
+    let mut uses = vec![0usize; nt];
+    for _ in 0..nl {
+        let id = num(next()?)?;
+        *uses.get_mut(id).ok_or_else(bad)? += 1;
+        line_ids.push(id);
+    }
+    // Per template: its slot streams, each the values in line order.
+    let mut streams: Vec<Vec<std::vec::IntoIter<&[u8]>>> = Vec::with_capacity(nt);
+    for (t, &n) in table.iter().zip(&uses) {
+        let slots = t.split(|&b| b == b' ').filter(|k| *k == [1]).count();
+        let mut v = Vec::with_capacity(slots);
+        for _ in 0..slots {
+            let mut s = Vec::with_capacity(n);
+            for _ in 0..n {
+                s.push(next()?);
+            }
+            v.push(s.into_iter());
+        }
+        streams.push(v);
+    }
+    if !rest.is_empty() {
+        return Err(bad());
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for (i, &id) in line_ids.iter().enumerate() {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        let mut slot = 0usize;
+        for (j, tok) in table[id].split(|&b| b == b' ').enumerate() {
+            if j > 0 {
+                out.push(b' ');
+            }
+            if tok == [1] {
+                out.extend_from_slice(streams[id][slot].next().ok_or_else(bad)?);
+                slot += 1;
+            } else {
+                out.extend_from_slice(tok.strip_prefix(&[2]).unwrap_or(tok));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Offer [`Filter::LogTemplate`] on line data whose 64 KiB sample has at least
+/// 200 lines and at most two distinct templates per three lines.
+pub fn log_template_gate(data: &[u8]) -> Option<Filter> {
+    let s = &data[..data.len().min(64 << 10)];
+    let mut seen = std::collections::HashSet::new();
+    let mut lines = 0usize;
+    for line in s.split(|&b| b == b'\n') {
+        lines += 1;
+        let key: Vec<&[u8]> = line
+            .split(|&b| b == b' ')
+            .map(|t| if tmpl_var(t) { &b""[..] } else { t })
+            .collect();
+        seen.insert(key);
+    }
+    (lines >= 200 && seen.len() * 3 <= lines * 2).then_some(Filter::LogTemplate)
 }
 
 pub fn even_odd_gate(data: &[u8]) -> Option<Filter> {
@@ -4067,5 +4234,35 @@ t";
         assert_eq!(ts_delta_gate(&wide), Some(true));
         assert!(Filter::TsDelta(false, Box::new(Filter::None)).apply(&log) != log);
         assert!(read_filter_header_at(&[150, 2, 0], 0).is_err());
+    }
+    #[test]
+    fn log_template_round_trips_and_rejects_corruption() {
+        let mut log = Vec::new();
+        for i in 0..300u32 {
+            let line = format!(
+                "081109 {i:06} INFO blk_{} served  to /10.0.0.{}\n",
+                i * 31,
+                i % 7
+            );
+            log.extend_from_slice(line.as_bytes());
+        }
+        log.extend_from_slice(b"\x01odd \x02tok  \x01 9\n\nno newline at end");
+        let mut junk = vec![0u8; 3000];
+        for (i, b) in junk.iter_mut().enumerate() {
+            *b = b"a1 \n\x01\x02z"[(i * 7919) % 7];
+        }
+        for d in [&log[..], &junk[..], b"", b"\n", b" "] {
+            let enc = Filter::LogTemplate.apply(d);
+            assert!(enc.len() <= d.len() * 16 + 64);
+            assert_eq!(Filter::LogTemplate.undo(&enc).unwrap(), d);
+        }
+        assert_eq!(log_template_gate(&log), Some(Filter::LogTemplate));
+        let enc = Filter::LogTemplate.apply(&log);
+        for cut in [0, 1, 5, enc.len() / 2, enc.len() - 1] {
+            assert!(Filter::LogTemplate.undo(&enc[..cut]).is_err());
+        }
+        let mut extra = enc.clone();
+        extra.extend_from_slice(b"x\n");
+        assert!(Filter::LogTemplate.undo(&extra).is_err());
     }
 }
