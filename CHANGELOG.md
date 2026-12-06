@@ -17,6 +17,11 @@ compress x0.944, decompress x1.020 (same machine, A/B). Kept ideas:
 - Faster filter undo (CSV transpose, numeric delta, x86): decode speed back under the old baseline.
 Older files decode unchanged; files using the new tags/ext bits need this version.
 
+- Record offsets (chunk v25 ext bit 6): fixed-stride newline records code a distance as
+  record count + column remainder (column-bucket context), and the optimal parse prices it
+  that way. Trialled per chunk. ghcn-centralpark.dly 512,068 -> 455,204 B (-11.1 %); every
+  other suite file byte-identical.
+
 ### Format
 
 - **Container format 3.** The xxh64 checksum is seeded from a fixed quote

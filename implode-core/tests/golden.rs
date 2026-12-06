@@ -390,6 +390,20 @@ fn num_delta_filter_file_still_decodes() {
     );
 }
 
+/// Chunk v25 ext bit 6 (record offsets) on synthetic 270-byte weather-style records.
+/// Made with `implode compress -m neutron --no-metadata`.
+#[test]
+fn record_offsets_file_still_decodes() {
+    let file = include_bytes!("data/v25neutron_records_324k.vdx");
+    let want = include_bytes!("data/fixture_records324k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("ext bit 6 decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "ext bit 6 round trip diverged"
+    );
+}
+
 /// Tags 150 (timestamp delta) + 151 (log template), stacked, on a synthetic log.
 #[test]
 fn ts_delta_log_template_file_still_decodes() {

@@ -183,8 +183,16 @@ const EXT_LITMIX: u8 = 1 << 2;
 const EXT_SPARSE_SHIFT: u8 = 3;
 /// Ext bit 5: the flag stream uses the [`FlagHist`] contexts (idea 14).
 const EXT_FLAG_CTX: u8 = 1 << 5;
+/// Ext bit 6: record offsets. `varint(stride)`, `varint(phase)` follow the ext byte; an
+/// explicit distance `q * stride + d` codes `(q + 1) << 4` in the offset streams (no
+/// low nibble) and `d` in an extra stream after the bit stream, under [`rec_ctx`].
+const EXT_REC: u8 = 1 << 6;
 /// Known ext bits (anything else is a corrupt or future chunk).
-const EXT_KNOWN: u8 = 3 | EXT_LITMIX | (3 << EXT_SPARSE_SHIFT) | EXT_FLAG_CTX;
+const EXT_KNOWN: u8 = 3 | EXT_LITMIX | (3 << EXT_SPARSE_SHIFT) | EXT_FLAG_CTX | EXT_REC;
+/// Record stride bounds (ext bit 6).
+const REC_STRIDE: std::ops::RangeInclusive<usize> = 16..=4096;
+/// Contexts of the record-offset model: 16 column buckets x (same record or not).
+const REC_CTXS: usize = 32;
 thread_local! {
     /// Set while filter trials run: encode with the v24 coders only.
     pub(crate) static NO_EXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -275,6 +283,50 @@ fn is_270_record(data: &[u8]) -> bool {
         }
     }
     total > 0 && phased * 10 >= total * 9
+}
+
+/// Fixed-record stride of newline-terminated records: `Some((stride, phase))` when at
+/// least 90 % of the newlines sit at one phase of a stride in [`REC_STRIDE`]; byte `i`
+/// is then column `(i + phase) % stride`. The candidate comes from 64 KiB in the middle,
+/// because prefix filters put a non-record section at the front; the window rejects most
+/// data before the full pass.
+fn record_stride(data: &[u8]) -> Option<(usize, usize)> {
+    let mid = data.len() / 2;
+    let win = &data[mid..data.len().min(mid + (1 << 16))];
+    let mut nl = win
+        .iter()
+        .enumerate()
+        .filter(|(_, &b)| b == b'\n')
+        .map(|(i, _)| i);
+    let (a, b) = (nl.next()?, nl.next()?);
+    let stride = b - a;
+    if !REC_STRIDE.contains(&stride) || data.len() < 16 * stride {
+        return None;
+    }
+    let phased = |d: &[u8], ph: usize| {
+        let (mut total, mut hit) = (0usize, 0usize);
+        for (i, &c) in d.iter().enumerate() {
+            if c == b'\n' {
+                total += 1;
+                hit += (i % stride == ph) as usize;
+            }
+        }
+        total >= 8 && hit * 10 >= total * 9
+    };
+    let ph = (mid + a) % stride;
+    (phased(win, a % stride) && phased(data, ph)).then_some((stride, (stride - 1 - ph) % stride))
+}
+
+/// Record-offset context: the match's column bucket and whether it copies from the
+/// same record (`q == 0`).
+#[inline]
+fn rec_ctx(col: usize, stride: usize, q: usize) -> usize {
+    ((col * 16 / stride) << 1) | (q == 0) as usize
+}
+
+/// Tree bits of a record-offset remainder `d < stride`.
+fn rec_bits(stride: usize) -> u32 {
+    usize::BITS - (stride - 1).leading_zeros()
 }
 
 /// v18 adaptive length/offset context split: a match at least this long is "long".
@@ -1016,6 +1068,69 @@ struct Models {
     /// Per-symbol price of the adaptive low-nibble model.
     price_off_low: Vec<f64>,
     n_ctx: usize,
+    /// Record-offset prices (ext bit 6) for a fixed-record chunk.
+    rec: Option<Box<RecPrice>>,
+}
+
+/// Parse prices for record offsets (ext bit 6), from an earlier parse's distances.
+struct RecPrice {
+    stride: usize,
+    phase: usize,
+    /// Price of `(q + 1) << 4` per offset code, extra bits included.
+    q: Vec<f64>,
+    /// Price of the remainder `d` per [`rec_ctx`] context, `REC_CTXS * stride`.
+    d: Vec<f64>,
+}
+
+impl RecPrice {
+    fn build(seqs: &[Seq], start: usize, (stride, phase): (usize, usize)) -> RecPrice {
+        let mut qh = vec![0u32; OFF_ALPHABET];
+        let mut dh = vec![0u32; REC_CTXS * stride];
+        let mut pos = 0usize;
+        for s in seqs {
+            match *s {
+                Seq::Lit(_) => pos += 1,
+                Seq::New(len, off) | Seq::Ldm(len, off) => {
+                    let (q, d) = (off as usize / stride, off as usize % stride);
+                    qh[off_encode((q as u32 + 1) << 4).0] += 1;
+                    dh[rec_ctx((pos + phase) % stride, stride, q) * stride + d] += 1;
+                    pos += len as usize;
+                }
+                Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => pos += len as usize,
+            }
+        }
+        let cost = |n: u32, tot: u32, k: usize, a: f64| {
+            -((n as f64 + a) / (tot as f64 + a * k as f64)).log2()
+        };
+        let qt = qh.iter().sum::<u32>();
+        let q = (0..OFF_ALPHABET)
+            .map(|c| cost(qh[c], qt, OFF_ALPHABET, 0.5) + off_extra_bits(c) as f64)
+            .collect();
+        let mut d = vec![0f64; REC_CTXS * stride];
+        for c in 0..REC_CTXS {
+            let row = &dh[c * stride..][..stride];
+            let t = row.iter().sum::<u32>();
+            for (k, &n) in row.iter().enumerate() {
+                d[c * stride + k] = cost(n, t, stride, 0.1);
+            }
+        }
+        // Prices index by buffer position: move the chunk's phase to the buffer origin.
+        let phase = (phase + stride - start % stride) % stride;
+        RecPrice {
+            stride,
+            phase,
+            q,
+            d,
+        }
+    }
+
+    /// Price of distance `off` for a match at chunk position `pos`.
+    #[inline]
+    fn price(&self, pos: usize, off: u32) -> f64 {
+        let (q, d) = (off as usize / self.stride, off as usize % self.stride);
+        let c = rec_ctx((pos + self.phase) % self.stride, self.stride, q);
+        self.q[off_encode((q as u32 + 1) << 4).0] + self.d[c * self.stride + d]
+    }
 }
 
 impl Models {
@@ -1110,6 +1225,7 @@ impl Models {
             price_off_avg,
             price_off_low,
             n_ctx,
+            rec: None,
         }
     }
 
@@ -1170,6 +1286,15 @@ impl Models {
     #[inline]
     fn price_new(&self, len: u32, off: u32) -> f64 {
         self.price_flag[flags::MATCH_NEW as usize] + self.price_len_new(len) + self.price_off(off)
+    }
+
+    /// [`Self::price_off`] for a match at buffer position `pos` (record offsets aware).
+    #[inline]
+    fn price_off_at(&self, off: u32, pos: usize) -> f64 {
+        match &self.rec {
+            None => self.price_off(off),
+            Some(r) => r.price(pos, off),
+        }
     }
 
     #[inline]
@@ -1381,7 +1506,20 @@ impl GenericTextBinaryPipeline {
         // optimal only against exact prices.
         let (seqs, models, dt_hist, dt_parse) = if uses_optimal(mode, params.level) {
             let t_hist = std::time::Instant::now();
-            let models = Models::build(&estimate_hist(&buf, start, &params), &dict.payload);
+            let est = estimate_seqs(&buf, start, &params);
+            let mut models = Models::build(
+                &hist_of_seqs(&buf, start, &est, params.lit_ctx_bits),
+                &dict.payload,
+            );
+            // Fixed-record chunks price distances as record offsets (ext bit 6) would
+            // code them; filter trials (NO_EXT) never code them, so they keep the plain prices.
+            if matches!(mode, Mode::Neutron | Mode::Hadron)
+                && !NO_EXT.with(|c| c.get())
+                && std::env::var_os("IMPLODE_NO_REC_PARSE").is_none()
+            {
+                models.rec =
+                    record_stride(&buf[start..]).map(|r| Box::new(RecPrice::build(&est, start, r)));
+            }
             let dt_hist = t_hist.elapsed();
             let t_parse = std::time::Instant::now();
             let seqs = parse(&buf, start, &params, mode, Some(&models));
@@ -2007,6 +2145,16 @@ fn hist_of_seqs(buf: &[u8], start: usize, seqs: &[Seq], lit_ctx_bits: u32) -> Hi
 }
 
 fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
+    hist_of_seqs(
+        buf,
+        start,
+        &estimate_seqs(buf, start, params),
+        params.lit_ctx_bits,
+    )
+}
+
+/// The cheap greedy parse behind [`estimate_hist`].
+fn estimate_seqs(buf: &[u8], start: usize, params: &ParseParams) -> Vec<Seq> {
     let cheap = ParseParams {
         mz: MatchConfig {
             // Estimate depth is 6 for two-pass modes, except under an active
@@ -2046,8 +2194,7 @@ fn estimate_hist(buf: &[u8], start: usize, params: &ParseParams) -> Hist {
         // it trades model quality for time on the wrong side of that trade.
         threads: 1,
     };
-    let seqs = parse_greedy(buf, start, &cheap, false, None);
-    hist_of_seqs(buf, start, &seqs, params.lit_ctx_bits)
+    parse_greedy(buf, start, &cheap, false, None)
 }
 
 // =======================================================================================
@@ -3164,6 +3311,12 @@ fn parse_optimal_range(
                 // If this offset is already in the DP's repeat state, price it as a REP match
                 // because that's what the encoder will actually emit (see push_new).
                 let rep_idx = dp_reps.index_of(cand.offset);
+                // Distance price once per candidate, not per probed length.
+                let off_price = if rep_idx.is_none() {
+                    models.price_off_at(cand.offset, pos)
+                } else {
+                    0.0
+                };
                 for len in probe_lengths(cand.len).iter() {
                     let j = i + len as usize;
                     if j > m {
@@ -3189,7 +3342,9 @@ fn parse_optimal_range(
                                 models.price_new(len, cand.offset)
                             );
                         }
-                        models.price_new(len, cand.offset)
+                        models.price_flag[flags::MATCH_NEW as usize]
+                            + models.price_len_new(len)
+                            + off_price
                     };
                     let c = cost[i] + pc;
                     if c < cost[j] {
@@ -3590,13 +3745,16 @@ struct EncodedStreams {
     /// Bytes the ext coders saved over their v24 counterparts. The Q2->Q3 gate measures
     /// estimate/refit mismatch on the v24 coders, which ext coders would otherwise hide.
     ext_saved: usize,
+    /// Record offsets (ext bit 6): `(stride, phase)`.
+    rec: Option<(usize, usize)>,
 }
 
 /// Encode a sequence list into the five streams.
 ///
 /// `buf`/`start` locate the sequences in the input: literal contexts come from the
 /// two coded-stream bytes before each token (buffer tails), exactly as the decoder
-/// will see them â€” see [`lit_ctx`].
+/// will see them â€” see [`lit_ctx`]. Fixed-record chunks also trial record offsets
+/// (ext bit 6) against the plain offset streams.
 fn encode(
     seqs: &[Seq],
     models: &Models,
@@ -3644,7 +3802,6 @@ fn encode(
     // Output position in `buf` (absolute, dict prefix included): literal contexts
     // read the two bytes before each token straight from the buffer.
     let mut pos = start;
-
     for s in seqs {
         match *s {
             Seq::Lit(b) => {
@@ -4288,9 +4445,67 @@ fn encode(
         trial!(10, { encode_adapt_offs(&offs, &off_len, 2, move_bits)? }),
     ];
 
+    // Record offsets (ext bit 6): only the offset part of the streams changes, so the
+    // trial compares offset + low-nibble streams and the offsets' extra bits.
+    let rec = if matches!(mode, Mode::Neutron | Mode::Hadron) && !ext_off && !off_syms.is_empty() {
+        record_stride(&buf[start..])
+    } else {
+        None
+    };
+    let mut rec_out: Vec<u8> = Vec::new();
+    // Record offsets fix the length/offset context class (`off_variants` holds only it).
+    let mut rec_class: Option<usize> = None;
+    let rec = rec.and_then(|r| {
+        let (offs_r, bits_r, rec_bytes) = rec_streams(seqs, start, r, move_bits);
+        let var_r = [0u8, 1, 2].map(|k| encode_adapt_offs(&offs_r, &off_len, k, move_bits));
+        let extra = |o: &[u16]| {
+            o.iter()
+                .map(|&v| off_extra_bits((v & 0xFF) as usize) as usize)
+                .sum::<usize>()
+                / 8
+        };
+        let low_plain = {
+            let lows: Vec<usize> = low_nibbles.iter().map(|&n| n as usize).collect();
+            let mut enc = RansEncoder::default();
+            enc.put_run(&lows, |_| &models.off_low);
+            enc.finish().ok()?.len()
+        };
+        let lens = |i: usize| len_variants[i].0.len() + len_variants[i].1.len();
+        let plain = (0..3)
+            .map(|i| lens(i) + off_variants[i].len())
+            .min()?
+            .min(lens(0) + rans_off.len() + off_tables)
+            + low_plain
+            + extra(&offs);
+        let (i_r, with) = (0..3)
+            .map(|i| {
+                (
+                    i,
+                    lens(i) + var_r[i].as_ref().map_or(usize::MAX / 2, |v| v.len()),
+                )
+            })
+            .min_by_key(|x| x.1)?;
+        // + 6: the stride/phase varints, at most.
+        if with + rec_bytes.len() + extra(&offs_r) + 6 >= plain {
+            return None;
+        }
+        ext_saved += plain - (with + rec_bytes.len() + extra(&offs_r));
+        offs = offs_r;
+        bit_enc = bits_r;
+        low_nibbles.clear();
+        rec_out = rec_bytes;
+        for (i, v) in var_r.into_iter().enumerate() {
+            off_variants[i] = if i == i_r { v.ok()? } else { Vec::new() };
+        }
+        rec_class = Some(i_r);
+        Some(r)
+    });
     let mut best = 0usize;
     let mut best_total = usize::MAX;
     for i in 0..3 {
+        if rec_class.is_some_and(|c| c != i) {
+            continue;
+        }
         let total = len_variants[i].0.len() + len_variants[i].1.len() + off_variants[i].len();
         if total < best_total {
             best_total = total;
@@ -4316,7 +4531,8 @@ fn encode(
         stats.stream_len += put_stream(&mut out, &rans_len) as u64;
         rans_rep
     };
-    if !off_syms.is_empty() && adapt_off.len() < rans_off.len() + off_tables {
+    // Record offsets: the parse's static offset tables describe the plain distances.
+    if !off_syms.is_empty() && (rec.is_some() || adapt_off.len() < rans_off.len() + off_tables) {
         off_adapt = true;
         stats.stream_off += put_stream(&mut out, &adapt_off) as u64;
     } else {
@@ -4339,6 +4555,9 @@ fn encode(
     stats.stream_low += put_stream(&mut out, &low_out) as u64;
 
     stats.stream_bits += put_stream(&mut out, &bit_enc.finish()) as u64;
+    if rec.is_some() {
+        stats.stream_off += put_stream(&mut out, &rec_out) as u64;
+    }
     if tprof {
         eprintln!(
             "[trial-profile] flag0={:.1}ms flag1={:.1}ms lit_rans={:.1}ms lit_huff={:.1}ms lit_class={:.1}ms lit_mix={:.1}ms lit_mix3={:.1}ms len_rans={:.1}ms len_adapt={:.1}ms off_rans={:.1}ms off_adapt={:.1}ms",
@@ -4375,8 +4594,10 @@ fn encode(
                 EXT_LITMIX | (lit_sparse << EXT_SPARSE_SHIFT)
             } else {
                 0
-            },
+            }
+            | if rec.is_some() { EXT_REC } else { 0 },
         ext_saved,
+        rec,
     })
 }
 
@@ -4430,6 +4651,46 @@ fn collect_off(
     if eb > 0 {
         bits.put(extra, eb);
     }
+}
+
+/// Record-offset streams (ext bit 6): the offset codes as [`collect_off`] packs them for
+/// `(q + 1) << 4`, the bit stream (length and offset extra bits; no low nibbles), and the
+/// range-coded remainder stream.
+fn rec_streams(
+    seqs: &[Seq],
+    start: usize,
+    (stride, phase): (usize, usize),
+    move_bits: u32,
+) -> (Vec<u16>, BitWriter, Vec<u8>) {
+    let (mut offs, mut lows, mut lens) = (Vec::new(), Vec::new(), Vec::new());
+    let mut bits = BitWriter::new();
+    let mut rc = crate::entropy::rc::RangeEncoder::new();
+    let mut m =
+        crate::entropy::rc::BitTreeModel::new_with_move(REC_CTXS, rec_bits(stride), move_bits);
+    let (mut pos, mut prev) = (start, 1u32);
+    for s in seqs {
+        match *s {
+            Seq::Lit(_) => pos += 1,
+            Seq::New(len, off) | Seq::Ldm(len, off) => {
+                collect_len(&mut lens, &mut bits, len);
+                let (q, d) = (off as usize / stride, off as usize % stride);
+                m.encode(
+                    &mut rc,
+                    rec_ctx((pos - start + phase) % stride, stride, q),
+                    d,
+                );
+                let v = (q as u32 + 1) << 4;
+                collect_off(&mut offs, &mut lows, &mut bits, prev, v);
+                prev = v;
+                pos += len as usize;
+            }
+            Seq::Rep0(len) | Seq::Rep0Short(len) | Seq::Rep(_, len) => {
+                collect_len(&mut lens, &mut bits, len);
+                pos += len as usize;
+            }
+        }
+    }
+    (offs, bits, rc.finish())
 }
 
 fn put_stream(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
@@ -4554,6 +4815,10 @@ fn assemble(
     }
     if version == CHUNK_VERSION_EXT {
         out.push(streams.ext | streams.len_ctx);
+        if let Some((stride, phase)) = streams.rec {
+            put_varint(&mut out, stride as u64);
+            put_varint(&mut out, phase as u64);
+        }
     }
     put_varint(&mut out, orig_len as u64);
     put_varint(&mut out, params.ldm.enabled as u64);
@@ -4638,7 +4903,35 @@ struct SeqMeta {
 ///
 /// Owning it in one place is what makes "decode the metadata, then decode the literals"
 /// expressible without writing either half twice.
+/// Record-offset decoder (ext bit 6): the remainder model and the chunk position.
+struct RecDec<'a> {
+    stride: usize,
+    phase: usize,
+    /// Chunk-local output position of the current sequence.
+    pos: usize,
+    model: crate::entropy::rc::BitTreeModel,
+    rc: crate::entropy::rc::RangeDecoder<'a>,
+}
+
+impl RecDec<'_> {
+    /// The distance behind coded value `v = (q + 1) << 4`.
+    fn offset(&mut self, v: u32) -> Result<u32> {
+        let q = (v >> 4) as usize - 1;
+        let col = (self.pos.wrapping_add(self.phase)) % self.stride;
+        let d = self
+            .model
+            .decode(&mut self.rc, rec_ctx(col, self.stride, q));
+        let off = (q as u64) * self.stride as u64 + d as u64;
+        if d >= self.stride || off == 0 || off > u32::MAX as u64 {
+            return Err(Error::CorruptStream("bad record offset".into()));
+        }
+        Ok(off as u32)
+    }
+}
+
 struct MetaState<'a> {
+    /// Record offsets (ext bit 6).
+    rec: Option<RecDec<'a>>,
     is_v2: bool,
     is_v3: bool,
     is_v7: bool,
@@ -4701,7 +4994,15 @@ impl<'a> MetaState<'a> {
         low_bytes: &'a [u8],
         bit_bytes: &'a [u8],
         move_bits: u32,
+        rec: Option<(usize, usize)>,
+        rec_bytes: &'a [u8],
     ) -> Result<Self> {
+        if rec.is_some() && n_off > 0 && !off_adapt {
+            return Err(Error::CorruptStream(
+                "record offsets need adaptive offsets".into(),
+            ));
+        }
+        let is_low = is_low && rec.is_none();
         // The encoder drops empty streams (a rANS payload needs its 4-byte state word, so
         // "no symbols" has no encoding); a non-empty payload here means the container
         // disagrees with its own flag stream.
@@ -4736,6 +5037,17 @@ impl<'a> MetaState<'a> {
             None
         };
         Ok(MetaState {
+            rec: rec.map(|(stride, phase)| RecDec {
+                stride,
+                phase,
+                pos: 0,
+                model: crate::entropy::rc::BitTreeModel::new_with_move(
+                    REC_CTXS,
+                    rec_bits(stride),
+                    move_bits,
+                ),
+                rc: crate::entropy::rc::RangeDecoder::new(rec_bytes),
+            }),
             is_v2,
             is_v3,
             is_v7,
@@ -4823,7 +5135,18 @@ impl<'a> MetaState<'a> {
         off_ctx(self.prev_off) + OFF_CTX_ROWS * len_ctx_class(len, self.len_ctx_classes)
     }
 
+    #[inline]
     fn next(&mut self, f: u8) -> Result<SeqMeta> {
+        let m = self.next_seq(f)?;
+        if let Some(r) = self.rec.as_mut() {
+            r.pos = r
+                .pos
+                .wrapping_add(if f == flags::LIT { 1 } else { m.len as usize });
+        }
+        Ok(m)
+    }
+
+    fn next_seq(&mut self, f: u8) -> Result<SeqMeta> {
         match f {
             flags::LIT => Ok(SeqMeta {
                 flag: f,
@@ -4853,7 +5176,9 @@ impl<'a> MetaState<'a> {
                     &self.off_models,
                     octx,
                 )?;
-                let low = if self.is_low {
+                let low = if self.rec.is_some() {
+                    0
+                } else if self.is_low {
                     self.low_dec
                         .as_mut()
                         .ok_or_else(|| Error::CorruptStream("low-nibble stream exhausted".into()))?
@@ -4865,6 +5190,10 @@ impl<'a> MetaState<'a> {
                 let extra = if eb > 0 { self.bit.get(eb)? } else { 0 };
                 let off = off_decode(ocode, low, extra)?;
                 self.prev_off = off;
+                let off = match self.rec.as_mut() {
+                    Some(r) => r.offset(off)?,
+                    None => off,
+                };
                 if f == flags::MATCH_NEW {
                     // An LDM match does not touch the repeat offsets: its distance is fully
                     // described by the offset stream, so there is nothing to move.
@@ -5388,6 +5717,16 @@ pub fn decode_chunk_with(
     } else {
         0
     };
+    let rec = if ext & EXT_REC != 0 {
+        let stride = get_varint(&mut p)?;
+        let phase = get_varint(&mut p)?;
+        if !REC_STRIDE.contains(&(stride.min(1 << 20) as usize)) || phase >= stride {
+            return Err(Error::CorruptStream("bad record stride".into()));
+        }
+        Some((stride as usize, phase as usize))
+    } else {
+        None
+    };
     let lit_mx = ext & EXT_LITMIX != 0;
     let orig_len = get_varint(&mut p)? as usize;
     let _ldm_on = get_varint(&mut p)? != 0;
@@ -5631,6 +5970,11 @@ pub fn decode_chunk_with(
     } else {
         (empty, empty, take_stream(&mut p)?)
     };
+    let rec_bytes = if rec.is_some() {
+        take_stream(&mut p)?
+    } else {
+        empty
+    };
     if !p.is_empty() {
         return Err(Error::CorruptStream(
             "trailing bytes after chunk streams".into(),
@@ -5818,6 +6162,8 @@ pub fn decode_chunk_with(
         low_bytes,
         bit_bytes,
         decode_move_bits(version),
+        rec,
+        rec_bytes,
     )?;
     // Pass 2: literals and copies.
     //
@@ -6197,6 +6543,35 @@ mod tests {
             fingerprint: 0,
             corpus_bytes: 0,
         }
+    }
+
+    /// Record detection finds stride and phase, rejects ragged lines, and record-offset
+    /// chunks (ext bit 6) round trip; a corrupt stride is an error, not a panic.
+    #[test]
+    fn record_offsets_detect_and_round_trip() {
+        let data = include_bytes!("../../tests/data/fixture_records324k.bin");
+        assert_eq!(record_stride(data), Some((270, 0)));
+        assert_eq!(record_stride(&data[5..]), Some((270, 5)));
+        assert_eq!(
+            record_stride(include_bytes!("../../tests/data/fixture_log200k.bin")),
+            None
+        );
+        let p = GenericTextBinaryPipeline::new(4);
+        let r = p
+            .compress_chunk(data, &empty_dict(), Mode::Neutron, data.len())
+            .unwrap();
+        // version byte 25, modes byte, then the ext byte.
+        assert_eq!(r.payload[1], CHUNK_VERSION_EXT);
+        assert_ne!(
+            r.payload[3] & EXT_REC,
+            0,
+            "fixture must take record offsets"
+        );
+        let (back, _) = p.decompress_chunk(&r.payload, &empty_dict()).unwrap();
+        assert_eq!(back.as_slice(), data.as_slice());
+        let mut bad = r.payload.clone();
+        bad[4] = 0x05; // stride varint below REC_STRIDE
+        assert!(p.decompress_chunk(&bad, &empty_dict()).is_err());
     }
 
     /// Hadron trials CM against LZ; on text CM wins, writes backend tag 2, and decodes back.
