@@ -52,6 +52,22 @@ fn upd(t: &[u16; 2 << 16], s: u16, bit: u32) -> u16 {
     t[((bit as usize) << 16) | s as usize]
 }
 
+/// Context count of [`sparse_ctx`].
+pub const SPARSE_CTXS: usize = 1 << 12;
+
+/// Sparse first context (lab idea 7), skipping the order-1 byte the other two models
+/// use: kind 1 = (byte at distance 2, top nibble at distance 3), kind 2 = (distance 2,
+/// top nibble at distance 4); plus the previous-token-was-literal flag. `hist` is
+/// everything before the literal.
+#[inline(always)]
+pub fn sparse_ctx(kind: u8, hist: &[u8], prev_was_lit: bool) -> usize {
+    let n = hist.len();
+    let at = |d: usize| if n >= d { hist[n - d] as usize } else { 0 };
+    let far = if kind == 1 { at(3) } else { at(4) };
+    let _ = prev_was_lit; // shortcut: flag dropped to halve the table (decode cache), re-add if a wider table pays
+    (at(2) << 4) | (far >> 4)
+}
+
 /// One context model: plain / matched-bit-0 / matched-bit-1 trees, each `ctxs * 0x100`
 /// (the `SplitLitModel3` layout: ordinary literals touch only `plain`).
 #[derive(Debug, Clone)]

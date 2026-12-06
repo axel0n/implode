@@ -294,6 +294,20 @@ fn version_25_count_literals_still_decode() {
     assert_eq!(back.as_slice(), want.as_slice(), "v25 round trip diverged");
 }
 
+/// v25sparse_owid1m.vdx: chunk v25 on CSV, where the count model's first context is
+/// chosen per chunk among class / sparse kinds (ext bits 3-4, lab idea 7).
+#[test]
+fn version_25_sparse_literals_still_decode() {
+    let file = include_bytes!("data/v25sparse_owid1m.vdx");
+    let want = include_bytes!("data/fixture_owid1m.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 sparse decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v25 sparse round trip diverged"
+    );
+}
+
 /// container_v1_full.vdx anchors the *container* generation 1 layout (56-byte
 /// fixed header + TLV + chunk table, version field 1): format generation 2
 /// readers must still accept it. Frozen with the last v1-writing encoder
