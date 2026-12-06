@@ -173,6 +173,64 @@ const CHUNK_VERSION_FSE: u8 = 20;
 /// v21: block-adaptive FSE literals with per-block tables.
 const CHUNK_VERSION_FSE_BLOCKS: u8 = 21;
 
+/// v25: v22-24 semantics plus an `ext` byte after the modes byte. Written only when an
+/// ext feature is on; the low two ext bits carry the length-context variant.
+const CHUNK_VERSION_EXT: u8 = 25;
+/// Ext bit: the flag stream uses the [`FlagHist`] contexts (idea 14).
+const EXT_FLAG_CTX: u8 = 1 << 4;
+/// Known ext bits (anything else is a corrupt or future chunk).
+const EXT_KNOWN: u8 = 3 | EXT_FLAG_CTX;
+thread_local! {
+    /// Set while filter trials run: encode with the v24 coders only.
+    pub(crate) static NO_EXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Running flag history for the v25 flag contexts. Encoder and decoder feed it the same
+/// flags in the same order.
+#[derive(Clone, Copy, Default)]
+struct FlagHist {
+    p1: u8,
+    p2: u8,
+    /// Last non-literal flag before the current literal run.
+    last_match: u8,
+    run: u32,
+}
+
+impl FlagHist {
+    /// Number of flag contexts: 5 run buckets x 8 flags, then 8 x 8 flag pairs.
+    const N_CTX: usize = 5 * 8 + 64;
+
+    /// Inside a literal run: (run-length bucket, flag before the run); otherwise the
+    /// previous two flags.
+    #[inline]
+    fn ctx(&self) -> usize {
+        if self.p1 == flags::LIT {
+            let b = match self.run {
+                0 | 1 => 0,
+                2..=3 => 1,
+                4..=7 => 2,
+                8..=15 => 3,
+                _ => 4,
+            };
+            b * 8 + self.last_match as usize
+        } else {
+            40 + self.p1 as usize * 8 + self.p2 as usize
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, f: u8) {
+        if f == flags::LIT {
+            self.run += 1;
+        } else {
+            self.run = 0;
+            self.last_match = f;
+        }
+        self.p2 = self.p1;
+        self.p1 = f;
+    }
+}
+
 /// Earliest chunk version this decoder reads.
 const CHUNK_VERSION_MIN: u8 = 1;
 
@@ -1445,8 +1503,12 @@ impl GenericTextBinaryPipeline {
                 data.len(),
                 dict.payload.len(),
             );
+            let (a, b) = (
+                payload.len() + streams.ext_saved,
+                pl2.len() + stm2.ext_saved,
+            );
+            q2_gain = a.saturating_sub(b) as f64 / a as f64;
             if pl2.len() < payload.len() {
-                q2_gain = (payload.len() - pl2.len()) as f64 / payload.len() as f64;
                 stats = st2;
                 payload = pl2;
             }
@@ -3508,6 +3570,11 @@ struct EncodedStreams {
     off_adapt: bool,
     flag_order1: bool,
     flag_models: Vec<u8>,
+    /// v25 ext feature bits (0 = write a v22-24 chunk).
+    ext: u8,
+    /// Bytes the ext coders saved over their v24 counterparts. The Q2->Q3 gate measures
+    /// estimate/refit mismatch on the v24 coders, which ext coders would otherwise hide.
+    ext_saved: usize,
 }
 
 /// Encode a sequence list into the five streams.
@@ -3673,6 +3740,9 @@ fn encode(
     let mut off_adapt = false;
     let mut flag_order1 = false;
     let mut flag_models: Vec<u8> = Vec::new();
+    let mut ext = 0u8;
+    let mut ext_saved = 0usize;
+    let ext_off = NO_EXT.with(|c| c.get()) || force_fse || fse_trial;
 
     // Trial timers (diagnostic only, IMPLODE_PROFILE): one now() pair per trial block,
     // i.e. ~11 syscalls per chunk â€” no inflation issue unlike the per-iteration parse
@@ -3736,7 +3806,38 @@ fn encode(
             (rans1, tab1)
         });
 
-        if rans1.len() + tab1.len() < rans0.len() + tab0.len() {
+        // v25 (idea 14): literal-run / flag-pair contexts, trialled against both.
+        let mut best: (usize, Vec<u8>, Vec<u8>) = (usize::MAX, Vec::new(), Vec::new());
+        if !ext_off {
+            let mut hists = vec![[0u32; flags::N]; FlagHist::N_CTX];
+            let mut ctxs: Vec<usize> = Vec::with_capacity(flags.len());
+            let mut h = FlagHist::default();
+            for &f in &flags {
+                let c = h.ctx();
+                hists[c][f as usize] += 1;
+                ctxs.push(c);
+                h.push(f);
+            }
+            let ms: Vec<Model> = hists
+                .iter()
+                .map(|h| Model::from_histogram(flags::N, h))
+                .collect();
+            let mut enc = RansEncoder::default();
+            enc.put_run(&flag_syms, |i| &ms[ctxs[i]]);
+            let r = enc.finish()?;
+            let mut t = Vec::new();
+            for m in &ms {
+                m.write(&mut t);
+            }
+            best = (r.len() + t.len(), r, t);
+        }
+        let v24 = (rans1.len() + tab1.len()).min(rans0.len() + tab0.len());
+        if best.0 < v24 {
+            ext |= EXT_FLAG_CTX;
+            ext_saved += v24 - best.0;
+            flag_models = best.2;
+            stats.stream_flag += put_stream(&mut out, &best.1) as u64;
+        } else if rans1.len() + tab1.len() < rans0.len() + tab0.len() {
             flag_order1 = true;
             flag_models = tab1;
             stats.stream_flag += put_stream(&mut out, &rans1) as u64;
@@ -4196,6 +4297,8 @@ fn encode(
         off_adapt,
         flag_order1,
         flag_models,
+        ext,
+        ext_saved,
     })
 }
 
@@ -4342,6 +4445,8 @@ fn assemble(
         CHUNK_VERSION_FSE_BLOCKS
     } else if streams.lit_fse {
         CHUNK_VERSION_FSE
+    } else if streams.ext != 0 {
+        CHUNK_VERSION_EXT
     } else {
         CHUNK_VERSION_MOVE4 + streams.len_ctx
     };
@@ -4369,6 +4474,9 @@ fn assemble(
             | (if streams.off_adapt { MODE_OFF_ADAPT } else { 0 });
         out.push(modes);
     }
+    if version == CHUNK_VERSION_EXT {
+        out.push(streams.ext | streams.len_ctx);
+    }
     put_varint(&mut out, orig_len as u64);
     put_varint(&mut out, params.ldm.enabled as u64);
     put_varint(
@@ -4393,7 +4501,7 @@ fn assemble(
                 m.write(&mut out);
             }
         }
-        if streams.flag_order1 {
+        if streams.flag_order1 || streams.ext & EXT_FLAG_CTX != 0 {
             out.extend_from_slice(&streams.flag_models);
         } else {
             models.flag.write(&mut out);
@@ -5109,7 +5217,7 @@ pub fn decode_chunk_with(
     }
     let backend = Backend::from_u8(payload[0])?;
     let version = payload[1];
-    if !(CHUNK_VERSION_MIN..=CHUNK_VERSION).contains(&version) {
+    if !(CHUNK_VERSION_MIN..=CHUNK_VERSION_EXT).contains(&version) {
         return Err(Error::CorruptStream(format!(
             "chunk payload version {version} mismatch"
         )));
@@ -5157,6 +5265,18 @@ pub fn decode_chunk_with(
         m
     } else if version >= CHUNK_VERSION_HUFF {
         MODE_LIT_HUFF
+    } else {
+        0
+    };
+    let ext: u8 = if version >= CHUNK_VERSION_EXT {
+        let e = *p
+            .first()
+            .ok_or_else(|| Error::CorruptStream("missing ext byte".into()))?;
+        p = &p[1..];
+        if e & 3 > 2 || e & !EXT_KNOWN != 0 {
+            return Err(Error::CorruptStream("bad ext byte".into()));
+        }
+        e
     } else {
         0
     };
@@ -5306,7 +5426,17 @@ pub fn decode_chunk_with(
     }
     let mut flag_models: Vec<Model> = Vec::new();
     let mut flag_model_single: Option<Model> = None;
-    if flag_order1 {
+    let flag_ctx = ext & EXT_FLAG_CTX != 0;
+    if flag_ctx {
+        for _ in 0..FlagHist::N_CTX {
+            let (m, rest) = Model::read_split(p)?;
+            if m.alphabet != flags::N {
+                return Err(Error::CorruptStream("bad flag model alphabet".into()));
+            }
+            flag_models.push(m);
+            p = rest;
+        }
+    } else if flag_order1 {
         flag_models.reserve(flags::N);
         for _ in 0..flags::N {
             let (m, rest) = Model::read_split(p)?;
@@ -5406,7 +5536,25 @@ pub fn decode_chunk_with(
     let mut n_len_new = 0usize;
     let mut n_rep = 0usize;
     let mut n_off = 0usize;
-    if flag_order1 {
+    if flag_ctx {
+        let mut h = FlagHist::default();
+        for _ in 0..n_seq {
+            let f = flag_dec.decode(&flag_models[h.ctx()])?;
+            if f as usize >= flags::N {
+                return Err(Error::CorruptStream("flag out of range".into()));
+            }
+            match f {
+                flags::LIT => n_lit += 1,
+                flags::MATCH_NEW | flags::MATCH_LDM => {
+                    n_len_new += 1;
+                    n_off += 1;
+                }
+                _ => n_rep += 1,
+            }
+            flag_syms.push(f);
+            h.push(f);
+        }
+    } else if flag_order1 {
         let mut prev = 0usize;
         for _ in 0..n_seq {
             let f = flag_dec.decode(&flag_models[prev])?;
@@ -5518,7 +5666,9 @@ pub fn decode_chunk_with(
     // Every metadata decoder (lengths, offsets, repeats, extra bits) lives in one place:
     // nothing downstream of them reads the output, so they are the half that a producer can
     // run ahead of the literal/copy half. See `MetaState`.
-    let len_ctx = if version >= CHUNK_VERSION_MOVE4 {
+    let len_ctx = if version >= CHUNK_VERSION_EXT {
+        ext & 3
+    } else if version >= CHUNK_VERSION_MOVE4 {
         version - CHUNK_VERSION_MOVE4
     } else if version >= CHUNK_VERSION_FSE {
         0
@@ -6866,7 +7016,7 @@ mod tests {
             .compress_chunk(&data, &Dictionary::default(), Mode::Balanced, data.len())
             .unwrap();
         let mut bad = r.payload.clone();
-        bad[1] = CHUNK_VERSION + 1;
+        bad[1] = CHUNK_VERSION_EXT + 1;
         assert!(p.decompress_chunk(&bad, &Dictionary::default()).is_err());
     }
 

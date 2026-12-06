@@ -213,11 +213,13 @@ fn version_18_len_ctx_round_trips() {
     o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v18 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(
-        fresh[hlen + 1],
-        23,
-        "expected the v18-equivalent v23 context to win"
-    );
+    // v25 carries the length-context variant in the low ext bits instead.
+    let ctx = if fresh[hlen + 1] == 25 {
+        fresh[hlen + 3] & 3
+    } else {
+        fresh[hlen + 1] - 22
+    };
+    assert_eq!(ctx, 1, "expected the v18-equivalent v23 context to win");
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v18 re-decode");
     assert_eq!(
         back.as_slice(),
@@ -242,16 +244,42 @@ fn version_19_three_class_ctx_round_trips() {
     o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v19 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(
-        fresh[hlen + 1],
-        24,
-        "expected the v19-equivalent v24 context to win"
-    );
+    // v25 carries the length-context variant in the low ext bits instead.
+    let ctx = if fresh[hlen + 1] == 25 {
+        fresh[hlen + 3] & 3
+    } else {
+        fresh[hlen + 1] - 22
+    };
+    assert_eq!(ctx, 2, "expected the v19-equivalent v24 context to win");
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v19 re-decode");
     assert_eq!(
         back.as_slice(),
         want.as_slice(),
         "v19 fresh encode diverged"
+    );
+}
+
+/// v25balanced_owid1m.vdx pins chunk v25: the ext byte with the literal-run / flag-pair
+/// flag contexts. A fresh encode must still choose v25.
+#[test]
+fn version_25_flag_ctx_round_trips() {
+    let want = include_bytes!("data/fixture_owid1m.bin");
+    let file = include_bytes!("data/v25balanced_owid1m.vdx");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v25 golden diverged");
+
+    let mut o = CompressOptions::new(Mode::Balanced, 4);
+    o.threads = 1;
+    o.verify = false;
+    o.source_mtime = Some(0);
+    let (fresh, _) = compress(want, &o).expect("v25 encode");
+    let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
+    assert_eq!(fresh[hlen + 1], 25, "expected the v25 flag context to win");
+    let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v25 re-decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v25 fresh encode diverged"
     );
 }
 
