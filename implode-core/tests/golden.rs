@@ -289,6 +289,21 @@ fn version_21_block_fse_literals_still_decode() {
 /// readers must still accept it. Frozen with the last v1-writing encoder
 /// (balanced, `--dict none`); the payload is `fixture.bin`.
 #[test]
+fn x86ex_filter_file_still_decodes() {
+    // Filter tag 90 (`X86Ex`, flags CALL|RIP|TABLE): range-checked E8/E9 and
+    // RIP-relative conversion plus a delta-coded `.pdata`-style table, on a
+    // synthetic x64-like input (neutron, `--no-metadata`).
+    let file = include_bytes!("data/v24_x86ex_neutron.vdx");
+    let want = include_bytes!("data/fixture_x86ex.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("x86ex decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "x86ex round trip diverged"
+    );
+}
+
+#[test]
 fn container_v1_full_header_still_decodes() {
     let file = include_bytes!("data/container_v1_full.vdx");
     assert_eq!(&file[0..4], b"VDX1");
