@@ -10,10 +10,10 @@ used for streaming and seekable browsing.
 
 ![Full corpus size](docs/charts/full-corpus-size.svg)
 
-On our 22-file, ~190 MB corpus, **Neutron is 27,989,849 B** versus zstd -22's
-31,037,064 B and zstd -19's 31,184,456 B. It is **10.3 % smaller than -19**, **9.8 %
-smaller than -22**, and **faster than both** (109.2 s encode-only vs 110.8 s /
-350.5 s).
+On our 22-file, ~190 MB corpus, **Neutron is 24,300,554 B** versus zstd -22's
+31,003,512 B and zstd -19's 31,157,908 B. It is **22.0 % smaller than -19**, **21.6 %
+smaller than -22**, and **faster than both** (96.2 s encode-only vs 98.1 s /
+180.7 s; zstd 1.5.7 `-T12`, Ryzen 5 3600, 2026-12-06).
 
 ![Full corpus time](docs/charts/full-corpus-time.svg)
 
@@ -24,10 +24,10 @@ logs, CSVs, executables, and SQL.
 
 | mode | compressed | encode | what it is for |
 |---|---:|---:|---|
-| **Fast** | 35,396,932 B | 10.5 s | speed tier |
-| **Balanced** | 29,924,109 B | 23.7 s | middle tier; beats zstd -15 at equal time |
-| **Neutron** | **27,989,849 B** | 109.2 s | default; beats zstd -19/-22 on size |
-| **Hadron** | **24,723,405 B** | 663 s | no-time-budget maximum ratio; CM chunks decode at ~0.5 MB/s |
+| **Fast** | 35,767,345 B | 8.6 s | speed tier |
+| **Balanced** | 26,372,473 B | 26.1 s | middle tier; smaller than zstd -22 at 1/7 of its time |
+| **Neutron** | **24,300,554 B** | 96.2 s | default; ~22 % smaller than zstd -19/-22 |
+| **Hadron** | **23,316,377 B** | 622 s | no-time-budget maximum ratio; CM chunks decode at ~0.5 MB/s |
 
 ![Mode ladder](docs/charts/mode-ladder.svg)
 
@@ -40,8 +40,10 @@ logs, CSVs, executables, and SQL.
   context-indexed adaptive models (class, previous byte, order-2, mixed). The model
   rebuilds from the stream; there are no per-block literal tables to transmit.
 - **Content filters are part of the compressor.** CSV column-major transpose, log prefix
-  transforms, x86 BCJ, fixed-record handling, and quoted-CSV support turn layouts that
-  LZ cannot see into layouts it can. Each is trial-gated per chunk.
+  transforms, log line templates with timestamp deltas, per-column numeric deltas for
+  CSV, an x86/x64 address filter (calls, RIP-relative operands, `.pdata` tables),
+  fixed-record handling, and quoted-CSV support turn layouts that LZ cannot see into
+  layouts it can. Each is trial-gated per chunk.
 - **Long-range matching plus a large-window parse.** LDM reaches beyond the hash-chain
   window; the batch path keeps files in one chunk so history is not cut at 4–8 MiB.
 - **Separate effort tiers, one format.** Fast/Balanced/Neutron/Hadron select real
@@ -159,8 +161,8 @@ their default levels, no dictionary, zstd `-T12`. Sizes are deterministic; wall 
 are process wall and vary with host load. Full per-file data and history live in
 [BENCHMARKS.md](BENCHMARKS.md) and [SCORECARD.md](SCORECARD.md).
 
-The Hadron target is **20 % under zstd -22** (≤24,828,284 B): met at 24,723,405 B
-(−20.3 %). Hadron also tries the kzx context-mixing backend per chunk and keeps the
+The Hadron target is **20 % under zstd -22** (≤24,802,810 B): met at 23,316,377 B
+(−24.8 %). Hadron also tries the kzx context-mixing backend per chunk and keeps the
 smaller payload; CM chunks decode at roughly encode speed, so Hadron is for archives
 where size matters more than unpack time.
 ## License
