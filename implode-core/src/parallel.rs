@@ -1346,6 +1346,23 @@ pub fn trial_filter(
     total: usize,
     candidates: Vec<Filter>,
 ) -> Result<Filter> {
+    // Filter trials rank on the v24 coders, so v25 coding gains never flip a filter
+    // threshold (measured: they did on linux/mac logs).
+    crate::pipeline::generic::NO_EXT.with(|c| c.set(true));
+    let r = trial_filter_ext(engine, slice, dict, mode, level, total, candidates);
+    crate::pipeline::generic::NO_EXT.with(|c| c.set(false));
+    r
+}
+
+fn trial_filter_ext(
+    engine: &GenericTextBinaryPipeline,
+    slice: &[u8],
+    dict: &Dictionary,
+    mode: Mode,
+    level: u8,
+    total: usize,
+    candidates: Vec<Filter>,
+) -> Result<Filter> {
     let chosen = trial_filter_inner(engine, slice, dict, mode, level, total, candidates)?;
     let trace = std::env::var_os("IMPLODE_PREFIX_TRACE").is_some();
     if trace {
