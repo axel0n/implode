@@ -49,6 +49,7 @@ fn label(f: &Filter) -> String {
         Filter::WordToken => "word-token".to_string(),
         Filter::WordDict(words) => format!("word-dict-{}", words.len()),
         Filter::NumDelta(_, inner) => format!("num-delta-{}", label(inner)),
+        Filter::LogTemplate => "log-template".to_string(),
     }
 }
 

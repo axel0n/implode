@@ -1764,6 +1764,9 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
             if let Some(f) = crate::filters::prefix_split_gate(&split) {
                 candidates.push(Filter::Deint(Box::new(f)));
             }
+            if let Some(f) = crate::filters::log_template_gate(&split) {
+                candidates.push(Filter::Deint(Box::new(f)));
+            }
             if let Some(f) = crate::filters::indent_strip_gate(&split) {
                 candidates.push(Filter::Deint(Box::new(f)));
             }
@@ -1787,6 +1790,10 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         // 10-20% better than the column-major transpose on the T1 syslogs, so
         // it is the candidate the trial sees.
         if let Some(f) = crate::filters::prefix_split_gate(data) {
+            candidates.push(f);
+        }
+        // Log lines that repeat a few templates: ids + per-slot value streams.
+        if let Some(f) = crate::filters::log_template_gate(data) {
             candidates.push(f);
         }
         // Indentation is the text analogue of the log prefix: every line's
@@ -5291,6 +5298,8 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         Filter::NumDelta(_, inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
         Filter::WordToken | Filter::WordDict(_) => orig_len.saturating_mul(2).saturating_add(64),
+        // Per line: a <=10-digit id and its newline; the table at most doubles a line.
+        Filter::LogTemplate => orig_len.saturating_mul(16).saturating_add(64),
     }
 }
 
