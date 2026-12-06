@@ -389,3 +389,16 @@ fn num_delta_filter_file_still_decodes() {
         "tag 80 round trip diverged"
     );
 }
+
+/// Tags 150 (timestamp delta) + 151 (log template), stacked, on a synthetic log.
+#[test]
+fn ts_delta_log_template_file_still_decodes() {
+    let file = include_bytes!("data/v25neutron_tslog_200k.vdx");
+    let want = include_bytes!("data/fixture_log200k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("tag 150/151 decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "tag 150/151 round trip diverged"
+    );
+}

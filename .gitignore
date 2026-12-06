@@ -86,3 +86,6 @@ bench-cache/results.csv
 
 # Local-only trees: third-party game assets must never be committed
 /build/
+
+# Agent worktrees
+/.claude/

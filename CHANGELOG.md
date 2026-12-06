@@ -5,6 +5,18 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Compression (100-ideas run)
+
+Neutron on the 22-file suite: **27,984,903 -> 24,299,433 B (-13.17 %)**, no file larger,
+compress x0.944, decompress x1.020 (same machine, A/B). Kept ideas:
+- x86/x64 filter (tag 90): range-checked E8/E9, RIP-relative disp32 to absolute, `.pdata` delta. DLLs -10..-12 %.
+- CSV numeric column delta (tag 80) with per-column delta order. owid-co2 -31 %.
+- Flag-stream contexts from literal-run length (chunk v25 ext bit 5).
+- Count-adaptive literal model + sparse first context (chunk v25 ext bits 2-4).
+- Log template extraction (tag 151) with stacked timestamp delta (tag 150). Logs -10..-50 %.
+- Faster filter undo (CSV transpose, numeric delta, x86): decode speed back under the old baseline.
+Older files decode unchanged; files using the new tags/ext bits need this version.
+
 ### Format
 
 - **Container format 3.** The xxh64 checksum is seeded from a fixed quote
