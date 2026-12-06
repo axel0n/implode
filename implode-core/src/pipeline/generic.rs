@@ -5089,7 +5089,7 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
         // The plane split is length-preserving, so the inner bound stands.
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
         // Numeric delta never lengthens a field.
-        Filter::NumDelta(inner) => max_filtered_len(inner, orig_len),
+        Filter::NumDelta(_, inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
         Filter::WordToken | Filter::WordDict(_) => orig_len.saturating_mul(2).saturating_add(64),
     }
