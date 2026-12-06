@@ -1,29 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="940" height="294" viewBox="0 0 940 294" font-family="Inter, Segoe UI, sans-serif">
-<rect width="940" height="294" fill="white"/>
-<text x="28" y="38" font-size="24" font-weight="700" fill="#0f172a">And it encodes faster than zstd -19 and -22</text>
-<text x="28" y="64" font-size="14" fill="#64748b">Encode wall time, seconds. Lower is better.</text>
-<line x1="226.0" y1="80" x2="226.0" y2="270" stroke="#e2e8f0"/>
-<text x="226.0" y="288" font-size="11" text-anchor="middle" fill="#64748b">0.0</text>
-<line x1="350.8" y1="80" x2="350.8" y2="270" stroke="#e2e8f0"/>
-<text x="350.8" y="288" font-size="11" text-anchor="middle" fill="#64748b">134.4</text>
-<line x1="475.6" y1="80" x2="475.6" y2="270" stroke="#e2e8f0"/>
-<text x="475.6" y="288" font-size="11" text-anchor="middle" fill="#64748b">268.8</text>
-<line x1="600.4" y1="80" x2="600.4" y2="270" stroke="#e2e8f0"/>
-<text x="600.4" y="288" font-size="11" text-anchor="middle" fill="#64748b">403.2</text>
-<line x1="725.2" y1="80" x2="725.2" y2="270" stroke="#e2e8f0"/>
-<text x="725.2" y="288" font-size="11" text-anchor="middle" fill="#64748b">537.6</text>
-<line x1="850.0" y1="80" x2="850.0" y2="270" stroke="#e2e8f0"/>
-<text x="850.0" y="288" font-size="11" text-anchor="middle" fill="#64748b">672.0</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="336" viewBox="0 0 940 336" font-family="Inter, Segoe UI, sans-serif">
+<rect width="940" height="336" fill="white"/>
+<text x="28" y="38" font-size="24" font-weight="700" fill="#0f172a">And it encodes faster than all of them</text>
+<text x="28" y="64" font-size="14" fill="#64748b">Encode wall time for the 22 files, seconds. Lower is better.</text>
+<line x1="226.0" y1="80" x2="226.0" y2="312" stroke="#e2e8f0"/>
+<text x="226.0" y="330" font-size="11" text-anchor="middle" fill="#64748b">0.0</text>
+<line x1="350.8" y1="80" x2="350.8" y2="312" stroke="#e2e8f0"/>
+<text x="350.8" y="330" font-size="11" text-anchor="middle" fill="#64748b">91.0</text>
+<line x1="475.6" y1="80" x2="475.6" y2="312" stroke="#e2e8f0"/>
+<text x="475.6" y="330" font-size="11" text-anchor="middle" fill="#64748b">182.1</text>
+<line x1="600.4" y1="80" x2="600.4" y2="312" stroke="#e2e8f0"/>
+<text x="600.4" y="330" font-size="11" text-anchor="middle" fill="#64748b">273.1</text>
+<line x1="725.2" y1="80" x2="725.2" y2="312" stroke="#e2e8f0"/>
+<text x="725.2" y="330" font-size="11" text-anchor="middle" fill="#64748b">364.2</text>
+<line x1="850.0" y1="80" x2="850.0" y2="312" stroke="#e2e8f0"/>
+<text x="850.0" y="330" font-size="11" text-anchor="middle" fill="#64748b">455.2</text>
 <text x="210" y="112" font-size="14" text-anchor="end" fill="#0f172a">Neutron</text>
-<rect x="226" y="97" width="89.3" height="22" rx="4" fill="#16a34a"/>
-<text x="323.3" y="113" font-size="13" font-weight="600" fill="#0f172a">96.2</text>
+<rect x="226" y="97" width="131.9" height="22" rx="4" fill="#16a34a"/>
+<text x="365.9" y="113" font-size="13" font-weight="600" fill="#0f172a">96.2</text>
 <text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">zstd -19</text>
-<rect x="226" y="139" width="91.1" height="22" rx="4" fill="#f59e0b"/>
-<text x="325.1" y="155" font-size="13" font-weight="600" fill="#0f172a">98.1</text>
-<text x="210" y="196" font-size="14" text-anchor="end" fill="#0f172a">Hadron</text>
-<rect x="226" y="181" width="577.8" height="22" rx="4" fill="#0f7a37"/>
-<text x="811.8" y="197" font-size="13" font-weight="600" fill="#0f172a">622.2</text>
+<rect x="226" y="139" width="134.5" height="22" rx="4" fill="#f59e0b"/>
+<text x="368.5" y="155" font-size="13" font-weight="600" fill="#0f172a">98.1</text>
+<text x="210" y="196" font-size="14" text-anchor="end" fill="#0f172a">xz -9e</text>
+<rect x="226" y="181" width="225.6" height="22" rx="4" fill="#64748b"/>
+<text x="459.6" y="197" font-size="13" font-weight="600" fill="#0f172a">164.6</text>
 <text x="210" y="238" font-size="14" text-anchor="end" fill="#0f172a">zstd -22</text>
-<rect x="226" y="223" width="167.8" height="22" rx="4" fill="#c27606"/>
-<text x="401.8" y="239" font-size="13" font-weight="600" fill="#0f172a">180.7</text>
+<rect x="226" y="223" width="247.7" height="22" rx="4" fill="#c27606"/>
+<text x="481.7" y="239" font-size="13" font-weight="600" fill="#0f172a">180.7</text>
+<text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">Brotli 11</text>
+<rect x="226" y="265" width="577.8" height="22" rx="4" fill="#2563eb"/>
+<text x="811.8" y="281" font-size="13" font-weight="600" fill="#0f172a">421.5</text>
 </svg>

@@ -24,8 +24,8 @@
 <rect x="226" y="181" width="535.5" height="22" rx="4" fill="#64748b"/>
 <text x="769.5" y="197" font-size="13" font-weight="600" fill="#0f172a">28.9</text>
 <text x="210" y="238" font-size="14" text-anchor="end" fill="#0f172a">Brotli 11</text>
-<rect x="226" y="223" width="548.1" height="22" rx="4" fill="#2563eb"/>
-<text x="782.1" y="239" font-size="13" font-weight="600" fill="#0f172a">29.6</text>
+<rect x="226" y="223" width="543.8" height="22" rx="4" fill="#2563eb"/>
+<text x="777.8" y="239" font-size="13" font-weight="600" fill="#0f172a">29.3</text>
 <text x="210" y="280" font-size="14" text-anchor="end" fill="#0f172a">zstd -22</text>
 <rect x="226" y="265" width="574.9" height="22" rx="4" fill="#c27606"/>
 <text x="808.9" y="281" font-size="13" font-weight="600" fill="#0f172a">31.0</text>

@@ -13,7 +13,11 @@ used for streaming and seekable browsing.
 On our 22-file, ~190 MB corpus, **Neutron is 24,300,554 B** versus zstd -22's
 31,003,512 B and zstd -19's 31,157,908 B. It is **22.0 % smaller than -19**, **21.6 %
 smaller than -22**, and **faster than both** (96.2 s encode-only vs 98.1 s /
-180.7 s; zstd 1.5.7 `-T12`, Ryzen 5 3600, 2026-12-06).
+180.7 s; zstd 1.5.7 `-T12`, Ryzen 5 3600, 2026-12-06). The next-smallest rivals,
+xz -9e (28,878,252 B / 164.6 s) and Brotli 11 (29,325,996 B / 421.5 s), lose too: Neutron
+is 15.9 % and 17.1 % smaller than them and encodes faster.
+(xz 5.8.1 and Brotli 1.1.0 run single-threaded, their CLI default; Implode and zstd use 12
+threads.)
 
 ![Full corpus time](docs/charts/full-corpus-time.svg)
 
