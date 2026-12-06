@@ -259,12 +259,13 @@ fn version_19_three_class_ctx_round_trips() {
     );
 }
 
-/// v25balanced_owid1m.vdx pins chunk v25: the ext byte with the literal-run / flag-pair
-/// flag contexts. A fresh encode must still choose v25.
+/// v25balanced_github.vdx pins chunk v25: the ext byte (bit 5) with the literal-run /
+/// flag-pair flag contexts. A fresh encode must still choose them. (owid1m no longer
+/// does: the tag-80 numeric delta filter changes its token mix.)
 #[test]
 fn version_25_flag_ctx_round_trips() {
-    let want = include_bytes!("data/fixture_owid1m.bin");
-    let file = include_bytes!("data/v25balanced_owid1m.vdx");
+    let want = include_bytes!("data/fixture_github.json");
+    let file = include_bytes!("data/v25balanced_github.vdx");
     let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 decode");
     assert_eq!(back.as_slice(), want.as_slice(), "v25 golden diverged");
 
@@ -274,7 +275,12 @@ fn version_25_flag_ctx_round_trips() {
     o.source_mtime = Some(0);
     let (fresh, _) = compress(want, &o).expect("v25 encode");
     let hlen = u16::from_le_bytes([fresh[10], fresh[11]]) as usize;
-    assert_eq!(fresh[hlen + 1], 25, "expected the v25 flag context to win");
+    assert_eq!(fresh[hlen + 1], 25, "expected chunk v25");
+    assert_ne!(
+        fresh[hlen + 3] & 0x20,
+        0,
+        "expected the v25 flag context to win"
+    );
     let (back, _) = decompress(&fresh, &DecompressOptions::default()).expect("v25 re-decode");
     assert_eq!(
         back.as_slice(),
@@ -309,6 +315,30 @@ fn version_21_block_fse_literals_still_decode() {
         back.as_slice(),
         want.as_slice(),
         "v21 block FSE round trip diverged"
+    );
+}
+
+/// v25neutron_text256k.vdx pins chunk v25: the extension byte after the modes byte and
+/// the count-adaptive 3-mix literal model (`entropy::litmix::CountLit3`).
+#[test]
+fn version_25_count_literals_still_decode() {
+    let file = include_bytes!("data/v25neutron_text256k.vdx");
+    let want = include_bytes!("data/fixture_text256k.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 decode");
+    assert_eq!(back.as_slice(), want.as_slice(), "v25 round trip diverged");
+}
+
+/// v25sparse_owid1m.vdx: chunk v25 on CSV, where the count model's first context is
+/// chosen per chunk among class / sparse kinds (ext bits 3-4, lab idea 7).
+#[test]
+fn version_25_sparse_literals_still_decode() {
+    let file = include_bytes!("data/v25sparse_owid1m.vdx");
+    let want = include_bytes!("data/fixture_owid1m.bin");
+    let (back, _) = decompress(file, &DecompressOptions::default()).expect("v25 sparse decode");
+    assert_eq!(
+        back.as_slice(),
+        want.as_slice(),
+        "v25 sparse round trip diverged"
     );
 }
 

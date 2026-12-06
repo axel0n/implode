@@ -6,6 +6,7 @@
 
 pub mod fse;
 pub mod huffman;
+pub mod litmix;
 pub mod rans;
 pub mod rans64;
 pub mod rc;

@@ -106,6 +106,22 @@ impl RangeEncoder {
         }
     }
 
+    /// Encode one bit under an external `p` = P(0) in `1 << pbits` (not updated here).
+    #[inline(always)]
+    pub fn encode_bit_p(&mut self, p: u32, pbits: u32, bit: u32) {
+        let bound = (self.range >> pbits) * p;
+        if bit == 0 {
+            self.range = bound;
+        } else {
+            self.low += bound as u64;
+            self.range -= bound;
+        }
+        while self.range < TOP {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
     /// Flush and return the payload.
     pub fn finish(mut self) -> Vec<u8> {
         for _ in 0..5 {
@@ -162,6 +178,22 @@ impl<'a> RangeDecoder<'a> {
         self.code -= bound & mask;
         self.range = (bound & !mask) | ((self.range - bound) & mask);
         if self.range < TOP {
+            self.range <<= 8;
+            self.code = (self.code << 8) | self.next_byte();
+        }
+        bit
+    }
+
+    /// Decode one bit under an external `p` = P(0) in `1 << pbits` (not updated here).
+    #[inline(always)]
+    pub fn decode_bit_p(&mut self, p: u32, pbits: u32) -> u32 {
+        let bound = (self.range >> pbits) * p;
+        let bit = (self.code >= bound) as u32;
+        let mask = 0u32.wrapping_sub(bit);
+        self.code -= bound & mask;
+        self.range = (bound & !mask) | ((self.range - bound) & mask);
+        // `p` may be as extreme as 1/4096, so one byte of renormalization is not enough.
+        while self.range < TOP {
             self.range <<= 8;
             self.code = (self.code << 8) | self.next_byte();
         }
