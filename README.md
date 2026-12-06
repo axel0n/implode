@@ -10,12 +10,12 @@ used for streaming and seekable browsing.
 
 ![Full corpus size](docs/charts/full-corpus-size.svg)
 
-On our 22-file, ~190 MB corpus, **Neutron is 24,300,554 B** versus zstd -22's
-31,003,512 B and zstd -19's 31,157,908 B. It is **22.0 % smaller than -19**, **21.6 %
+On our 22-file, ~190 MB corpus, **Neutron is 24,243,690 B** versus zstd -22's
+31,003,512 B and zstd -19's 31,157,908 B. It is **22.2 % smaller than -19**, **21.8 %
 smaller than -22**, and **faster than both** (96.2 s encode-only vs 98.1 s /
 180.7 s; zstd 1.5.7 `-T12`, Ryzen 5 3600, 2026-12-06). The next-smallest rivals,
 xz -9e (28,878,252 B / 164.6 s) and Brotli 11 (29,325,996 B / 421.5 s), lose too: Neutron
-is 15.9 % and 17.1 % smaller than them and encodes faster.
+is 16.0 % and 17.3 % smaller than them and encodes faster.
 (xz 5.8.1 and Brotli 1.1.0 run single-threaded, their CLI default; Implode and zstd use 12
 threads.)
 
@@ -30,7 +30,7 @@ logs, CSVs, executables, and SQL.
 |---|---:|---:|---|
 | **Fast** | 35,767,345 B | 8.6 s | speed tier |
 | **Balanced** | 26,372,473 B | 26.1 s | middle tier; smaller than zstd -22 at 1/7 of its time |
-| **Neutron** | **24,300,554 B** | 96.2 s | default; ~22 % smaller than zstd -19/-22 |
+| **Neutron** | **24,243,690 B** | 96.2 s | default; ~22 % smaller than zstd -19/-22 |
 | **Hadron** | **23,316,377 B** | 622 s | no-time-budget maximum ratio; CM chunks decode at ~0.5 MB/s |
 
 ![Mode ladder](docs/charts/mode-ladder.svg)

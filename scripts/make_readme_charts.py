@@ -92,7 +92,7 @@ charts = {
         "22 files, 203.8 MB, shipped settings, no dictionary. Lower is better.",
         [
             ("Hadron", 23.316, GREEN_DARK),
-            ("Neutron", 24.301, GREEN),
+            ("Neutron", 24.244, GREEN),
             ("xz -9e", 28.878, GRAY),
             ("Brotli 11", 29.326, BLUE),
             ("zstd -22", 31.004, ORANGE_DARK),
@@ -119,7 +119,7 @@ charts = {
             ("exe", -18.0),
             ("sql", -12.5),
             ("text", -2.3),
-            ("fixed", +3.2),
+            ("fixed", -8.3),
             ("json", -4.3),
         ],
     ),
@@ -129,7 +129,7 @@ charts = {
         [
             ("Fast (8.6 s)", 35.767, GRAY),
             ("Balanced (26.1 s)", 26.372, BLUE),
-            ("Neutron (96 s)", 24.301, GREEN),
+            ("Neutron (96 s)", 24.244, GREEN),
             ("Hadron (622 s)", 23.316, GREEN_DARK),
         ],
     ),

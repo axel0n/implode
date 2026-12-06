@@ -22,8 +22,8 @@
 <rect x="491.7" y="249" width="15.3" height="20" rx="3" fill="#16a34a"/>
 <text x="483.7" y="264" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-2.3%</text>
 <text x="130" y="302" font-size="14" text-anchor="end" fill="#0f172a">fixed</text>
-<rect x="507.0" y="287" width="21.3" height="20" rx="3" fill="#dc2626"/>
-<text x="536.3" y="302" font-size="12" font-weight="600" text-anchor="start" fill="#0f172a">+3.2%</text>
+<rect x="451.8" y="287" width="55.2" height="20" rx="3" fill="#16a34a"/>
+<text x="443.8" y="302" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-8.3%</text>
 <text x="130" y="340" font-size="14" text-anchor="end" fill="#0f172a">json</text>
 <rect x="478.4" y="325" width="28.6" height="20" rx="3" fill="#16a34a"/>
 <text x="470.4" y="340" font-size="12" font-weight="600" text-anchor="end" fill="#0f172a">-4.3%</text>

@@ -18,8 +18,8 @@
 <rect x="226" y="97" width="432.4" height="22" rx="4" fill="#0f7a37"/>
 <text x="666.4" y="113" font-size="13" font-weight="600" fill="#0f172a">23.3</text>
 <text x="210" y="154" font-size="14" text-anchor="end" fill="#0f172a">Neutron</text>
-<rect x="226" y="139" width="450.6" height="22" rx="4" fill="#16a34a"/>
-<text x="684.6" y="155" font-size="13" font-weight="600" fill="#0f172a">24.3</text>
+<rect x="226" y="139" width="449.6" height="22" rx="4" fill="#16a34a"/>
+<text x="683.6" y="155" font-size="13" font-weight="600" fill="#0f172a">24.2</text>
 <text x="210" y="196" font-size="14" text-anchor="end" fill="#0f172a">xz -9e</text>
 <rect x="226" y="181" width="535.5" height="22" rx="4" fill="#64748b"/>
 <text x="769.5" y="197" font-size="13" font-weight="600" fill="#0f172a">28.9</text>
