@@ -39,7 +39,7 @@ fn label(f: &Filter) -> String {
         Filter::Deint(inner) => format!("deint-{}", label(inner)),
         Filter::CsvTranspose { rows, cols, .. } => format!("csv-{rows}-{cols}"),
         Filter::X86Bcj => "x86-bcj".to_string(),
-        Filter::X86Ex { flags, bits } => format!("x86ex-{flags}-{bits}"),
+        Filter::X86Ex { flags, bits, .. } => format!("x86ex-{flags}-{bits}"),
         Filter::PrefixTranspose { width, rows, .. } => format!("prefix-{width}-{rows}"),
         Filter::PrefixSplit { width, rows, .. } => format!("split-{width}-{rows}"),
         Filter::IndentStrip { rows, .. } => format!("indent-{rows}"),

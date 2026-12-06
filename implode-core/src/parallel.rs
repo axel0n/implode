@@ -1626,9 +1626,22 @@ fn trial_filter_inner(
         // offset zero: a first-64-KiB trial rejected git.elf even though the
         // full chunk saves 6%. Sample the middle for BCJ; the verdict is
         // still a real encode.
-        let sample = if matches!(candidate, Filter::X86Bcj | Filter::X86Ex { .. })
-            && slice.len() > 4 * FILTER_TRIAL_SAMPLE
+        // A function table is the part the code scan cannot price: sample it.
+        let sample = if let Filter::X86Ex {
+            flags, tab, tab_n, ..
+        } = &candidate
         {
+            if flags & crate::filters::X86_TABLE != 0 && *tab_n as usize * 12 >= FILTER_TRIAL_SAMPLE
+            {
+                let start = (*tab as usize).min(slice.len() - FILTER_TRIAL_SAMPLE);
+                &slice[start..start + FILTER_TRIAL_SAMPLE]
+            } else if slice.len() > 4 * FILTER_TRIAL_SAMPLE {
+                let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
+                &slice[mid..mid + FILTER_TRIAL_SAMPLE]
+            } else {
+                &slice[..slice.len().min(FILTER_TRIAL_SAMPLE)]
+            }
+        } else if matches!(candidate, Filter::X86Bcj) && slice.len() > 4 * FILTER_TRIAL_SAMPLE {
             let mid = (slice.len() - FILTER_TRIAL_SAMPLE) / 2;
             &slice[mid..mid + FILTER_TRIAL_SAMPLE]
         } else {
@@ -1884,6 +1897,25 @@ fn rebuild_for_sample(f: &Filter, sample: &[u8]) -> Filter {
             head: *head,
             padded: std::sync::Arc::new(Vec::new()),
         },
+        // The table offset is chunk-relative: find it again in the sample.
+        Filter::X86Ex { flags, bits, .. } => {
+            let code = flags & !crate::filters::X86_TABLE;
+            match crate::filters::find_func_table(sample) {
+                Some((tab, tab_n)) => Filter::X86Ex {
+                    flags: code | crate::filters::X86_TABLE,
+                    bits: *bits,
+                    tab,
+                    tab_n,
+                },
+                None if code != 0 => Filter::X86Ex {
+                    flags: code,
+                    bits: *bits,
+                    tab: 0,
+                    tab_n: 0,
+                },
+                None => Filter::None,
+            }
+        }
         other => other.clone(),
     }
 }

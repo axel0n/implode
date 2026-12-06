@@ -183,13 +183,22 @@ pub enum Filter {
     /// operand kinds (see the `X86_*` constants); an operand is converted only
     /// when it sign-extends from `bits` bits, so data bytes that merely look
     /// like an opcode are mostly left alone. See [`x86_ex`].
-    X86Ex { flags: u8, bits: u8 },
+    /// With [`X86_TABLE`], `tab_n` 12-byte function-table records start at
+    /// `tab` (see [`find_func_table`]); the code scan skips them.
+    X86Ex {
+        flags: u8,
+        bits: u8,
+        tab: u32,
+        tab_n: u32,
+    },
 }
 
 /// [`Filter::X86Ex`] flag: E8/E9 call/jmp rel32.
 pub const X86_CALL: u8 = 1;
 /// [`Filter::X86Ex`] flag: x64 RIP-relative `[rip+disp32]` memory operands.
 pub const X86_RIP: u8 = 2;
+/// [`Filter::X86Ex`] flag: delta-code a sorted `.pdata`-style function table.
+pub const X86_TABLE: u8 = 4;
 
 impl Filter {
     /// Is this the identity transform?
@@ -331,7 +340,12 @@ impl Filter {
             Filter::PrefixSplit { width, .. } => apply_prefix_split(data, *width as usize),
             Filter::WordToken => apply_word_token(data),
             Filter::WordDict(words) => apply_word_dict(data, words),
-            Filter::X86Ex { flags, bits } => x86_ex(data, *flags, *bits, true),
+            Filter::X86Ex {
+                flags,
+                bits,
+                tab,
+                tab_n,
+            } => x86_ex(data, *flags, *bits, *tab as usize, *tab_n as usize, true),
         }
     }
 
@@ -414,7 +428,24 @@ impl Filter {
             ),
             Filter::WordToken => undo_word_token(data),
             Filter::WordDict(words) => undo_word_dict(data, words),
-            Filter::X86Ex { flags, bits } => Ok(x86_ex(data, *flags, *bits, false)),
+            Filter::X86Ex {
+                flags,
+                bits,
+                tab,
+                tab_n,
+            } => {
+                if *flags & X86_TABLE != 0 && *tab as usize + 12 * *tab_n as usize > data.len() {
+                    return Err(crate::format_err("x86 function table outside chunk"));
+                }
+                Ok(x86_ex(
+                    data,
+                    *flags,
+                    *bits,
+                    *tab as usize,
+                    *tab_n as usize,
+                    false,
+                ))
+            }
         }
     }
 }
@@ -530,10 +561,19 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
                 out.extend_from_slice(w);
             }
         }
-        Filter::X86Ex { flags, bits } => {
+        Filter::X86Ex {
+            flags,
+            bits,
+            tab,
+            tab_n,
+        } => {
             out.push(90);
             out.push(*flags);
             out.push(*bits);
+            if flags & X86_TABLE != 0 {
+                put_u32_varint(out, *tab);
+                put_u32_varint(out, *tab_n);
+            }
         }
     }
 }
@@ -793,12 +833,23 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
             if b.len() < 3 || b[1] == 0 || !(8..=32).contains(&b[2]) {
                 return Err(crate::format_err("x86 filter header out of range"));
             }
+            let mut i = 3usize;
+            let (mut tab, mut tab_n) = (0, 0);
+            if b[1] & X86_TABLE != 0 {
+                tab = get_u32_varint(b, &mut i, "x86 table start")?;
+                tab_n = get_u32_varint(b, &mut i, "x86 table count")?;
+                if tab_n == 0 || tab_n > 1 << 26 {
+                    return Err(crate::format_err("x86 table count out of range"));
+                }
+            }
             Ok((
                 Filter::X86Ex {
                     flags: b[1],
                     bits: b[2],
+                    tab,
+                    tab_n,
                 },
-                &b[3..],
+                &b[i..],
             ))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
@@ -2344,9 +2395,20 @@ pub fn x86_bcj_gate(data: &[u8]) -> Option<Filter> {
     if data.len() < 4096 {
         return None;
     }
+    let table = find_func_table(data);
+    let with_table = |flags: u8| {
+        let (tab, tab_n) = table.unwrap_or((0, 0));
+        let flags = flags | if table.is_some() { X86_TABLE } else { 0 };
+        (flags != 0).then_some(Filter::X86Ex {
+            flags,
+            bits: 26,
+            tab,
+            tab_n,
+        })
+    };
     let magic = data.starts_with(b"\x7fELF") || data.starts_with(b"MZ");
     if magic {
-        return Some(X86_EX_DEFAULT);
+        return with_table(X86_CALL | X86_RIP);
     }
     let sample = &data[..data.len().min(64 << 10)];
     let mut branches = 0usize;
@@ -2360,9 +2422,9 @@ pub fn x86_bcj_gate(data: &[u8]) -> Option<Filter> {
         }
     }
     if branches * 1000 >= sample.len() * 9 {
-        Some(X86_EX_DEFAULT)
+        with_table(X86_CALL | X86_RIP)
     } else {
-        None
+        with_table(0)
     }
 }
 
@@ -2423,12 +2485,6 @@ pub fn record_transpose_gate(data: &[u8]) -> Option<Filter> {
     None
 }
 
-/// What the x86 gate proposes.
-const X86_EX_DEFAULT: Filter = Filter::X86Ex {
-    flags: X86_CALL | X86_RIP,
-    bits: 26,
-};
-
 /// Range-checked x86 address conversion, both directions (`enc` adds the
 /// position, decode subtracts it).
 ///
@@ -2440,9 +2496,16 @@ const X86_EX_DEFAULT: Filter = Filter::X86Ex {
 /// walk the same windows. An operand converts only when it sign-extends from
 /// `bits` bits; the result is reduced mod `2^bits` and sign-extended again, so
 /// the converted value passes the same test (a bijection on that set).
-fn x86_ex(data: &[u8], flags: u8, bits: u8, enc: bool) -> Vec<u8> {
+fn x86_ex(data: &[u8], flags: u8, bits: u8, tab: usize, tab_n: usize, enc: bool) -> Vec<u8> {
     let mut out = data.to_vec();
     let n = out.len();
+    // The table region is outside every code window: no window may overlap it.
+    let (tab, tab_end) = if flags & X86_TABLE != 0 && tab + 12 * tab_n <= n {
+        func_table(&mut out, tab, tab_n, enc);
+        (tab, tab + 12 * tab_n)
+    } else {
+        (n, n)
+    };
     let sh = 32 - bits as u32;
     let fits = |v: u32| (((v << sh) as i32) >> sh) as u32 == v;
     let mut i = 0usize;
@@ -2455,7 +2518,11 @@ fn x86_ex(data: &[u8], flags: u8, bits: u8, enc: bool) -> Vec<u8> {
         } else {
             0
         };
-        if head == 0 || i + head + 4 > n {
+        if i >= tab && i < tab_end {
+            i = tab_end;
+            continue;
+        }
+        if head == 0 || i + head + 4 > n || (i < tab && i + head + 4 > tab) {
             i += 1;
             continue;
         }
@@ -2474,6 +2541,68 @@ fn x86_ex(data: &[u8], flags: u8, bits: u8, enc: bool) -> Vec<u8> {
         i = o + 4;
     }
     out
+}
+
+/// Find the longest run of 12-byte `(begin, end, unwind)` RVA records that is
+/// sorted and non-overlapping (the PE `.pdata` exception table), as
+/// `(start, count)`. Records start 4-aligned in a chunk because sections are
+/// file-aligned and chunks 64 KiB-aligned.
+pub fn find_func_table(data: &[u8]) -> Option<(u32, u32)> {
+    const MIN_RECORDS: usize = 256;
+    let rd = |p: usize| u32::from_le_bytes([data[p], data[p + 1], data[p + 2], data[p + 3]]);
+    let ok = |p: usize| {
+        let (b, e) = (rd(p), rd(p + 4));
+        b < e && e - b < 1 << 20 && rd(p + 8) != 0
+    };
+    let mut best = (0usize, 0usize);
+    for phase in [0usize, 4, 8] {
+        let mut p = phase;
+        let mut run_start = p;
+        let mut run = 0usize;
+        while p + 12 <= data.len() {
+            let chained = run > 0 && {
+                let prev_e = rd(p - 8);
+                let b = rd(p);
+                b >= prev_e && b - prev_e < 1 << 16
+            };
+            if ok(p) && (run == 0 || chained) {
+                if run == 0 {
+                    run_start = p;
+                }
+                run += 1;
+            } else if ok(p) {
+                run_start = p;
+                run = 1;
+            } else {
+                run = 0;
+            }
+            if run > best.1 {
+                best = (run_start, run);
+            }
+            p += 12;
+        }
+    }
+    (best.1 >= MIN_RECORDS).then_some((best.0 as u32, best.1 as u32))
+}
+
+/// `begin -= previous end`, `end -= begin` over the table; `unwind` stays.
+fn func_table(data: &mut [u8], start: usize, count: usize, enc: bool) {
+    let mut prev_e = 0u32;
+    for k in 0..count {
+        let p = start + 12 * k;
+        let rd = |q: usize, d: &[u8]| u32::from_le_bytes([d[q], d[q + 1], d[q + 2], d[q + 3]]);
+        let (b, e) = (rd(p, data), rd(p + 4, data));
+        let (nb, ne, end) = if enc {
+            (b.wrapping_sub(prev_e), e.wrapping_sub(b), e)
+        } else {
+            let b = b.wrapping_add(prev_e);
+            let e = e.wrapping_add(b);
+            (b, e, e)
+        };
+        data[p..p + 4].copy_from_slice(&nb.to_le_bytes());
+        data[p + 4..p + 8].copy_from_slice(&ne.to_le_bytes());
+        prev_e = end;
+    }
 }
 
 /// Length of the opcode bytes before a `[rip+disp32]` operand at `p[0]`, or 0.
@@ -2790,7 +2919,12 @@ mod tests {
             .collect();
         for flags in 1..=3u8 {
             for bits in [8u8, 24, 26, 32] {
-                let f = Filter::X86Ex { flags, bits };
+                let f = Filter::X86Ex {
+                    flags,
+                    bits,
+                    tab: 0,
+                    tab_n: 0,
+                };
                 let t = f.apply(&data);
                 assert_eq!(f.undo(&t).unwrap(), data, "flags {flags} bits {bits}");
                 let mut h = Vec::new();
@@ -2798,6 +2932,30 @@ mod tests {
                 assert_eq!(read_filter_header(&h).unwrap().0, f);
             }
         }
+    }
+
+    #[test]
+    fn x86_function_table_is_found_and_round_trips() {
+        let mut data = vec![0x90u8; 5000];
+        let mut pos = 0x1000u32;
+        for k in 0..400u32 {
+            let len = 20 + (k * 37) % 300;
+            for v in [pos, pos + len, 0x50000 + 8 * k] {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+            pos += len + 4;
+        }
+        data.extend_from_slice(&[0xE8, 1, 2, 3, 0, 0xFF, 0x15, 9, 9, 9, 9]);
+        data.extend_from_slice(&[0u8; 3000]);
+        assert_eq!(find_func_table(&data), Some((5000, 400)));
+        let f = x86_bcj_gate(&data).unwrap();
+        let t = f.apply(&data);
+        assert_ne!(t, data);
+        assert_eq!(f.undo(&t).unwrap(), data);
+        let mut h = Vec::new();
+        write_filter_header(&f, &mut h);
+        assert_eq!(read_filter_header(&h).unwrap().0, f);
+        assert!(f.undo(&t[..5000]).is_err());
     }
 
     #[test]
