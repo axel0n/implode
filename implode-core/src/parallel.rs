@@ -1727,6 +1727,16 @@ fn trial_filter_inner(
         return Ok(Filter::None);
     }
     ranked.sort_by_key(|(n, _)| *n);
+    // NumDelta(csv) only refines the plain CSV transpose and differs from it by a
+    // few %, so the sample decides between them; the full-chunk tie-break below
+    // would otherwise encode the whole chunk twice for one header bit (iem 4.7x).
+    let csv_like = |f: &Filter| matches!(f, Filter::CsvTranspose { .. } | Filter::NumDelta(..));
+    let mut seen_csv = false;
+    ranked.retain(|(_, f)| {
+        let keep = !(csv_like(f) && seen_csv);
+        seen_csv |= csv_like(f);
+        keep
+    });
     // A sample cannot rank transforms whose gain grows with input size (the
     // prefix transpose gains with every extra line, EvenOdd does not). When
     // the sample score is close, settle it on the real chunk: linux picks
@@ -1874,6 +1884,7 @@ fn rebuild_for_sample(f: &Filter, sample: &[u8]) -> Filter {
         Filter::CsvTranspose { .. } => {
             crate::filters::csv_transpose_gate(sample).unwrap_or_else(|| f.clone())
         }
+        Filter::NumDelta(..) => crate::filters::num_delta_gate(sample).unwrap_or_else(|| f.clone()),
         Filter::PrefixTranspose { width, .. } => {
             crate::filters::prefix_filter_for(sample, *width).unwrap_or_else(|| f.clone())
         }

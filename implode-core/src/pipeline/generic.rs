@@ -1709,6 +1709,9 @@ impl crate::pipeline::ContentPipeline for GenericTextBinaryPipeline {
         // is still the verdict; this gate only supplies a candidate.
         if let Some(f) = crate::filters::csv_transpose_gate(data) {
             candidates.push(f);
+            if let Some(f) = crate::filters::num_delta_gate(data) {
+                candidates.push(f);
+            }
         }
         // Line-oriented data (logs, records) hides a fixed-width prefix at a
         // different offset on every line. Moving that prefix into its own
@@ -5086,6 +5089,8 @@ fn max_filtered_len(filter: &Filter, orig_len: usize) -> usize {
             .saturating_add(64),
         // The plane split is length-preserving, so the inner bound stands.
         Filter::Deint(inner) => max_filtered_len(inner, orig_len),
+        // Numeric delta never lengthens a field.
+        Filter::NumDelta(_, inner) => max_filtered_len(inner, orig_len),
         // A literal NUL expands to two bytes; normal text cannot expand.
         Filter::WordToken | Filter::WordDict(_) => orig_len.saturating_mul(2).saturating_add(64),
     }

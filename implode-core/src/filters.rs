@@ -191,6 +191,10 @@ pub enum Filter {
         tab: u32,
         tab_n: u32,
     },
+    /// Row-to-row numeric delta per CSV column, then `inner` (tag 80). The
+    /// bytes are the per-column delta order (0 off, 1 first, 2 second; columns
+    /// past the end use 1). See [`apply_num_delta`].
+    NumDelta(std::sync::Arc<Vec<u8>>, Box<Filter>),
 }
 
 /// [`Filter::X86Ex`] flag: E8/E9 call/jmp rel32.
@@ -228,6 +232,7 @@ impl Filter {
             Filter::WordToken => 0,
             Filter::WordDict(_) => 0,
             Filter::X86Ex { .. } => 0,
+            Filter::NumDelta(..) => 0,
         }
     }
 
@@ -266,6 +271,8 @@ impl Filter {
             Filter::WordDict(_) => 0,
             // Tag 90; same.
             Filter::X86Ex { .. } => 0,
+            // Tag 80; same.
+            Filter::NumDelta(..) => 0,
         }
     }
 
@@ -346,6 +353,7 @@ impl Filter {
                 tab,
                 tab_n,
             } => x86_ex(data, *flags, *bits, *tab as usize, *tab_n as usize, true),
+            Filter::NumDelta(modes, inner) => inner.apply(&apply_num_delta(data, modes)),
         }
     }
 
@@ -446,6 +454,7 @@ impl Filter {
                     false,
                 ))
             }
+            Filter::NumDelta(modes, inner) => undo_num_delta(&inner.undo(data)?, modes),
         }
     }
 }
@@ -574,6 +583,12 @@ pub fn write_filter_header(f: &Filter, out: &mut Vec<u8>) {
                 put_u32_varint(out, *tab);
                 put_u32_varint(out, *tab_n);
             }
+        }
+        Filter::NumDelta(modes, inner) => {
+            out.push(80);
+            put_u32_varint(out, modes.len() as u32);
+            out.extend_from_slice(modes);
+            write_filter_header(inner, out);
         }
     }
 }
@@ -850,6 +865,19 @@ fn read_filter_header_at(b: &[u8], depth: u32) -> crate::Result<(Filter, &[u8])>
                     tab_n,
                 },
                 &b[i..],
+            ))
+        }
+        80 => {
+            let mut i = 1usize;
+            let n = get_u32_varint(b, &mut i, "num-delta columns")? as usize;
+            if n > 512 || i + n > b.len() || b[i..i + n].iter().any(|&m| m > 2) {
+                return Err(crate::format_err("num-delta modes out of range"));
+            }
+            let modes = b[i..i + n].to_vec();
+            let (inner, rest) = read_filter_header_at(&b[i + n..], depth + 1)?;
+            Ok((
+                Filter::NumDelta(std::sync::Arc::new(modes), Box::new(inner)),
+                rest,
             ))
         }
         other => Err(crate::format_err(format!("unknown filter tag {other}"))),
@@ -2731,9 +2759,342 @@ pub fn best_delta_distance(data: &[u8], candidates: &[usize]) -> usize {
     best
 }
 
+/// Marker that starts a delta-coded number field (see [`Filter::NumDelta`]).
+const NUM_DELTA_MARK: u8 = 0x01;
+
+/// Parse a canonical decimal `-?D+(.D+)?` into (mantissa, decimals).
+/// Canonical means [`fmt_num`] gives the same bytes back: no leading zero
+/// unless the integer part is exactly `0`, no `-0`, at most 18 bytes.
+#[inline]
+fn parse_num(f: &[u8]) -> Option<(i64, u8)> {
+    let (neg, body) = match f.first() {
+        Some(b'-') => (true, &f[1..]),
+        _ => (false, f),
+    };
+    if body.is_empty() || body.len() > 18 || (body[0] == b'0' && body.len() > 1 && body[1] != b'.')
+    {
+        return None;
+    }
+    let mut m: i64 = 0;
+    let mut dot = usize::MAX;
+    for (i, &c) in body.iter().enumerate() {
+        let v = c.wrapping_sub(b'0');
+        if v < 10 {
+            m = m * 10 + v as i64;
+        } else if c == b'.' && dot == usize::MAX && i > 0 {
+            dot = i;
+        } else {
+            return None;
+        }
+    }
+    let d = if dot == usize::MAX {
+        0
+    } else if dot + 1 == body.len() {
+        return None;
+    } else {
+        (body.len() - dot - 1) as u8
+    };
+    if neg && m == 0 {
+        return None;
+    }
+    Some((if neg { -m } else { m }, d))
+}
+
+/// Inverse of [`parse_num`] for canonical pairs.
+#[inline]
+fn fmt_num(m: i64, d: u8, out: &mut Vec<u8>) {
+    if m < 0 {
+        out.push(b'-');
+    }
+    let mut v = m.unsigned_abs();
+    let mut buf = [b'0'; 24];
+    let mut i = buf.len();
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    // At least d+1 digits so the integer part is never empty.
+    i = i.min(buf.len() - d as usize - 1);
+    let cut = buf.len() - d as usize;
+    out.extend_from_slice(&buf[i..cut]);
+    if d > 0 {
+        out.push(b'.');
+        out.extend_from_slice(&buf[cut..]);
+    }
+}
+
+#[inline]
+fn fmt_int(v: i64, out: &mut Vec<u8>) {
+    fmt_num(v, 0, out);
+}
+
+/// Body bounds of a CSV field: a trailing CR and one pair of wrapping quotes
+/// are outside it, so a quoted number is still a number. Both sides use this,
+/// so it only needs to be deterministic, not a real CSV parser.
+#[inline]
+fn field_parts(f: &[u8]) -> (usize, usize) {
+    let mut end = f.len();
+    if end > 0 && f[end - 1] == b'\r' {
+        end -= 1;
+    }
+    if end >= 2 && f[0] == b'"' && f[end - 1] == b'"' {
+        (1, end - 1)
+    } else {
+        (0, end)
+    }
+}
+
+/// End of the field starting at `i`: the next `,` or `\n`, or the input end.
+#[inline]
+fn field_end(data: &[u8], i: usize) -> usize {
+    data[i..]
+        .iter()
+        .position(|&b| b == b',' || b == b'\n')
+        .map_or(data.len(), |p| i + p)
+}
+
+/// Row-to-row numeric delta per CSV column (idea 41). Every field that is a
+/// canonical number with the same decimal count as the last number in its
+/// column becomes `MARK delta` when that is not longer. Columns are counted
+/// by commas per line, so a partial first line only shifts its own columns;
+/// the decoder walks the same lines and rebuilds the same state.
+fn apply_num_delta(data: &[u8], modes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut prev: Vec<Option<(i64, u8)>> = Vec::new();
+    // Last coded delta per column, the base of a second-order delta (idea 50).
+    let mut prevd: Vec<Option<i64>> = Vec::new();
+    let mut tmp = Vec::with_capacity(24);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i <= data.len() {
+        let e = field_end(data, i);
+        let f = &data[i..e];
+        if prev.len() <= j {
+            prev.resize(j + 1, None);
+            prevd.resize(j + 1, None);
+        }
+        let mode = modes.get(j).copied().unwrap_or(1);
+        let (a, b) = field_parts(f);
+        let mut coded = false;
+        if let Some((m, d)) = parse_num(&f[a..b]) {
+            if let Some((pm, pd)) = prev[j].replace((m, d)) {
+                if pd == d && mode > 0 {
+                    let dl = m - pm;
+                    let v = match prevd[j] {
+                        Some(p) if mode == 2 => dl - p,
+                        _ => dl,
+                    };
+                    tmp.clear();
+                    tmp.push(NUM_DELTA_MARK);
+                    fmt_int(v, &mut tmp);
+                    if tmp.len() <= b - a {
+                        prevd[j] = Some(dl);
+                        out.extend_from_slice(&f[..a]);
+                        out.extend_from_slice(&tmp);
+                        out.extend_from_slice(&f[b..]);
+                        coded = true;
+                    }
+                }
+            }
+        }
+        if !coded {
+            prevd[j] = None;
+            out.extend_from_slice(f);
+        }
+        if e == data.len() {
+            break;
+        }
+        out.push(data[e]);
+        j = if data[e] == b'\n' { 0 } else { j + 1 };
+        i = e + 1;
+    }
+    out
+}
+
+/// Exact inverse of [`apply_num_delta`]; corrupt deltas are errors.
+fn undo_num_delta(data: &[u8], modes: &[u8]) -> crate::Result<Vec<u8>> {
+    let bad = || crate::format_err("corrupt numeric delta");
+    let mut out = Vec::with_capacity(data.len() + data.len() / 2);
+    let mut prev: Vec<Option<(i64, u8)>> = Vec::new();
+    let mut prevd: Vec<Option<i64>> = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i <= data.len() {
+        let e = field_end(data, i);
+        let f = &data[i..e];
+        if prev.len() <= j {
+            prev.resize(j + 1, None);
+            prevd.resize(j + 1, None);
+        }
+        let (a, b) = field_parts(f);
+        let body = &f[a..b];
+        if body.first() == Some(&NUM_DELTA_MARK) {
+            let Some((v, 0)) = parse_num(&body[1..]) else {
+                return Err(bad());
+            };
+            let dl = match prevd[j] {
+                Some(p) if modes.get(j).copied().unwrap_or(1) == 2 => {
+                    v.checked_add(p).ok_or_else(bad)?
+                }
+                _ => v,
+            };
+            prevd[j] = Some(dl);
+            let (pm, pd) = prev[j].ok_or_else(bad)?;
+            let m = pm.checked_add(dl).ok_or_else(bad)?;
+            if m.unsigned_abs() >= 1_000_000_000_000_000_000 {
+                return Err(bad());
+            }
+            prev[j] = Some((m, pd));
+            out.extend_from_slice(&f[..a]);
+            fmt_num(m, pd, &mut out);
+            out.extend_from_slice(&f[b..]);
+        } else {
+            prevd[j] = None;
+            if let Some(p) = parse_num(body) {
+                prev[j] = Some(p);
+            }
+            out.extend_from_slice(f);
+        }
+        if e == data.len() {
+            break;
+        }
+        out.push(data[e]);
+        j = if data[e] == b'\n' { 0 } else { j + 1 };
+        i = e + 1;
+    }
+    Ok(out)
+}
+
+/// Order-1 byte entropy in bits, the cost proxy [`choose_num_modes`] ranks
+/// column codings by. `pair` is a reusable 64K scratch table.
+fn order1_bits(s: &[u8], pair: &mut [u32], ctx: &mut [u32; 256]) -> f64 {
+    pair.fill(0);
+    ctx.fill(0);
+    for w in s.windows(2) {
+        pair[(w[0] as usize) << 8 | w[1] as usize] += 1;
+        ctx[w[0] as usize] += 1;
+    }
+    let mut bits = 0.0;
+    for (k, &n) in pair.iter().enumerate() {
+        if n > 0 {
+            bits -= n as f64 * (n as f64 / ctx[k >> 8] as f64).log2();
+        }
+    }
+    bits
+}
+
+/// Per-column delta order (idea 50): code a sample with every order and keep,
+/// per column, the order whose fields have the lowest order-1 entropy.
+fn choose_num_modes(data: &[u8]) -> Vec<u8> {
+    const SAMPLE: usize = 1 << 20;
+    let sample = &data[..data.len().min(SAMPLE)];
+    let mut cols: Vec<[Vec<u8>; 3]> = Vec::new();
+    for mode in 0..3u8 {
+        let coded = if mode == 0 {
+            sample.to_vec()
+        } else {
+            apply_num_delta(sample, &[mode; 512])
+        };
+        let (mut i, mut j) = (0usize, 0usize);
+        while i <= coded.len() {
+            let e = field_end(&coded, i);
+            if cols.len() <= j {
+                cols.resize_with(j + 1, Default::default);
+            }
+            let c = &mut cols[j][mode as usize];
+            c.extend_from_slice(&coded[i..e]);
+            c.push(b',');
+            if e == coded.len() {
+                break;
+            }
+            j = if coded[e] == b'\n' { 0 } else { j + 1 };
+            i = e + 1;
+        }
+    }
+    let mut pair = vec![0u32; 1 << 16];
+    let mut ctx = [0u32; 256];
+    let mut modes: Vec<u8> = cols
+        .iter()
+        .map(|c| {
+            let cost: Vec<f64> = c
+                .iter()
+                .map(|s| order1_bits(s, &mut pair, &mut ctx))
+                .collect();
+            (0..3u8)
+                .min_by(|&a, &b| cost[a as usize].total_cmp(&cost[b as usize]))
+                .unwrap_or(1)
+        })
+        .collect();
+    modes.truncate(512);
+    modes
+}
+
+/// Candidate: numeric column delta under a CSV transpose. Needs a CSV the
+/// transpose gate accepts and no marker byte in the chunk.
+pub fn num_delta_gate(data: &[u8]) -> Option<Filter> {
+    if data.contains(&NUM_DELTA_MARK) {
+        return None;
+    }
+    csv_transpose_gate(data)?;
+    let modes = choose_num_modes(data);
+    let inner = csv_transpose_gate(&apply_num_delta(data, &modes))?;
+    Some(Filter::NumDelta(
+        std::sync::Arc::new(modes),
+        Box::new(inner),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn num_delta_round_trips_and_rejects_corruption() {
+        let data =
+            b"x,1.5,\"7\",a\r\n2,1.75,\"9\",-0.5\r\n3,1.80,\"10\",0.25\r\n4,,\"-3\",007\n5,9";
+        let t = apply_num_delta(data, &[]);
+        assert!(t.contains(&NUM_DELTA_MARK));
+        assert_eq!(undo_num_delta(&t, &[]).unwrap(), data);
+        for v in ["0", "-0", "0.0", "-0.5", "12.300", "01", "1.", ".5", "-"] {
+            let p = parse_num(v.as_bytes());
+            if let Some((m, d)) = p {
+                let mut o = Vec::new();
+                fmt_num(m, d, &mut o);
+                assert_eq!(o, v.as_bytes());
+            }
+        }
+        assert!(undo_num_delta(b"\x011", &[]).is_err());
+        assert!(undo_num_delta(b"5\n\x01x", &[]).is_err());
+        assert!(undo_num_delta(b"999999999999999999\n\x019", &[]).is_err());
+        // Pseudo-random fields: every shape must round-trip exactly.
+        let parts: [&[u8]; 14] = [
+            b"0",
+            b"-0",
+            b"7",
+            b"-12",
+            b"0.5",
+            b"-0.25",
+            b"10.000",
+            b"007",
+            b"1.",
+            b"\"3\"",
+            b"",
+            b"999999999999999999",
+            b"-99999999999999999.9",
+            b"x",
+        ];
+        let mut s = 12345u32;
+        let mut data = Vec::new();
+        for _ in 0..4000 {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            data.extend_from_slice(parts[(s >> 16) as usize % parts.len()]);
+            data.push(b",,\n"[(s >> 8) as usize % 3]);
+        }
+        for modes in [&[][..], &[0, 1, 2], &[2, 2, 2, 0, 2]] {
+            let t = apply_num_delta(&data, modes);
+            assert_eq!(undo_num_delta(&t, modes).unwrap(), data);
+        }
+        assert!(choose_num_modes(&data).iter().all(|&m| m <= 2));
+    }
 
     #[test]
     fn empty_deint_header_reads_back_as_the_same_transform() {

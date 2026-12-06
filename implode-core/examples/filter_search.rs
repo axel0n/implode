@@ -48,6 +48,7 @@ fn label(f: &Filter) -> String {
         } => format!("record-{record_size}-{rows}"),
         Filter::WordToken => "word-token".to_string(),
         Filter::WordDict(words) => format!("word-dict-{}", words.len()),
+        Filter::NumDelta(_, inner) => format!("num-delta-{}", label(inner)),
     }
 }
 
