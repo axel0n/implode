@@ -454,7 +454,22 @@ impl Filter {
                     false,
                 ))
             }
-            Filter::NumDelta(modes, inner) => undo_num_delta(&inner.undo(data)?, modes),
+            Filter::NumDelta(modes, inner) => match **inner {
+                Filter::CsvTranspose {
+                    head,
+                    rows,
+                    cols,
+                    tail,
+                } => undo_num_delta_csv(
+                    data,
+                    head as usize,
+                    rows as usize,
+                    cols as usize,
+                    tail as usize,
+                    modes,
+                ),
+                _ => undo_num_delta(&inner.undo(data)?, modes),
+            },
         }
     }
 }
@@ -1418,23 +1433,27 @@ fn undo_csv_transpose(
     if parts.len() != cols + 1 || !parts[cols].is_empty() {
         return Err(crate::format_err("csv column count mismatch"));
     }
-    let mut out_rows: Vec<Vec<u8>> = (0..rows).map(|_| Vec::new()).collect();
-    for (j, part) in parts[..cols].iter().enumerate() {
-        let fields: Vec<&[u8]> = part.split(|&b| b == b',').collect();
-        if fields.len() != rows {
-            return Err(crate::format_err("csv row count mismatch"));
-        }
-        for (i, field) in fields.iter().enumerate() {
-            if j > 0 {
-                out_rows[i].push(b',');
-            }
-            out_rows[i].extend_from_slice(field);
-        }
-    }
+    // Row-major output straight from one cursor per column: no per-row buffers.
+    let mismatch = || crate::format_err("csv row count mismatch");
+    let mut cur = vec![0usize; cols];
     let mut out = Vec::with_capacity(data.len());
     out.extend_from_slice(&data[..head]);
-    for row in out_rows {
-        out.extend_from_slice(&row);
+    for i in 0..rows {
+        let last = i + 1 == rows;
+        for (j, (part, c)) in parts[..cols].iter().zip(cur.iter_mut()).enumerate() {
+            let rest = part.get(*c..).ok_or_else(mismatch)?;
+            // Exactly `rows` fields per column: a comma after every field but the last.
+            let k = match (rest.iter().position(|&b| b == b','), last) {
+                (Some(k), false) => k,
+                (None, true) => rest.len(),
+                _ => return Err(mismatch()),
+            };
+            if j > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(&rest[..k]);
+            *c += k + 1;
+        }
         out.push(b'\n');
     }
     out.extend_from_slice(&data[data.len() - tail..]);
@@ -2536,9 +2555,20 @@ fn x86_ex(data: &[u8], flags: u8, bits: u8, tab: usize, tab_n: usize, enc: bool)
     };
     let sh = 32 - bits as u32;
     let fits = |v: u32| (((v << sh) as i32) >> sh) as u32 == v;
+    // Bytes that can start a window under `flags`; any other byte only advances by one
+    // (inside the table too: the next window-starting byte there jumps to its end).
+    let mut hot = [false; 256];
+    for (b, h) in hot.iter_mut().enumerate() {
+        *h = (flags & X86_CALL != 0 && (b == 0xE8 || b == 0xE9))
+            || (flags & X86_RIP != 0 && (b & 0xF0 == 0x40 || RIP_OP[b] != 0));
+    }
     let mut i = 0usize;
     while i + 5 <= n {
         let b = out[i];
+        if !hot[b as usize] {
+            i += 1;
+            continue;
+        }
         let head = if flags & X86_CALL != 0 && (b == 0xE8 || b == 0xE9) {
             1
         } else if flags & X86_RIP != 0 {
@@ -2633,46 +2663,56 @@ fn func_table(data: &mut [u8], start: usize, count: usize, enc: bool) {
     }
 }
 
+/// `RIP_OP[b]`: 1 = one-byte opcode with a ModRM, 2 = `0F` escape, 3 = `FF` group.
+const RIP_OP: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let ones = [
+        0x8B, 0x89, 0x8D, 0x3B, 0x39, 0x03, 0x01, 0x2B, 0x29, 0x33, 0x31, 0x23, 0x21, 0x0B, 0x09,
+        0x85, 0x87, 0x63, 0x88, 0x8A, 0x38, 0x3A, 0x80, 0x81, 0x83, 0xC6, 0xC7,
+    ];
+    let mut k = 0;
+    while k < ones.len() {
+        t[ones[k] as usize] = 1;
+        k += 1;
+    }
+    t[0x0F] = 2;
+    t[0xFF] = 3;
+    t
+};
+
+/// Second bytes of the `0F xx` opcodes with a ModRM that [`rip_head`] accepts.
+const RIP_0F: [bool; 256] = {
+    let mut t = [false; 256];
+    let ops = [
+        0x10, 0x11, 0x28, 0x29, 0xB6, 0xB7, 0xBE, 0xBF, 0x2E, 0x2F, 0x58, 0x59, 0x5C, 0x5E, 0x54,
+        0x57, 0x6F, 0x7F, 0x18, 0x1F,
+    ];
+    let mut k = 0;
+    while k < ops.len() {
+        t[ops[k] as usize] = true;
+        k += 1;
+    }
+    t
+};
+
 /// Length of the opcode bytes before a `[rip+disp32]` operand at `p[0]`, or 0.
+/// Table-driven: it runs on every byte of x86 code, and the opcode `match` was the
+/// filter's hot spot.
+#[inline(always)]
 fn rip_head(p: &[u8]) -> usize {
     let rex = (p[0] & 0xF0 == 0x40) as usize;
     let q = &p[rex..];
     if q.len() < 3 {
         return 0;
     }
-    let op_len = match q[0] {
-        0x8B | 0x89 | 0x8D | 0x3B | 0x39 | 0x03 | 0x01 | 0x2B | 0x29 | 0x33 | 0x31 | 0x23
-        | 0x21 | 0x0B | 0x09 | 0x85 | 0x87 | 0x63 | 0x88 | 0x8A | 0x38 | 0x3A | 0x80 | 0x81
-        | 0x83 | 0xC6 | 0xC7 => 1,
-        0xFF if matches!(q[1], 0x15 | 0x25 | 0x35) => return rex + 2,
-        0x0F if matches!(
-            q[1],
-            0x10 | 0x11
-                | 0x28
-                | 0x29
-                | 0xB6
-                | 0xB7
-                | 0xBE
-                | 0xBF
-                | 0x2E
-                | 0x2F
-                | 0x58
-                | 0x59
-                | 0x5C
-                | 0x5E
-                | 0x54
-                | 0x57
-                | 0x6F
-                | 0x7F
-                | 0x18
-                | 0x1F
-        ) =>
-        {
-            2
-        }
+    let op_len = match RIP_OP[q[0] as usize] {
+        0 => return 0,
+        1 => 1,
+        2 if RIP_0F[q[1] as usize] => 2,
+        3 if matches!(q[1], 0x15 | 0x25 | 0x35) => return rex + 2,
         _ => return 0,
     };
-    if q.len() < op_len + 1 || q[op_len] & 0xC7 != 0x05 {
+    if q[op_len] & 0xC7 != 0x05 {
         return 0;
     }
     rex + op_len + 1
@@ -2800,28 +2840,36 @@ fn parse_num(f: &[u8]) -> Option<(i64, u8)> {
     Some((if neg { -m } else { m }, d))
 }
 
-/// Inverse of [`parse_num`] for canonical pairs.
+/// Inverse of [`parse_num`] for canonical pairs. Built right to left in one buffer
+/// and appended with a single copy (it runs once per delta-coded field on decode).
 #[inline]
 fn fmt_num(m: i64, d: u8, out: &mut Vec<u8>) {
-    if m < 0 {
-        out.push(b'-');
-    }
-    let mut v = m.unsigned_abs();
-    let mut buf = [b'0'; 24];
+    let mut buf = [0u8; 48];
     let mut i = buf.len();
-    while v > 0 {
+    let mut v = m.unsigned_abs();
+    for _ in 0..d {
         i -= 1;
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
     }
-    // At least d+1 digits so the integer part is never empty.
-    i = i.min(buf.len() - d as usize - 1);
-    let cut = buf.len() - d as usize;
-    out.extend_from_slice(&buf[i..cut]);
     if d > 0 {
-        out.push(b'.');
-        out.extend_from_slice(&buf[cut..]);
+        i -= 1;
+        buf[i] = b'.';
     }
+    // At least one integer digit.
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if m < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    out.extend_from_slice(&buf[i..]);
 }
 
 #[inline]
@@ -2912,18 +2960,21 @@ fn apply_num_delta(data: &[u8], modes: &[u8]) -> Vec<u8> {
 }
 
 /// Exact inverse of [`apply_num_delta`]; corrupt deltas are errors.
-fn undo_num_delta(data: &[u8], modes: &[u8]) -> crate::Result<Vec<u8>> {
-    let bad = || crate::format_err("corrupt numeric delta");
-    let mut out = Vec::with_capacity(data.len() + data.len() / 2);
-    let mut prev: Vec<Option<(i64, u8)>> = Vec::new();
-    let mut prevd: Vec<Option<i64>> = Vec::new();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i <= data.len() {
-        let e = field_end(data, i);
-        let f = &data[i..e];
-        if prev.len() <= j {
-            prev.resize(j + 1, None);
-            prevd.resize(j + 1, None);
+/// Decoder state of the numeric delta: per column the last number and the last delta.
+struct NumUndo<'m> {
+    modes: &'m [u8],
+    prev: Vec<Option<(i64, u8)>>,
+    prevd: Vec<Option<i64>>,
+}
+
+impl NumUndo<'_> {
+    /// Undo one field of column `j` into `out`.
+    #[inline(always)]
+    fn field(&mut self, f: &[u8], j: usize, out: &mut Vec<u8>) -> crate::Result<()> {
+        let bad = || crate::format_err("corrupt numeric delta");
+        if self.prev.len() <= j {
+            self.prev.resize(j + 1, None);
+            self.prevd.resize(j + 1, None);
         }
         let (a, b) = field_parts(f);
         let body = &f[a..b];
@@ -2931,37 +2982,114 @@ fn undo_num_delta(data: &[u8], modes: &[u8]) -> crate::Result<Vec<u8>> {
             let Some((v, 0)) = parse_num(&body[1..]) else {
                 return Err(bad());
             };
-            let dl = match prevd[j] {
-                Some(p) if modes.get(j).copied().unwrap_or(1) == 2 => {
+            let dl = match self.prevd[j] {
+                Some(p) if self.modes.get(j).copied().unwrap_or(1) == 2 => {
                     v.checked_add(p).ok_or_else(bad)?
                 }
                 _ => v,
             };
-            prevd[j] = Some(dl);
-            let (pm, pd) = prev[j].ok_or_else(bad)?;
+            self.prevd[j] = Some(dl);
+            let (pm, pd) = self.prev[j].ok_or_else(bad)?;
             let m = pm.checked_add(dl).ok_or_else(bad)?;
             if m.unsigned_abs() >= 1_000_000_000_000_000_000 {
                 return Err(bad());
             }
-            prev[j] = Some((m, pd));
+            self.prev[j] = Some((m, pd));
             out.extend_from_slice(&f[..a]);
-            fmt_num(m, pd, &mut out);
+            fmt_num(m, pd, out);
             out.extend_from_slice(&f[b..]);
         } else {
-            prevd[j] = None;
+            self.prevd[j] = None;
             if let Some(p) = parse_num(body) {
-                prev[j] = Some(p);
+                self.prev[j] = Some(p);
             }
             out.extend_from_slice(f);
         }
-        if e == data.len() {
-            break;
-        }
-        out.push(data[e]);
-        j = if data[e] == b'\n' { 0 } else { j + 1 };
-        i = e + 1;
+        Ok(())
     }
+
+    /// Undo the fields of `d` in order, starting at column `j`. Row-major (`col` false):
+    /// `,` moves to the next column and `\n` back to column 0. One column (`col` true):
+    /// `j` stays. The field after the last separator is only undone when `d` ends the
+    /// stream (`end`), as the encoder saw it. Returns the column after `d`.
+    fn walk(
+        &mut self,
+        d: &[u8],
+        mut j: usize,
+        col: bool,
+        end: bool,
+        out: &mut Vec<u8>,
+    ) -> crate::Result<usize> {
+        let mut i = 0usize;
+        while i < d.len() || (end && i == d.len()) {
+            let e = field_end(d, i);
+            self.field(&d[i..e], j, out)?;
+            if e == d.len() {
+                break;
+            }
+            out.push(d[e]);
+            if !col {
+                j = if d[e] == b'\n' { 0 } else { j + 1 };
+            }
+            i = e + 1;
+        }
+        Ok(j)
+    }
+}
+
+fn undo_num_delta(data: &[u8], modes: &[u8]) -> crate::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 2);
+    let mut st = NumUndo {
+        modes,
+        prev: Vec::new(),
+        prevd: Vec::new(),
+    };
+    st.walk(data, 0, false, true, &mut out)?;
     Ok(out)
+}
+
+/// [`undo_num_delta`] over a [`Filter::CsvTranspose`] layout, before the transpose is
+/// undone: each column's fields are contiguous there, so its delta state and branch
+/// pattern stay put (row-major, every field switched column and mispredicted). Columns
+/// are independent and each keeps its row order, so the result is the same.
+fn undo_num_delta_csv(
+    data: &[u8],
+    head: usize,
+    rows: usize,
+    cols: usize,
+    tail: usize,
+    modes: &[u8],
+) -> crate::Result<Vec<u8>> {
+    if head > data.len() || tail > data.len() - head {
+        return Err(crate::format_err("csv layout outside chunk"));
+    }
+    let mut out = Vec::with_capacity(data.len() + data.len() / 2);
+    let mut st = NumUndo {
+        modes,
+        prev: Vec::new(),
+        prevd: Vec::new(),
+    };
+    // The head is whole lines, so the region starts at column 0.
+    if st.walk(&data[..head], 0, false, false, &mut out)? != 0 {
+        return Err(crate::format_err("corrupt numeric delta"));
+    }
+    let new_head = out.len();
+    let mid = &data[head..data.len() - tail];
+    let mut parts = mid.split(|&b| b == 0);
+    for j in 0..cols {
+        let part = parts
+            .next()
+            .ok_or_else(|| crate::format_err("csv column count mismatch"))?;
+        st.walk(part, j, true, true, &mut out)?;
+        out.push(0);
+    }
+    if parts.next() != Some(&[][..]) || parts.next().is_some() {
+        return Err(crate::format_err("csv column count mismatch"));
+    }
+    let mid_end = out.len();
+    st.walk(&data[data.len() - tail..], 0, false, true, &mut out)?;
+    let new_tail = out.len() - mid_end;
+    undo_csv_transpose(&out, new_head, rows, cols, new_tail)
 }
 
 /// Order-1 byte entropy in bits, the cost proxy [`choose_num_modes`] ranks
@@ -3046,6 +3174,50 @@ pub fn num_delta_gate(data: &[u8]) -> Option<Filter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn num_delta_over_csv_transpose_round_trips() {
+        // Partial head and tail lines (quoted), CRLF, empty fields, both delta orders.
+        let mut data = b"7,\"1.5\",x\n".to_vec();
+        for r in 0..600i64 {
+            let q = if r % 7 == 0 {
+                String::new()
+            } else {
+                format!("{}", r * r - 50)
+            };
+            data.extend_from_slice(format!("{r},{}.{},{q}\r\n", 10 + r / 3, r % 10).as_bytes());
+        }
+        data.extend_from_slice(b"601,\"2");
+        let modes = choose_num_modes(&data);
+        for m in [modes.clone(), vec![2; 3], vec![1; 3]] {
+            let coded = apply_num_delta(&data, &m);
+            assert!(coded.contains(&NUM_DELTA_MARK));
+            let Some(Filter::CsvTranspose {
+                head,
+                rows,
+                cols,
+                tail,
+            }) = csv_transpose_gate(&coded)
+            else {
+                panic!("no csv layout");
+            };
+            let f = Filter::NumDelta(
+                std::sync::Arc::new(m.clone()),
+                Box::new(Filter::CsvTranspose {
+                    head,
+                    rows,
+                    cols,
+                    tail,
+                }),
+            );
+            let t = f.apply(&data);
+            assert_eq!(f.undo(&t).unwrap(), data);
+            assert_eq!(undo_num_delta(&coded, &m).unwrap(), data);
+            for cut in [1, t.len() / 2, t.len() - 1] {
+                let _ = f.undo(&t[..cut]);
+            }
+        }
+    }
 
     #[test]
     fn num_delta_round_trips_and_rejects_corruption() {
