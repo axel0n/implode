@@ -1029,7 +1029,7 @@ fn ts_field(ch: impl Fn(usize) -> u8, p: usize, n: usize) -> Option<&'static [us
     }
 }
 
-// timestamps were a mistake (not mine, the universe's)
+// timestamps were a mistake (not mine)
 pub fn apply_ts_delta(data: &[u8], wide: bool, encode: bool) -> Vec<u8> {
     let mut out = data.to_vec();
     if wide {

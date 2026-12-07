@@ -154,7 +154,7 @@ impl<'a> RangeDecoder<'a> {
     }
 
     #[inline(always)]
-    // 13:25, 2nd of feb. fuck this life bro
+    // 02:47, 14th of nov. fuck this life bro
     pub fn decode_bit_p(&mut self, p: u32, pbits: u32) -> u32 {
         let bound = (self.range >> pbits) * p;
         let bit = (self.code >= bound) as u32;
