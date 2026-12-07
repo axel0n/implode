@@ -2316,7 +2316,7 @@ fn parse_optimal_range(
     }
     let min_match = params.mz.min_match as usize;
     let min = params.mz.min_match;
-    let mut mf = make_match_finder(buf, start, end, params.mz);
+    let mut mf = MatchFinder::new(buf, start, end, params.mz);
     mf.prime_dictionary();
     let mut ldm = if use_ldm && params.ldm.enabled && end > params.mz.window as usize {
         let l = Ldm::new(buf, start, end, params.ldm);
@@ -2332,7 +2332,10 @@ fn parse_optimal_range(
     let mut out: Vec<Seq> = Vec::new();
     let mut dp_reps = Reps::new();
     let mut reps = Reps::new();
-    let mut cand_buf: Vec<Match> = Vec::with_capacity(params.mz.opt_candidates.max(1) as usize);
+    let cap = crate::lz::matcher::cand_cap(params.mz.opt_candidates as usize);
+    const CAND_SPAN: usize = 1 << 15;
+    let mut cand_all = vec![Match { offset: 0, len: 0 }; CAND_SPAN * cap];
+    let mut cand_n = vec![0u8; CAND_SPAN];
 
     let mut block_start = start;
     while block_start < end {
@@ -2347,6 +2350,20 @@ fn parse_optimal_range(
         cost[0] = 0.0;
 
         for i in 0..m {
+            if i % CAND_SPAN == 0 {
+                let s0 = block_start + i;
+                let s1 = (s0 + CAND_SPAN).min(block_end);
+                for p in s0..s1 {
+                    mf.advance(p);
+                }
+                let mfr = &mf;
+                cand_all[..(s1 - s0) * cap]
+                    .par_chunks_mut(cap)
+                    .zip(cand_n.par_iter_mut())
+                    .enumerate()
+                    .with_min_len(1024)
+                    .for_each(|(k, (top, n))| *n = mfr.candidates_inserted(s0 + k, top) as u8);
+            }
             if cost[i] == INF {
                 continue;
             }
@@ -2404,8 +2421,11 @@ fn parse_optimal_range(
                 }
             }
 
-            mf.candidates_into(pos, params.mz.opt_candidates as usize, &mut cand_buf);
-            for cand in cand_buf.iter().copied() {
+            let ci = i % CAND_SPAN;
+            for cand in cand_all[ci * cap..ci * cap + cand_n[ci] as usize]
+                .iter()
+                .copied()
+            {
                 if (cand.len as usize) < min_match {
                     continue;
                 }
@@ -2467,7 +2487,6 @@ fn parse_optimal_range(
                     _ => {}
                 }
             }
-            mf.advance(pos);
         }
 
         let mut path: Vec<(usize, Step)> = Vec::new();
