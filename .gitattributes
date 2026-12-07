@@ -1,0 +1,4 @@
+implode-core/tests/data/* binary
+*.vdx binary
+bench/corpus/**/all.bin binary
+*.dict binary

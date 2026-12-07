@@ -1,0 +1,9 @@
+# Generated text trio for the benchmark (see scripts/make_slices.ps1).
+# Columns: name <TAB> sha256 <TAB> bytes <TAB> recipe
+# NOTE: sourcetree.tar snapshots a *working tree* (tar stores mtimes), so it is not
+# reproducible from a commit. Keep the pin: regenerating it silently makes old cells
+# incomparable. The copy in this repo is the one SCORECARD.md v0.2.0 was measured on.
+# Git commit at generation: 4c06efca7121ef63f094ebaf969cf75744caff96
+text/sourcetree.tar	b55111dce4479c2c9a9abdd95224e8755d51339fd36c069d7ca3aea26dbd9601	638464	tar -cf -C implode-core src -C implode-cli src (frozen snapshot; mtimes not reproducible from git)
+text/dictsrctext.bin	c67359655f1b364da7125a9b7021de01192415a78403ffbd4499827f5c3ab103	6240773	concat of corpus/_dictsrc/text/*.rs sorted by name
+text/enwik8-10m.bin	5985c81c39d927ae0e169625790ca4d9e7d1531270c8b09ad73176a375bb3d97	10000000	first 10000000 bytes of corpus/enwik8/all.bin

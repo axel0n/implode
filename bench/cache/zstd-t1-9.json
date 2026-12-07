@@ -1,0 +1,20 @@
+{
+  "meta": {"tool": "zstd", "version": "1.5.7", "flags": "-9 -T1", "tier": "T1", "measured": "2026-10-22"},
+  "files": {
+    "exe__git.elf": {"in": 4547768, "sha256": "5516c9f362c29376ab9a499a33082f9f611941d8c75930c880e30ad109e39c9a", "bytes": 2136992},
+    "exe__notepad.exe": {"in": 360448, "sha256": "468ffe129c395abf6b21a09efdf261910a95fb98aa982ead73caa7b2b684577e", "bytes": 202890},
+    "ghcn-centralpark.dly": {"in": 4806540, "sha256": "8f63c615b94abf1010545a2ee68d367e22c6789dd1dcff356802c026ab7b6609", "bytes": 629420},
+    "github-2012-01-01-0.json": {"in": 1935526, "sha256": "c6049c650bac82380e56e9506671f128332d9fc91c4daa1a222df58419aafe7d", "bytes": 251543},
+    "iem-nyc-2023.csv": {"in": 2360617, "sha256": "c4c9522efd72b78da87b2482281bf28da7961b51ad7636ec5cf13e4371634917", "bytes": 375623},
+    "logs__android.log": {"in": 8388608, "sha256": "cd9e572e423a3f76f402fdf1ef9f14ee2c4a544a9f15d93b74971b41f018e2d2", "bytes": 541430},
+    "logs__apache.log": {"in": 8388608, "sha256": "54179cb67fa95f2e19a5268e7c063f80b9b883490e16dc4c5ef9af50d4f08338", "bytes": 209083},
+    "logs__linux.log": {"in": 4750508, "sha256": "d52e3ff5ba00b2598771c7ec174d32a40b06352dbc13ea181185f4bca2ea45a0", "bytes": 174054},
+    "logs__mac.log": {"in": 8388608, "sha256": "efbcbe125a17a6342b0002604a990eea6e571ad1119a8f5813e728a905ab8adc", "bytes": 250772},
+    "owid-co2.csv": {"in": 8388608, "sha256": "42903c4dc2405ff00055dc964e77d380159705fe2f75eb89f2f0aedfe6a4af74", "bytes": 2340827},
+    "owid-energy.csv": {"in": 8388608, "sha256": "fa3e4b1d9f524b5725aaa0c081483369184dbec53d4911acbd18a74a03969c32", "bytes": 2211624},
+    "text__dictsrctext.bin": {"in": 6240773, "sha256": "c67359655f1b364da7125a9b7021de01192415a78403ffbd4499827f5c3ab103", "bytes": 638466},
+    "text__enwik8-10m.bin": {"in": 8388608, "sha256": "09f6dd7241a8ae21edfd6762f3c6712a1fd02f7f322c5e77cab8bb88f292ee8e", "bytes": 2644556},
+    "text__sourcetree.tar": {"in": 638464, "sha256": "b55111dce4479c2c9a9abdd95224e8755d51339fd36c069d7ca3aea26dbd9601", "bytes": 150021}
+  },
+  "total_bytes": 12757301
+}

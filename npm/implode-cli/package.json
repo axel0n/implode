@@ -1,0 +1,21 @@
+{
+  "name": "implode-cli",
+  "version": "0.4.9",
+  "description": "Lossless file compressor CLI: 9.8% smaller than zstd -22 by default, with streaming and seekable .vdx archives",
+  "homepage": "https://www.implode-cli.app/",
+  "keywords": ["compression", "compressor", "lossless", "zstd", "xz", "brotli", "archive", "cli", "vdx"],
+  "license": "MIT OR Apache-2.0",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "bin": {
+    "implode": "bin/implode.js"
+  },
+  "files": [
+    "bin/implode.js",
+    "implode.exe",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

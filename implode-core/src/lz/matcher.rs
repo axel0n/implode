@@ -1,0 +1,1132 @@
+use crate::entropy::rans::MAX_MATCH_LEN;
+
+pub trait MatchFinderBase<'a> {
+    fn dict_len(&self) -> usize;
+    fn config(&self) -> &Config;
+    fn max_len_at(&self, pos: usize) -> u32;
+    fn advance(&mut self, pos: usize);
+    fn catch_up(&mut self, from: usize, to: usize);
+    fn catch_up_step(&mut self, from: usize, to: usize, step: usize) {
+        if step <= 1 {
+            self.catch_up(from, to);
+            return;
+        }
+        let mut p = from;
+        while p < to {
+            self.advance(p);
+            p += step;
+        }
+    }
+    fn prime_dictionary(&mut self);
+    fn best_match(&self, pos: usize) -> Option<Match>;
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match>;
+    fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        *out = self.candidates(pos, max_candidates);
+    }
+    fn byte(&self, pos: usize) -> u8;
+    fn buf(&self) -> &'a [u8];
+}
+
+pub const HASH_KEY: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match {
+    pub offset: u32,
+    pub len: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parse {
+    Greedy,
+    Lazy,
+    Optimal,
+    MultiHash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    pub parse: Parse,
+    pub min_match: u32,
+    pub depth: u32,
+    pub window: u32,
+    pub hash_bits: u32,
+    pub hash_count: u32,
+    pub lazy_ahead: u32,
+    pub lazy_min_gain: u32,
+    pub opt_candidates: u32,
+    pub chain3: bool,
+    pub nice_len: u32,
+    pub hash_len: u32,
+}
+
+#[inline(always)]
+fn key_mask(hash_len: u32) -> u64 {
+    if hash_len >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (8 * hash_len)) - 1
+    }
+}
+
+impl Config {
+    pub fn for_mode(mode: crate::Mode, level: u8) -> Config {
+        let level = level.min(9) as u32;
+        let mut cfg = match mode {
+            crate::Mode::Fast => Config {
+                parse: Parse::Greedy,
+                min_match: 4,
+                depth: [3, 4, 6, 8, 11, 16, 24, 32, 48, 64][level as usize],
+                window: 2 << 20,
+                hash_bits: 16,
+                hash_count: 1,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
+                opt_candidates: 0,
+                chain3: false,
+                nice_len: if level <= 4 { 32 } else { 64 },
+                hash_len: 8,
+            },
+            crate::Mode::Balanced => Config {
+                parse: Parse::Lazy,
+                min_match: 4,
+                depth: 8 + level * 3,
+                window: 8 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 1 + (level >= 3) as u32,
+                lazy_min_gain: 1 + (level >= 3) as u32,
+                opt_candidates: 4,
+                chain3: level >= 3,
+                nice_len: 48 + 2 * level,
+                hash_len: 8,
+            },
+            crate::Mode::Neutron => Config {
+                parse: Parse::Optimal,
+                min_match: 4,
+                depth: if level == 0 { 8 } else { 128 },
+                window: 64 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
+                opt_candidates: 4,
+                chain3: true,
+                nice_len: 56,
+                hash_len: 8,
+            },
+            crate::Mode::Hadron | crate::Mode::BytePlane4 => Config {
+                parse: Parse::Optimal,
+                min_match: 4,
+                depth: if level == 0 { 8 } else { 128 },
+                window: 64 << 20,
+                hash_bits: 20,
+                hash_count: 2,
+                lazy_ahead: 0,
+                lazy_min_gain: 0,
+                opt_candidates: 4,
+                chain3: true,
+                nice_len: 56,
+                hash_len: 8,
+            },
+        };
+        if let Ok(v) = std::env::var("IMPLODE_DEPTH") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.depth = v.clamp(1, 256);
+            }
+        }
+        if let Ok(v) = std::env::var("IMPLODE_NICE") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.nice_len = v.clamp(4, 4096);
+            }
+        }
+        if let Ok(v) = std::env::var("IMPLODE_HASH_BITS") {
+            if let Ok(v) = v.parse::<u32>() {
+                cfg.hash_bits = v.clamp(10, 22);
+            }
+        }
+        cfg
+    }
+}
+
+pub struct MatchFinder<'a> {
+    data: &'a [u8],
+    data_start: usize,
+    data_end: usize,
+    head: Vec<u32>,
+    chain: Vec<u32>,
+    mask: usize,
+    chain_mask: usize,
+    cfg: Config,
+    inserted: usize,
+}
+
+impl<'a> MatchFinder<'a> {
+    pub fn new(data: &'a [u8], data_start: usize, data_end: usize, cfg: Config) -> MatchFinder<'a> {
+        let bits = cfg.hash_bits.clamp(10, 22);
+        let mask = (1usize << bits) - 1;
+        let reachable = (data_end + 1).min(cfg.window as usize + 1);
+        let n = reachable.next_power_of_two().clamp(1 << 10, 1 << 27);
+        MatchFinder {
+            data,
+            data_start,
+            data_end,
+            head: vec![0u32; mask + 1],
+            chain: vec![0u32; n],
+            mask,
+            chain_mask: n - 1,
+            cfg,
+            inserted: 0,
+        }
+    }
+
+    pub fn dict_len(&self) -> usize {
+        self.data_start
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    #[inline]
+    fn hash(&self, pos: usize) -> usize {
+        let k = &self.data[pos..];
+        if k.len() >= 8 {
+            let v = u64::from_le_bytes(k[..8].try_into().unwrap()) & key_mask(self.cfg.hash_len);
+            let mut h = v.wrapping_mul(0x9E3779B97F4A7C15);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+            ((h ^ (h >> 32)) as usize) & self.mask
+        } else {
+            let mut h: usize = 0;
+            for &b in k.iter().take(HASH_KEY) {
+                h = h.wrapping_mul(31).wrapping_add(b as usize);
+            }
+            h & self.mask
+        }
+    }
+
+    pub fn prime_dictionary(&mut self) {
+        let end = self.data_start.min(self.data.len());
+        let mut pos = 0usize;
+        while pos + self.cfg.min_match as usize <= end {
+            self.insert(pos);
+            pos += 1;
+        }
+        self.trim(0);
+    }
+
+    #[inline]
+    fn insert(&mut self, pos: usize) {
+        let h = self.hash(pos);
+        let slot = &mut self.chain[pos & self.chain_mask];
+        *slot = self.head[h];
+        self.head[h] = (pos + 1) as u32;
+        if pos + 1 > self.inserted {
+            self.inserted = pos + 1;
+        }
+    }
+
+    fn trim(&mut self, _input_start: usize) {}
+
+    #[inline]
+    pub fn max_len_at(&self, pos: usize) -> u32 {
+        (self.data_end - pos) as u32
+    }
+
+    #[inline]
+    fn compare(&self, pos: usize, off: usize, limit: u32) -> u32 {
+        let a = pos;
+        let b = pos - off;
+        let n = (limit as usize).min(self.data_end - a);
+        if n <= 1 {
+            return if n == 1 && self.data[a] == self.data[b] {
+                1
+            } else {
+                0
+            };
+        }
+        if off >= 8 {
+            let mut i = 0usize;
+            // SAFETY: all loads are `read_unaligned` (match starts are arbitrary
+            while i + 32 <= n {
+                unsafe {
+                    let p = self.data.as_ptr();
+                    let x0 = p.add(a + i).cast::<u64>().read_unaligned();
+                    let y0 = p.add(b + i).cast::<u64>().read_unaligned();
+                    let x1 = p.add(a + i + 8).cast::<u64>().read_unaligned();
+                    let y1 = p.add(b + i + 8).cast::<u64>().read_unaligned();
+                    let x2 = p.add(a + i + 16).cast::<u64>().read_unaligned();
+                    let y2 = p.add(b + i + 16).cast::<u64>().read_unaligned();
+                    let x3 = p.add(a + i + 24).cast::<u64>().read_unaligned();
+                    let y3 = p.add(b + i + 24).cast::<u64>().read_unaligned();
+                    if (x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3) != 0 {
+                        break;
+                    }
+                }
+                i += 32;
+            }
+            while i + 8 <= n {
+                let x = unsafe { self.data.as_ptr().add(a + i).cast::<u64>().read_unaligned() };
+                let y = unsafe { self.data.as_ptr().add(b + i).cast::<u64>().read_unaligned() };
+                if x != y {
+                    return (i + ((x ^ y).trailing_zeros() >> 3) as usize) as u32;
+                }
+                i += 8;
+            }
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        } else {
+            let mut i = 0usize;
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        }
+    }
+
+    pub fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        out.clear();
+        let min_match = self.cfg.min_match as usize;
+        if pos + min_match > self.data_end {
+            return;
+        }
+        let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
+        let window = self.cfg.window as usize;
+        let depth = self.cfg.depth as usize;
+        const TOP: usize = 64;
+        let cap = if max_candidates == 0 {
+            TOP
+        } else {
+            max_candidates.min(TOP)
+        };
+        let mut top = [Match { offset: 0, len: 0 }; TOP];
+        let mut n = 0usize;
+        let mut cur = self.head[self.hash(pos)];
+        let mut steps = 0usize;
+
+        'walk: while cur != 0 {
+            let cand = (cur - 1) as usize;
+            cur = self.chain[cand & self.chain_mask];
+            if cand >= pos {
+                continue;
+            }
+            let off = pos - cand;
+            if off > window {
+                break;
+            }
+            let cand2 = if self.cfg.chain3 && steps + 2 <= depth && cur != 0 {
+                let c2 = (cur - 1) as usize;
+                cur = self.chain[c2 & self.chain_mask];
+                if c2 < pos && pos - c2 <= window {
+                    Some(c2)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            steps += if cand2.is_some() { 2 } else { 1 };
+
+            for c in [Some(cand), cand2].into_iter().flatten() {
+                let off = (pos - c) as u32;
+                let len = self.compare(pos, off as usize, max_len as u32);
+                if len < self.cfg.min_match {
+                    continue;
+                }
+                let mut j = n.min(cap);
+                while j > 0 {
+                    let prev = top[j - 1];
+                    if prev.len > len || (prev.len == len && prev.offset <= off) {
+                        break;
+                    }
+                    j -= 1;
+                }
+                if j < cap {
+                    let end = n.min(cap - 1);
+                    let mut k = end;
+                    while k > j {
+                        top[k] = top[k - 1];
+                        k -= 1;
+                    }
+                    top[j] = Match { offset: off, len };
+                    if n < cap {
+                        n += 1;
+                    }
+                }
+                if max_candidates == 1 && len >= self.cfg.nice_len {
+                    break 'walk;
+                }
+            }
+            if steps >= depth {
+                break;
+            }
+        }
+
+        out.extend_from_slice(&top[..n]);
+    }
+
+    pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        let mut out = Vec::new();
+        self.candidates_into(pos, max_candidates, &mut out);
+        out
+    }
+
+    pub fn best_match(&self, pos: usize) -> Option<Match> {
+        let min_match = self.cfg.min_match;
+        if pos + min_match as usize > self.data_end {
+            return None;
+        }
+        let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
+        let window = self.cfg.window as usize;
+        let depth = self.cfg.depth as usize;
+        let mut cur = self.head[self.hash(pos)];
+        let mut steps = 0usize;
+        let mut best: Option<Match> = None;
+        let consider = |off: u32, len: u32, best: &mut Option<Match>| {
+            let replace = match *best {
+                None => true,
+                Some(b) => len > b.len || (len == b.len && off < b.offset),
+            };
+            if replace {
+                *best = Some(Match { offset: off, len });
+            }
+        };
+
+        'walk: while cur != 0 {
+            let cand = (cur - 1) as usize;
+            cur = self.chain[cand & self.chain_mask];
+            if cand >= pos {
+                continue;
+            }
+            let off = pos - cand;
+            if off > window {
+                break;
+            }
+            let cand2 = if self.cfg.chain3 && steps + 2 <= depth && cur != 0 {
+                let c2 = (cur - 1) as usize;
+                cur = self.chain[c2 & self.chain_mask];
+                if c2 < pos && pos - c2 <= window {
+                    Some(c2)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            steps += if cand2.is_some() { 2 } else { 1 };
+
+            for c in [Some(cand), cand2].into_iter().flatten() {
+                let off = (pos - c) as u32;
+                let len = self.compare(pos, off as usize, max_len as u32);
+                if len >= min_match {
+                    consider(off, len, &mut best);
+                    if len >= self.cfg.nice_len {
+                        break 'walk;
+                    }
+                }
+            }
+            if steps >= depth {
+                break;
+            }
+        }
+        best
+    }
+
+    #[inline]
+    pub fn advance(&mut self, pos: usize) {
+        if pos + self.cfg.min_match as usize <= self.data_end {
+            self.insert(pos);
+        }
+    }
+
+    pub fn catch_up(&mut self, from: usize, to: usize) {
+        let mm = self.cfg.min_match as usize;
+        let mut p = from;
+        while p + mm <= to {
+            self.insert(p);
+            p += 1;
+        }
+    }
+
+    #[inline]
+    pub fn byte(&self, pos: usize) -> u8 {
+        self.data[pos]
+    }
+
+    #[inline]
+    pub fn buf(&self) -> &'a [u8] {
+        self.data
+    }
+}
+
+impl<'a> MatchFinderBase<'a> for MatchFinder<'a> {
+    fn dict_len(&self) -> usize {
+        self.dict_len()
+    }
+    fn config(&self) -> &Config {
+        self.config()
+    }
+    fn max_len_at(&self, pos: usize) -> u32 {
+        self.max_len_at(pos)
+    }
+    fn advance(&mut self, pos: usize) {
+        self.advance(pos);
+    }
+    fn catch_up(&mut self, from: usize, to: usize) {
+        self.catch_up(from, to);
+    }
+    fn prime_dictionary(&mut self) {
+        self.prime_dictionary();
+    }
+    fn best_match(&self, pos: usize) -> Option<Match> {
+        self.best_match(pos)
+    }
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        self.candidates(pos, max_candidates)
+    }
+    fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
+        self.candidates_into(pos, max_candidates, out)
+    }
+    fn byte(&self, pos: usize) -> u8 {
+        self.byte(pos)
+    }
+    fn buf(&self) -> &'a [u8] {
+        self.buf()
+    }
+}
+
+pub struct MultiHashMatchFinder<'a> {
+    data: &'a [u8],
+    data_start: usize,
+    data_end: usize,
+    heads: Vec<Vec<u32>>,
+    chains: Vec<Vec<u32>>,
+    mask: usize,
+    chain_mask: usize,
+    salts: [u64; 4],
+    ntables: usize,
+    cfg: Config,
+    inserted: usize,
+}
+
+impl<'a> MultiHashMatchFinder<'a> {
+    const SALTS: [u64; 4] = [
+        0x9E3779B97F4A7C15,
+        0xBF58476D1CE4E5B9,
+        0x94D049BB133111EB,
+        0x5F3564950D3F7A3D,
+    ];
+
+    pub fn new(
+        data: &'a [u8],
+        data_start: usize,
+        data_end: usize,
+        cfg: Config,
+    ) -> MultiHashMatchFinder<'a> {
+        let bits = cfg.hash_bits.clamp(10, 22);
+        let mask = (1usize << bits) - 1;
+        let reachable = (data_end + 1).min(cfg.window as usize + 1);
+        let n = reachable.next_power_of_two().clamp(1 << 10, 1 << 27);
+        let count = cfg.hash_count.clamp(1, 4) as usize;
+        let mut salts = Self::SALTS;
+        let s0 = salts[0];
+        salts[count..].fill(s0);
+        MultiHashMatchFinder {
+            data,
+            data_start,
+            data_end,
+            heads: (0..count).map(|_| vec![0u32; mask + 1]).collect(),
+            chains: (0..count).map(|_| vec![0u32; n]).collect(),
+            mask,
+            chain_mask: n - 1,
+            salts,
+            ntables: count,
+            cfg,
+            inserted: 0,
+        }
+    }
+
+    pub fn dict_len(&self) -> usize {
+        self.data_start
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    #[inline]
+    fn hash_with_salt(&self, pos: usize, salt: u64) -> usize {
+        let k = &self.data[pos..];
+        if k.len() >= 8 {
+            let v = u64::from_le_bytes(k[..8].try_into().unwrap()) & key_mask(self.cfg.hash_len);
+            let mut h = v.wrapping_mul(salt);
+            h ^= h >> 29;
+            h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+            ((h ^ (h >> 32)) as usize) & self.mask
+        } else {
+            let mut h: usize = 0;
+            for &b in k.iter().take(HASH_KEY) {
+                h = h.wrapping_mul(31).wrapping_add(b as usize);
+            }
+            h & self.mask
+        }
+    }
+
+    fn insert_all(&mut self, pos: usize) {
+        let salts = self.salts;
+        let chain_mask = self.chain_mask;
+        for t in 0..self.ntables {
+            let h = self.hash_with_salt(pos, salts[t]);
+            self.chains[t][pos & chain_mask] = self.heads[t][h];
+            self.heads[t][h] = (pos + 1) as u32;
+        }
+        if pos + 1 > self.inserted {
+            self.inserted = pos + 1;
+        }
+    }
+
+    pub fn prime_dictionary(&mut self) {
+        let end = self.data_start.min(self.data.len());
+        let mut pos = 0usize;
+        while pos + self.cfg.min_match as usize <= end {
+            self.insert_all(pos);
+            pos += 1;
+        }
+    }
+
+    #[inline]
+    pub fn advance(&mut self, pos: usize) {
+        if pos + self.cfg.min_match as usize <= self.data_end {
+            self.insert_all(pos);
+        }
+    }
+
+    pub fn catch_up(&mut self, from: usize, to: usize) {
+        let mm = self.cfg.min_match as usize;
+        let mut p = from;
+        while p + mm <= to {
+            self.insert_all(p);
+            p += 1;
+        }
+    }
+
+    #[inline]
+    pub fn max_len_at(&self, pos: usize) -> u32 {
+        (self.data_end - pos) as u32
+    }
+
+    #[inline]
+    fn compare(&self, pos: usize, off: usize, limit: u32) -> u32 {
+        let a = pos;
+        let b = pos - off;
+        let n = (limit as usize).min(self.data_end - a);
+        if n <= 1 {
+            return if n == 1 && self.data[a] == self.data[b] {
+                1
+            } else {
+                0
+            };
+        }
+        if off >= 8 {
+            let mut i = 0usize;
+            // SAFETY: `read_unaligned`, bounded by `n`.
+            while i + 32 <= n {
+                unsafe {
+                    let p = self.data.as_ptr();
+                    let x0 = p.add(a + i).cast::<u64>().read_unaligned();
+                    let y0 = p.add(b + i).cast::<u64>().read_unaligned();
+                    let x1 = p.add(a + i + 8).cast::<u64>().read_unaligned();
+                    let y1 = p.add(b + i + 8).cast::<u64>().read_unaligned();
+                    let x2 = p.add(a + i + 16).cast::<u64>().read_unaligned();
+                    let y2 = p.add(b + i + 16).cast::<u64>().read_unaligned();
+                    let x3 = p.add(a + i + 24).cast::<u64>().read_unaligned();
+                    let y3 = p.add(b + i + 24).cast::<u64>().read_unaligned();
+                    if (x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3) != 0 {
+                        break;
+                    }
+                }
+                i += 32;
+            }
+            while i + 8 <= n {
+                let x = unsafe { self.data.as_ptr().add(a + i).cast::<u64>().read_unaligned() };
+                let y = unsafe { self.data.as_ptr().add(b + i).cast::<u64>().read_unaligned() };
+                if x != y {
+                    return (i + ((x ^ y).trailing_zeros() >> 3) as usize) as u32;
+                }
+                i += 8;
+            }
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        } else {
+            let mut i = 0usize;
+            while i < n {
+                if self.data[a + i] != self.data[b + i] {
+                    return i as u32;
+                }
+                i += 1;
+            }
+            n as u32
+        }
+    }
+
+    pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        let mut out: Vec<Match> = Vec::new();
+        let min_match = self.cfg.min_match as usize;
+        if pos + min_match > self.data_end {
+            return out;
+        }
+        let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
+        let window = self.cfg.window as usize;
+        let ntables = self.heads.len().max(1);
+        let depth = (self.cfg.depth as usize / ntables).max(1);
+        let mut seen: Vec<u32> = Vec::with_capacity(depth * ntables);
+
+        'tables: for t in 0..self.heads.len() {
+            let mut cur = self.heads[t][self.hash_with_salt(pos, self.salts[t])];
+            let mut steps = 0usize;
+            while cur != 0 {
+                let cand = (cur - 1) as usize;
+                cur = self.chains[t][cand & self.chain_mask];
+                if cand >= pos {
+                    continue;
+                }
+                let off = pos - cand;
+                if off > window {
+                    break;
+                }
+                let cand2 = if self.cfg.chain3 && steps + 2 <= depth && cur != 0 {
+                    let c2 = (cur - 1) as usize;
+                    cur = self.chains[t][c2 & self.chain_mask];
+                    if c2 < pos && pos - c2 <= window {
+                        Some(c2)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                steps += if cand2.is_some() { 2 } else { 1 };
+                for c in [Some(cand), cand2].into_iter().flatten() {
+                    let off = (pos - c) as u32;
+                    if seen.contains(&off) {
+                        continue;
+                    }
+                    let len = self.compare(pos, off as usize, max_len as u32);
+                    if len >= self.cfg.min_match {
+                        seen.push(off);
+                        out.push(Match { offset: off, len });
+                        if max_candidates == 1 && len >= self.cfg.nice_len {
+                            break 'tables;
+                        }
+                    }
+                }
+                if steps >= depth {
+                    break;
+                }
+            }
+        }
+
+        out.sort_by(|x, y| y.len.cmp(&x.len).then(x.offset.cmp(&y.offset)));
+        if max_candidates > 0 && out.len() > max_candidates {
+            out.truncate(max_candidates);
+        }
+        out
+    }
+
+    pub fn best_match(&self, pos: usize) -> Option<Match> {
+        self.candidates(pos, 1).into_iter().next()
+    }
+
+    #[inline]
+    pub fn byte(&self, pos: usize) -> u8 {
+        self.data[pos]
+    }
+
+    #[inline]
+    pub fn buf(&self) -> &'a [u8] {
+        self.data
+    }
+}
+
+impl<'a> MatchFinderBase<'a> for MultiHashMatchFinder<'a> {
+    fn dict_len(&self) -> usize {
+        self.dict_len()
+    }
+    fn config(&self) -> &Config {
+        self.config()
+    }
+    fn max_len_at(&self, pos: usize) -> u32 {
+        self.max_len_at(pos)
+    }
+    fn advance(&mut self, pos: usize) {
+        self.advance(pos);
+    }
+    fn catch_up(&mut self, from: usize, to: usize) {
+        self.catch_up(from, to);
+    }
+    fn prime_dictionary(&mut self) {
+        self.prime_dictionary();
+    }
+    fn best_match(&self, pos: usize) -> Option<Match> {
+        self.best_match(pos)
+    }
+    fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
+        self.candidates(pos, max_candidates)
+    }
+    fn byte(&self, pos: usize) -> u8 {
+        self.byte(pos)
+    }
+    fn buf(&self) -> &'a [u8] {
+        self.buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_fast() -> Config {
+        Config::for_mode(crate::Mode::Fast, 0)
+    }
+
+    fn primed<'a>(data: &'a [u8], data_start: usize, up_to: usize, cfg: Config) -> MatchFinder<'a> {
+        let mut mf = MatchFinder::new(data, data_start, data.len(), cfg);
+        if data_start > 0 {
+            mf.prime_dictionary();
+        }
+        for p in data_start..up_to {
+            mf.advance(p);
+        }
+        mf
+    }
+
+    fn copy_is_faithful(data: &[u8], pos: usize, m: Match) -> bool {
+        let off = m.offset as usize;
+        let n = m.len as usize;
+        if off == 0 || pos < off || pos + n > data.len() {
+            return false;
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(data[pos - off + (i % off.min(n))]);
+        }
+        out == data[pos..pos + n]
+    }
+
+    #[test]
+    fn best_match_agrees_with_candidates_cap_1() {
+        let mut periodic = Vec::new();
+        for i in 0..3000 {
+            periodic.extend_from_slice(format!("line {i}: the quick brown fox\n").as_bytes());
+        }
+        let mut x: u32 = 7;
+        let random: Vec<u8> = (0..3000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for cfg in [
+            Config::for_mode(crate::Mode::Fast, 0),
+            Config::for_mode(crate::Mode::Balanced, 3),
+        ] {
+            for data in [&periodic, &random] {
+                let n = data.len();
+                let mut mf = MatchFinder::new(data, 0, n, cfg);
+                for pos in 0..n {
+                    mf.advance(pos);
+                    let fast = mf.best_match(pos);
+                    let slow = mf.candidates(pos, 1).into_iter().next();
+                    assert_eq!(fast, slow, "divergence at pos {pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finds_an_obvious_repeat() {
+        let data = b"ABCDEFGHABCDEFGHABCDEFGH".to_vec();
+        let mf = primed(&data, 0, 8, cfg_fast());
+        let m = mf.best_match(8).expect("expected a match at pos 8");
+        assert_eq!(m.offset, 8);
+        assert_eq!(m.len, 16, "16 bytes remain and all of them repeat");
+        assert!(
+            copy_is_faithful(&data, 8, m),
+            "match does not reproduce the input"
+        );
+    }
+
+    #[test]
+    fn overlapping_repeat_works() {
+        let data = vec![b'a'; 200];
+        let mf = primed(&data, 0, 1, cfg_fast());
+        let m = mf.best_match(1).expect("RLE run should match");
+        assert_eq!(m.offset, 1);
+        assert_eq!(m.len, 199, "everything to the end of the input");
+        assert!(
+            copy_is_faithful(&data, 1, m),
+            "RLE match does not reproduce the input"
+        );
+    }
+
+    #[test]
+    fn matches_can_reach_into_the_dictionary() {
+        let dict = b"the quick brown fox ";
+        let input = b"the quick brown fox jumps over the lazy dog";
+        let mut buf = dict.to_vec();
+        buf.extend_from_slice(input);
+        let dlen = dict.len();
+        let mf = primed(&buf, dlen, dlen, cfg_fast());
+
+        let m = mf.best_match(dlen).expect("dict match");
+        assert_eq!(
+            m.offset as usize, dlen,
+            "should reach all the way back into the dictionary"
+        );
+        assert_eq!(
+            m.len as usize,
+            dict.len(),
+            "the dictionary content, and no more"
+        );
+        assert!(
+            copy_is_faithful(&buf, dlen, m),
+            "dictionary match does not reproduce the input"
+        );
+        assert_ne!(buf[dlen + dict.len()], buf[dict.len()]);
+    }
+
+    #[test]
+    fn no_match_on_random_data() {
+        let mut x: u32 = 1;
+        let data: Vec<u8> = (0..50000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        let mut mf = MatchFinder::new(&data, 0, data.len(), cfg_fast());
+        for p in 0..data.len() - 8 {
+            mf.advance(p);
+            if p % 97 != 0 {
+                continue;
+            }
+            assert!(
+                mf.best_match(p).is_none(),
+                "random data should not match at {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn multihash_finds_repeats_and_reports_no_false_positives() {
+        let data = b"abcdefgh".repeat(200);
+        let mut cfg = cfg_fast();
+        cfg.parse = Parse::MultiHash;
+        cfg.hash_count = 2;
+        cfg.depth = 24;
+        cfg.chain3 = true;
+        let pos = 800;
+        let mut mf = MultiHashMatchFinder::new(&data, 0, data.len(), cfg);
+        for p in 0..pos {
+            mf.advance(p);
+        }
+        let c = mf.candidates(pos, 0);
+        assert!(!c.is_empty(), "multi-hash found nothing on periodic data");
+        for m in &c {
+            assert!(copy_is_faithful(&data, pos, *m), "bogus candidate {m:?}");
+        }
+        let mut x: u32 = 1;
+        let rnd: Vec<u8> = (0..20000)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        let mut mf2 = MultiHashMatchFinder::new(&rnd, 0, rnd.len(), cfg);
+        for p in 0..rnd.len() - 8 {
+            mf2.advance(p);
+            if p % 97 != 0 {
+                continue;
+            }
+            assert!(
+                mf2.best_match(p).is_none(),
+                "random data should not match at {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn candidates_are_sorted_and_deduped() {
+        let mut cfg = cfg_fast();
+        cfg.depth = 24;
+        cfg.chain3 = true;
+        let data = b"abcdefgh".repeat(200);
+        let pos = 800;
+        let mf = primed(&data, 0, pos, cfg);
+        let c = mf.candidates(pos, 0);
+
+        assert!(c.len() >= 4, "expected a real candidate list, got {c:?}");
+        for m in &c {
+            assert!(copy_is_faithful(&data, pos, *m), "bogus candidate {m:?}");
+        }
+        for w in c.windows(2) {
+            assert!(
+                w[0].len > w[1].len || w[0].offset < w[1].offset,
+                "not sorted longest-first / ties not toward the smaller offset: {c:?}"
+            );
+        }
+        let mut offsets: Vec<u32> = c.iter().map(|m| m.offset).collect();
+        let before = offsets.len();
+        offsets.sort_unstable();
+        offsets.dedup();
+        assert_eq!(offsets.len(), before, "duplicate offsets in {c:?}");
+        assert_eq!(
+            mf.best_match(pos).map(|m| (m.offset, m.len)),
+            c.first().map(|m| (m.offset, m.len))
+        );
+    }
+
+    #[test]
+    fn match_is_never_longer_than_remaining_input() {
+        let mut data = b"0123456789".to_vec();
+        data.extend_from_slice(b"0123456789");
+        let end = data.len() - 3;
+        let mut mf = MatchFinder::new(&data, 0, end, cfg_fast());
+        for p in 0..end {
+            mf.advance(p);
+            if !p.is_multiple_of(3) {
+                continue;
+            }
+            if let Some(m) = mf.best_match(p) {
+                assert!(
+                    p + m.len as usize <= end,
+                    "match overruns data end: {m:?} at {p}"
+                );
+                assert!(
+                    copy_is_faithful(&data[..], p, m),
+                    "match does not reproduce the input"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn window_limit_is_enforced() {
+        let mut cfg = cfg_fast();
+        cfg.window = 16;
+        let mut data = b"XY".to_vec();
+        for _ in 0..40 {
+            data.extend_from_slice(b"XY");
+        }
+        let mut mf = MatchFinder::new(&data, 0, data.len(), cfg);
+        for p in 0..data.len() {
+            mf.advance(p);
+            if p % 7 != 0 {
+                continue;
+            }
+            if let Some(m) = mf.best_match(p) {
+                assert!(m.offset <= 16, "offset {} exceeds window", m.offset);
+            }
+        }
+    }
+
+    #[test]
+    fn chain_slots_are_not_shared_by_live_positions() {
+        let mut cfg = cfg_fast();
+        cfg.window = 1 << 16;
+        cfg.hash_bits = 12;
+        let n = cfg.window as usize * 2;
+        let data: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(31)).collect();
+
+        let mf = MatchFinder::new(&data, 0, n, cfg);
+        let period = mf.chain_mask + 1;
+        assert!(
+            period > (1 << cfg.hash_bits),
+            "chain period {period} must exceed the hash period"
+        );
+        assert!(
+            period >= cfg.window as usize,
+            "chain period {period} must cover the window"
+        );
+
+        let occupied: std::collections::HashSet<usize> =
+            (0..n).map(|p| p & mf.chain_mask).collect();
+        assert_eq!(
+            occupied.len(),
+            n.min(period),
+            "live positions alias in the chain table"
+        );
+    }
+
+    #[test]
+    fn chain_links_survive_positions_more_than_one_hash_period_apart() {
+        let key = b"ABCDEFGH";
+        let q = 100_000usize;
+        let r = 200_000usize;
+        let pos = 260_000usize;
+        let end = pos + key.len() + 200;
+
+        let mut x: u32 = 0x1234_5678;
+        let mut data: Vec<u8> = (0..end)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for (at, run) in [(q, 200usize), (r, 5), (pos, 200)] {
+            data[at..at + key.len()].copy_from_slice(key);
+            data[at + key.len()..at + key.len() + run].fill(b'x');
+        }
+        assert_eq!(&data[q..q + 8], &data[r..r + 8]);
+
+        let mut cfg = cfg_fast();
+        cfg.hash_bits = 15;
+        cfg.depth = 64;
+        cfg.chain3 = false;
+        let mut mf = MatchFinder::new(&data, 0, end, cfg);
+        assert!(
+            mf.chain_mask + 1 > (1 << cfg.hash_bits),
+            "chain period {} must exceed the {}-bit hash period",
+            mf.chain_mask + 1,
+            cfg.hash_bits
+        );
+        for p in 0..pos {
+            mf.advance(p);
+        }
+
+        let c = mf.candidates(pos, 0);
+        let best = mf.best_match(pos).expect("probe should match");
+        assert_eq!(
+            best.offset as usize,
+            pos - q,
+            "expected the older long source"
+        );
+        assert_eq!(
+            best.len as usize,
+            key.len() + 200,
+            "expected the full long run"
+        );
+        assert!(
+            copy_is_faithful(&data, pos, best),
+            "long match does not reproduce the input"
+        );
+        assert!(
+            c.iter()
+                .any(|m| m.offset as usize == pos - r && m.len as usize == key.len() + 5),
+            "short source missing from {c:?}"
+        );
+    }
+}

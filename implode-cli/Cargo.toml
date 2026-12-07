@@ -1,0 +1,37 @@
+[package]
+name = "implode-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Implode Engine command line interface"
+
+[dependencies]
+implode-core = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+crossterm = "0.27"
+walkdir = "2"
+serde_json = "1"
+sha2 = "0.11"
+sec = { path = "../sec" }
+zip = { version = "9.3", default-features = false, features = [
+    "deflate-flate2",
+    "bzip2",
+    "zstd",
+    "lzma",
+    "xz",
+    "unreserved",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "implode"
+path = "src/main.rs"
+
+[dev-dependencies]
