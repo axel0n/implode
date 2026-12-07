@@ -114,6 +114,38 @@ impl FlagHist {
     }
 }
 
+struct FlagDec<'a> {
+    dec: RansDecoder<'a>,
+    models: Vec<Model>,
+    single: Option<Model>,
+    ctx: bool,
+    hist: FlagHist,
+    prev: usize,
+    counts: [usize; flags::N],
+}
+
+impl FlagDec<'_> {
+    fn run(&mut self, n: usize, out: &mut Vec<u8>) -> Result<()> {
+        for _ in 0..n {
+            let f = if self.ctx {
+                self.dec.decode(&self.models[self.hist.ctx()])?
+            } else if let Some(m) = &self.single {
+                self.dec.decode(m)?
+            } else {
+                self.dec.decode(&self.models[self.prev])?
+            };
+            if f as usize >= flags::N {
+                return Err(Error::CorruptStream("flag out of range".into()));
+            }
+            self.counts[f as usize] += 1;
+            self.hist.push(f);
+            self.prev = f as usize;
+            out.push(f);
+        }
+        Ok(())
+    }
+}
+
 const CHUNK_VERSION_MIN: u8 = 1;
 
 fn chunk_move_bits() -> u32 {
@@ -3765,9 +3797,6 @@ struct MetaState<'a> {
     reps: Reps,
     prev_off: u32,
     prev_len: u32,
-    seen_len: usize,
-    seen_off: usize,
-    seen_rep: usize,
 }
 
 impl<'a> MetaState<'a> {
@@ -3912,9 +3941,6 @@ impl<'a> MetaState<'a> {
             reps: Reps::new(),
             prev_off: 1,
             prev_len: 0,
-            seen_len: 0,
-            seen_off: 0,
-            seen_rep: 0,
         })
     }
 
@@ -3990,14 +4016,11 @@ impl<'a> MetaState<'a> {
                 if f == flags::MATCH_NEW {
                     self.reps.update(off);
                 }
-                self.seen_len += 1;
-                self.seen_off += 1;
                 Ok(SeqMeta { flag: f, len, off })
             }
             flags::MATCH_REP0 | flags::MATCH_REP0_SHORT => {
                 let lctx = self.len_ctx();
                 let len = if self.is_v2 {
-                    self.seen_rep += 1;
                     get_len(
                         self.len_adapt,
                         &mut self.rep_am,
@@ -4010,7 +4033,6 @@ impl<'a> MetaState<'a> {
                         lctx,
                     )?
                 } else {
-                    self.seen_len += 1;
                     get_len(
                         self.len_adapt,
                         &mut self.len_am,
@@ -4035,7 +4057,6 @@ impl<'a> MetaState<'a> {
                 debug_assert!((1..REP_COUNT).contains(&k));
                 let lctx = self.len_ctx();
                 let len = if self.is_v2 {
-                    self.seen_rep += 1;
                     get_len(
                         self.len_adapt,
                         &mut self.rep_am,
@@ -4048,7 +4069,6 @@ impl<'a> MetaState<'a> {
                         lctx,
                     )?
                 } else {
-                    self.seen_len += 1;
                     get_len(
                         self.len_adapt,
                         &mut self.len_am,
@@ -4091,11 +4111,8 @@ impl<'a> MetaState<'a> {
         Ok(())
     }
 
-    fn finish(&self, n_len: usize, n_rep: usize, n_off: usize) -> Result<()> {
+    fn finish(&self) -> Result<()> {
         self.expect_end()?;
-        debug_assert_eq!(self.seen_len, n_len);
-        debug_assert_eq!(self.seen_rep, n_rep);
-        debug_assert_eq!(self.seen_off, n_off);
         Ok(())
     }
 }
@@ -4295,18 +4312,28 @@ impl Consumer<'_> {
 
 fn produce_meta(
     mut ms: MetaState<'_>,
-    flags: Vec<u8>,
-    n_len: usize,
-    n_rep: usize,
-    n_off: usize,
+    flags: std::sync::mpsc::Receiver<Result<Vec<u8>>>,
     tx: std::sync::mpsc::SyncSender<Result<Vec<SeqMeta>>>,
     send_ns: &std::sync::atomic::AtomicU64,
 ) {
-    let mut it = flags.into_iter();
     let mut batch: Vec<SeqMeta> = Vec::with_capacity(META_BATCH);
-    loop {
-        match fill_meta(&mut ms, &mut it, &mut batch) {
-            Ok(true) => {
+    for fb in flags {
+        let fb = match fb {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        for f in fb {
+            match ms.next(f) {
+                Ok(m) => batch.push(m),
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+            if batch.len() == META_BATCH {
                 let full = std::mem::replace(&mut batch, Vec::with_capacity(META_BATCH));
                 let t = std::time::Instant::now();
                 let sent = tx.send(Ok(full));
@@ -4318,20 +4345,13 @@ fn produce_meta(
                     return;
                 }
             }
-            Ok(false) => {
-                if !batch.is_empty() && tx.send(Ok(batch)).is_err() {
-                    return;
-                }
-                if let Err(e) = ms.finish(n_len, n_rep, n_off) {
-                    let _ = tx.send(Err(e));
-                }
-                return;
-            }
-            Err(e) => {
-                let _ = tx.send(Err(e));
-                return;
-            }
         }
+    }
+    if !batch.is_empty() && tx.send(Ok(batch)).is_err() {
+        return;
+    }
+    if let Err(e) = ms.finish() {
+        let _ = tx.send(Err(e));
     }
 }
 
@@ -4679,64 +4699,28 @@ pub fn decode_chunk_with(
         ));
     }
 
-    let mut flag_dec = RansDecoder::new(flag_bytes)?;
-    let mut flag_syms: Vec<u8> = Vec::with_capacity(n_seq);
-    let mut n_lit = 0usize;
-    let mut n_len_new = 0usize;
-    let mut n_rep = 0usize;
-    let mut n_off = 0usize;
-    if flag_ctx {
-        let mut h = FlagHist::default();
-        for _ in 0..n_seq {
-            let f = flag_dec.decode(&flag_models[h.ctx()])?;
-            if f as usize >= flags::N {
-                return Err(Error::CorruptStream("flag out of range".into()));
-            }
-            match f {
-                flags::LIT => n_lit += 1,
-                flags::MATCH_NEW | flags::MATCH_LDM => {
-                    n_len_new += 1;
-                    n_off += 1;
-                }
-                _ => n_rep += 1,
-            }
-            flag_syms.push(f);
-            h.push(f);
-        }
-    } else if flag_order1 {
-        let mut prev = 0usize;
-        for _ in 0..n_seq {
-            let f = flag_dec.decode(&flag_models[prev])?;
-            if f as usize >= flags::N {
-                return Err(Error::CorruptStream("flag out of range".into()));
-            }
-            match f {
-                flags::LIT => n_lit += 1,
-                flags::MATCH_NEW | flags::MATCH_LDM => {
-                    n_len_new += 1;
-                    n_off += 1;
-                }
-                _ => n_rep += 1,
-            }
-            flag_syms.push(f);
-            prev = f as usize;
-        }
-    } else {
-        let flag_model = flag_model_single.as_ref().expect("flag model present");
-        for _ in 0..n_seq {
-            let f = flag_dec.decode(flag_model)?;
-            match f {
-                flags::LIT => n_lit += 1,
-                flags::MATCH_NEW | flags::MATCH_LDM => {
-                    n_len_new += 1;
-                    n_off += 1;
-                }
-                _ => n_rep += 1,
-            }
-            flag_syms.push(f);
-        }
+    let stream_flags =
+        pipe == 2 && len_adapt && off_adapt && (lit_huffman || lit_adaptive || lit_fse);
+    let mut flag_dec = FlagDec {
+        dec: RansDecoder::new(flag_bytes)?,
+        models: flag_models,
+        single: flag_model_single,
+        ctx: flag_ctx,
+        hist: FlagHist::default(),
+        prev: 0,
+        counts: [0; flags::N],
+    };
+    let mut flag_syms: Vec<u8> = Vec::new();
+    if !stream_flags {
+        flag_syms.reserve(n_seq);
+        flag_dec.run(n_seq, &mut flag_syms)?;
+        flag_dec.dec.expect_end()?;
     }
-    flag_dec.expect_end()?;
+    let c = flag_dec.counts;
+    let n_lit = c[flags::LIT as usize];
+    let n_len_new = c[flags::MATCH_NEW as usize] + c[flags::MATCH_LDM as usize];
+    let n_rep = c.iter().sum::<usize>() - n_lit - n_len_new;
+    let n_off = n_len_new;
     let n_len = if is_v2 { n_len_new } else { n_len_new + n_rep };
     let n_rep_stream = if is_v2 { n_rep } else { 0 };
 
@@ -4896,9 +4880,31 @@ pub fn decode_chunk_with(
             let pn = std::sync::Arc::clone(&prod_ns);
             let sn = std::sync::Arc::clone(&send_ns);
             let cons = std::thread::scope(move |s| {
+                let (ftx, frx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>>>(META_QUEUE);
+                if stream_flags {
+                    s.spawn(move || {
+                        let mut left = n_seq;
+                        while left > 0 {
+                            let k = left.min(META_BATCH);
+                            let mut v = Vec::with_capacity(k);
+                            let r = flag_dec.run(k, &mut v).map(|()| v);
+                            let bad = r.is_err();
+                            if ftx.send(r).is_err() || bad {
+                                return;
+                            }
+                            left -= k;
+                        }
+                        if let Err(e) = flag_dec.dec.expect_end() {
+                            let _ = ftx.send(Err(e));
+                        }
+                    });
+                } else {
+                    let _ = ftx.send(Ok(flag_syms));
+                    drop(ftx);
+                }
                 s.spawn(move || {
                     let t = std::time::Instant::now();
-                    produce_meta(meta, flag_syms, n_len, n_rep_stream, n_off, tx, &sn);
+                    produce_meta(meta, frx, tx, &sn);
                     pn.store(
                         t.elapsed().as_nanos() as u64,
                         std::sync::atomic::Ordering::Relaxed,
@@ -4941,7 +4947,7 @@ pub fn decode_chunk_with(
                     cons.step(m.flag, m.len, m.off)?;
                 }
             }
-            meta.finish(n_len, n_rep_stream, n_off)?;
+            meta.finish()?;
             let total_us = t0.elapsed().as_secs_f64() * 1e6;
             let fill_us = fill_ns as f64 / 1000.0;
             eprintln!(
@@ -4957,7 +4963,7 @@ pub fn decode_chunk_with(
                 let m = meta.next(f)?;
                 cons.step(m.flag, m.len, m.off)?;
             }
-            meta.finish(n_len, n_rep_stream, n_off)?;
+            meta.finish()?;
             cons
         }
     };
@@ -4972,7 +4978,7 @@ pub fn decode_chunk_with(
     if let Some(d) = lit_dec.as_ref() {
         d.expect_end()?;
     }
-    debug_assert_eq!(lit_i, n_lit);
+    debug_assert!(stream_flags || lit_i == n_lit);
 
     if out.len() < floor {
         return Err(Error::CorruptStream(format!(
