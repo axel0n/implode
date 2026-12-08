@@ -1004,9 +1004,13 @@ fn undo_even_odd(data: &[u8]) -> Vec<u8> {
     let n_even = data.len() - data.len() / 2;
     let (even, odd) = data.split_at(n_even);
     let mut out = vec![0u8; data.len()];
-    for (o, (&e, &d)) in out.chunks_exact_mut(2).zip(even.iter().zip(odd)) {
-        o[0] = e;
-        o[1] = d;
+    for (o, (&e, &d)) in out
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(even.iter().zip(odd))
+    {
+        *o = [e, d];
     }
     if even.len() > odd.len() {
         out[data.len() - 1] = even[even.len() - 1];
