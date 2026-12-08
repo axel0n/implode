@@ -5,7 +5,7 @@
   "fast": {
    "appliances-energy.csv": {
     "bytes": 1684596,
-    "secs": 0.657
+    "secs": 0.635
    },
    "chinook.sql": {
     "bytes": 122895,
@@ -13,11 +13,11 @@
    },
    "ghcn-centralpark.dly": {
     "bytes": 632270,
-    "secs": 0.164
+    "secs": 0.169
    },
    "github-2012-01-01-0.json": {
     "bytes": 258078,
-    "secs": 0.082
+    "secs": 0.088
    },
    "iem-nyc-2023.csv": {
     "bytes": 423749,
@@ -25,43 +25,43 @@
    },
    "owid-co2.csv": {
     "bytes": 3971272,
-    "secs": 0.909
+    "secs": 0.93
    },
    "owid-energy.csv": {
     "bytes": 2358764,
-    "secs": 0.646
+    "secs": 0.607
    },
    "edgehtml.dll": {
     "bytes": 9607169,
-    "secs": 1.934
+    "secs": 1.949
    },
    "git.elf": {
     "bytes": 2067195,
-    "secs": 0.436
+    "secs": 0.427
    },
    "notepad.exe": {
     "bytes": 194138,
-    "secs": 0.07
+    "secs": 0.063
    },
    "windows-ui-xaml.dll": {
     "bytes": 6403452,
-    "secs": 1.298
+    "secs": 1.29
    },
    "android.log": {
     "bytes": 891174,
-    "secs": 0.277
+    "secs": 0.27
    },
    "apache.log": {
     "bytes": 267027,
-    "secs": 0.152
+    "secs": 0.146
    },
    "hdfs.log": {
     "bytes": 1150853,
-    "secs": 0.332
+    "secs": 0.316
    },
    "linux.log": {
     "bytes": 194999,
-    "secs": 0.106
+    "secs": 0.092
    },
    "mac.log": {
     "bytes": 476323,
@@ -69,297 +69,297 @@
    },
    "openssh.log": {
     "bytes": 325367,
-    "secs": 0.164
+    "secs": 0.162
    },
    "proxifier.log": {
     "bytes": 185070,
-    "secs": 0.1
+    "secs": 0.095
    },
    "zookeeper.log": {
     "bytes": 427168,
-    "secs": 0.252
+    "secs": 0.245
    },
    "dictsrctext.bin": {
     "bytes": 684636,
-    "secs": 0.196
+    "secs": 0.193
    },
    "enwik8-10m.bin": {
     "bytes": 3282725,
-    "secs": 0.704
+    "secs": 0.701
    },
    "sourcetree.tar": {
     "bytes": 158425,
-    "secs": 0.063
+    "secs": 0.064
    }
   },
   "balanced": {
    "appliances-energy.csv": {
     "bytes": 1006075,
-    "secs": 1.984
+    "secs": 1.929
    },
    "chinook.sql": {
     "bytes": 106788,
-    "secs": 0.656
+    "secs": 0.65
    },
    "ghcn-centralpark.dly": {
     "bytes": 545570,
-    "secs": 0.574
+    "secs": 0.564
    },
    "github-2012-01-01-0.json": {
     "bytes": 239789,
-    "secs": 0.629
+    "secs": 0.625
    },
    "iem-nyc-2023.csv": {
     "bytes": 310074,
-    "secs": 0.895
+    "secs": 0.877
    },
    "owid-co2.csv": {
     "bytes": 2106155,
-    "secs": 2.191
+    "secs": 2.124
    },
    "owid-energy.csv": {
     "bytes": 1640368,
-    "secs": 1.944
+    "secs": 1.933
    },
    "edgehtml.dll": {
     "bytes": 7861289,
-    "secs": 4.254
+    "secs": 4.137
    },
    "git.elf": {
     "bytes": 1785366,
-    "secs": 1.69
+    "secs": 1.698
    },
    "notepad.exe": {
     "bytes": 183030,
-    "secs": 0.618
+    "secs": 0.637
    },
    "windows-ui-xaml.dll": {
     "bytes": 4885027,
-    "secs": 2.965
+    "secs": 2.951
    },
    "android.log": {
     "bytes": 554301,
-    "secs": 0.851
+    "secs": 0.877
    },
    "apache.log": {
     "bytes": 143153,
-    "secs": 0.515
+    "secs": 0.514
    },
    "hdfs.log": {
     "bytes": 654932,
-    "secs": 0.787
+    "secs": 0.786
    },
    "linux.log": {
     "bytes": 133418,
-    "secs": 0.417
+    "secs": 0.415
    },
    "mac.log": {
     "bytes": 180955,
-    "secs": 0.612
+    "secs": 0.603
    },
    "openssh.log": {
     "bytes": 105533,
-    "secs": 0.469
+    "secs": 0.467
    },
    "proxifier.log": {
     "bytes": 103169,
-    "secs": 0.38
+    "secs": 0.383
    },
    "zookeeper.log": {
     "bytes": 128609,
-    "secs": 0.547
+    "secs": 0.555
    },
    "dictsrctext.bin": {
     "bytes": 618561,
-    "secs": 0.916
+    "secs": 0.904
    },
    "enwik8-10m.bin": {
     "bytes": 2933673,
-    "secs": 2.191
+    "secs": 2.197
    },
    "sourcetree.tar": {
     "bytes": 146638,
-    "secs": 0.726
+    "secs": 0.713
    }
   },
   "neutron": {
    "appliances-energy.csv": {
     "bytes": 834407,
-    "secs": 5.015
+    "secs": 3.867
    },
    "chinook.sql": {
     "bytes": 102365,
-    "secs": 1.231
+    "secs": 0.893
    },
    "ghcn-centralpark.dly": {
     "bytes": 455248,
-    "secs": 1.887
+    "secs": 1.307
    },
    "github-2012-01-01-0.json": {
     "bytes": 222212,
-    "secs": 1.109
+    "secs": 0.894
    },
    "iem-nyc-2023.csv": {
     "bytes": 284209,
-    "secs": 1.774
+    "secs": 1.334
    },
    "owid-co2.csv": {
     "bytes": 1976671,
-    "secs": 6.056
+    "secs": 4.281
    },
    "owid-energy.csv": {
     "bytes": 1574898,
-    "secs": 3.949
+    "secs": 3.122
    },
    "edgehtml.dll": {
     "bytes": 7328875,
-    "secs": 11.984
+    "secs": 9.107
    },
    "git.elf": {
     "bytes": 1649738,
-    "secs": 2.458
+    "secs": 2.193
    },
    "notepad.exe": {
     "bytes": 179213,
-    "secs": 0.943
+    "secs": 0.782
    },
    "windows-ui-xaml.dll": {
     "bytes": 4522301,
-    "secs": 8.179
+    "secs": 6.124
    },
    "android.log": {
     "bytes": 436172,
-    "secs": 6.932
+    "secs": 3.392
    },
    "apache.log": {
     "bytes": 129772,
-    "secs": 5.126
+    "secs": 2.252
    },
    "hdfs.log": {
     "bytes": 567571,
-    "secs": 3.103
+    "secs": 2.001
    },
    "linux.log": {
     "bytes": 105753,
-    "secs": 3.445
+    "secs": 1.489
    },
    "mac.log": {
     "bytes": 159791,
-    "secs": 7.427
+    "secs": 2.982
    },
    "openssh.log": {
     "bytes": 91623,
-    "secs": 5.652
+    "secs": 2.294
    },
    "proxifier.log": {
     "bytes": 95004,
-    "secs": 3.094
+    "secs": 1.335
    },
    "zookeeper.log": {
     "bytes": 108982,
-    "secs": 11.199
+    "secs": 4.15
    },
    "dictsrctext.bin": {
     "bytes": 559504,
-    "secs": 2.184
+    "secs": 1.698
    },
    "enwik8-10m.bin": {
     "bytes": 2724474,
-    "secs": 4.476
+    "secs": 3.631
    },
    "sourcetree.tar": {
     "bytes": 134907,
-    "secs": 1.02
+    "secs": 0.904
    }
   },
   "hadron": {
    "appliances-energy.csv": {
     "bytes": 926961,
-    "secs": 35.826
+    "secs": 31.493
    },
    "chinook.sql": {
     "bytes": 83584,
-    "secs": 9.131
+    "secs": 8.707
    },
    "ghcn-centralpark.dly": {
     "bytes": 317810,
-    "secs": 10.413
+    "secs": 9.781
    },
    "github-2012-01-01-0.json": {
     "bytes": 191231,
-    "secs": 9.056
+    "secs": 8.373
    },
    "iem-nyc-2023.csv": {
     "bytes": 186133,
-    "secs": 13.881
+    "secs": 12.556
    },
    "owid-co2.csv": {
     "bytes": 1983555,
-    "secs": 28.066
+    "secs": 25.633
    },
    "owid-energy.csv": {
     "bytes": 1583742,
-    "secs": 18.767
+    "secs": 17.397
    },
    "edgehtml.dll": {
     "bytes": 7412187,
-    "secs": 67.186
+    "secs": 60.528
    },
    "git.elf": {
     "bytes": 1575827,
-    "secs": 13.567
+    "secs": 12.9
    },
    "notepad.exe": {
     "bytes": 173915,
-    "secs": 4.867
+    "secs": 4.236
    },
    "windows-ui-xaml.dll": {
     "bytes": 4607506,
-    "secs": 45.889
+    "secs": 41.154
    },
    "android.log": {
     "bytes": 364067,
-    "secs": 41.531
+    "secs": 38.289
    },
    "apache.log": {
     "bytes": 105037,
-    "secs": 37.676
+    "secs": 31.353
    },
    "hdfs.log": {
     "bytes": 420428,
-    "secs": 36.407
+    "secs": 32.112
    },
    "linux.log": {
     "bytes": 89217,
-    "secs": 22.805
+    "secs": 19.452
    },
    "mac.log": {
     "bytes": 236210,
-    "secs": 44.786
+    "secs": 36.071
    },
    "openssh.log": {
     "bytes": 106086,
-    "secs": 40.124
+    "secs": 33.913
    },
    "proxifier.log": {
     "bytes": 80471,
-    "secs": 27.54
+    "secs": 22.899
    },
    "zookeeper.log": {
     "bytes": 133336,
-    "secs": 59.021
+    "secs": 48.9
    },
    "dictsrctext.bin": {
     "bytes": 443682,
-    "secs": 18.673
+    "secs": 17.332
    },
    "enwik8-10m.bin": {
     "bytes": 2186435,
-    "secs": 31.934
+    "secs": 29.083
    },
    "sourcetree.tar": {
     "bytes": 108957,
-    "secs": 7.394
+    "secs": 6.983
    }
   },
   "zstd -19": {
@@ -724,7 +724,7 @@
   }
  },
  "decode_secs": {
-  "neutron": 2.66,
+  "neutron": 2.47,
   "zstd -19": 0.84
  }
 }

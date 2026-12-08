@@ -5,6 +5,15 @@ Notable changes, newest first. The container format is defined by
 
 ## Unreleased
 
+### Speed (round 3)
+
+Full suite vs the previous release, both PGO builds: **compress x0.658, decompress x0.919**,
+every output byte-identical. Neutron now compresses the 22 files in 60 s (zstd -19: 98 s).
+- Match search stops early once no candidate can beat the current best four, and rejects
+  candidates with a one-byte check first. Logs compress about 2x faster.
+- Match candidates are found on all cores in 32K-position batches ahead of the serial parse.
+- Flags decode on their own thread and stream to the length/offset decoder.
+
 ### Decode speed (decode-50 run)
 
 Full 22-file suite, final PGO build vs the previous one: **decompress 3229 -> 2508 ms

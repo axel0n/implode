@@ -58,8 +58,8 @@ models code what's left. Every reshape is tried per chunk and dropped if it does
 |---|---:|---:|---|
 | `fast` | 35.8 MB | 9 s | |
 | `balanced` | 26.4 MB | 27 s | smaller than zstd -22, 7× quicker |
-| **`neutron`** | **24.2 MB** | **98 s** | **default** |
-| `hadron` | 23.3 MB | 625 s | cold storage; slow to unpack |
+| **`neutron`** | **24.2 MB** | **60 s** | **default; 1.6× faster than zstd -19** |
+| `hadron` | 23.3 MB | 549 s | cold storage; slow to unpack |
 
 `--fast-decode` on any mode: ~5 % bigger, ~3× faster to unpack.
 
@@ -80,8 +80,8 @@ From source: `cargo build --release -p implode-cli` (Rust 1.88+).
 
 ### honest bits
 
-- Unpacking is about 3× slower than zstd (2.7 s vs 0.8 s for the whole corpus), even after
-  this release made it 22 % faster. `--fast-decode` closes most of the gap.
+- Unpacking is about 3× slower than zstd (2.5 s vs 0.8 s for the whole corpus), even after
+  the last two releases made it about 30 % faster. `--fast-decode` closes most of the gap.
 - npm ships Windows x64 only. Linux builds from source; macOS is untested.
 - Newer Implode reads older `.vdx` files; not the other way round.
 
