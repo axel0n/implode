@@ -29,6 +29,16 @@ pub trait MatchFinderBase<'a> {
 
 pub const HASH_KEY: usize = 5;
 
+pub const CAND_TOP: usize = 64;
+
+pub fn cand_cap(max_candidates: usize) -> usize {
+    if max_candidates == 0 {
+        CAND_TOP
+    } else {
+        max_candidates.min(CAND_TOP)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Match {
     pub offset: u32,
@@ -294,22 +304,33 @@ impl<'a> MatchFinder<'a> {
 
     pub fn candidates_into(&self, pos: usize, max_candidates: usize, out: &mut Vec<Match>) {
         out.clear();
-        let min_match = self.cfg.min_match as usize;
-        if pos + min_match > self.data_end {
+        if pos + self.cfg.min_match as usize > self.data_end {
             return;
         }
+        let mut top = [Match { offset: 0, len: 0 }; CAND_TOP];
+        let n = self.walk(
+            pos,
+            self.head[self.hash(pos)],
+            &mut top[..cand_cap(max_candidates)],
+        );
+        out.extend_from_slice(&top[..n]);
+    }
+
+    pub fn candidates_inserted(&self, pos: usize, top: &mut [Match]) -> usize {
+        if pos + self.cfg.min_match as usize > self.data_end {
+            return 0;
+        }
+        self.walk(pos, self.chain[pos & self.chain_mask], top)
+    }
+
+    #[inline]
+    fn walk(&self, pos: usize, mut cur: u32, top: &mut [Match]) -> usize {
         let max_len = (self.data_end - pos).min(MAX_MATCH_LEN as usize);
         let window = self.cfg.window as usize;
         let depth = self.cfg.depth as usize;
-        const TOP: usize = 64;
-        let cap = if max_candidates == 0 {
-            TOP
-        } else {
-            max_candidates.min(TOP)
-        };
-        let mut top = [Match { offset: 0, len: 0 }; TOP];
+        let cap = top.len();
+        let max_candidates = if cap == CAND_TOP { 0 } else { cap };
         let mut n = 0usize;
-        let mut cur = self.head[self.hash(pos)];
         let mut steps = 0usize;
 
         'walk: while cur != 0 {
@@ -337,6 +358,12 @@ impl<'a> MatchFinder<'a> {
 
             for c in [Some(cand), cand2].into_iter().flatten() {
                 let off = (pos - c) as u32;
+                if n == cap {
+                    let floor = top[cap - 1].len as usize;
+                    if floor >= max_len || self.data[pos + floor] != self.data[c + floor] {
+                        continue;
+                    }
+                }
                 let len = self.compare(pos, off as usize, max_len as u32);
                 if len < self.cfg.min_match {
                     continue;
@@ -365,12 +392,14 @@ impl<'a> MatchFinder<'a> {
                     break 'walk;
                 }
             }
+            if n == cap && top[cap - 1].len as usize >= max_len {
+                break;
+            }
             if steps >= depth {
                 break;
             }
         }
-
-        out.extend_from_slice(&top[..n]);
+        n
     }
 
     pub fn candidates(&self, pos: usize, max_candidates: usize) -> Vec<Match> {
